@@ -201,11 +201,10 @@ final class AppModel {
         }
     }
 
-    /// 把 app 外觀偏好套到 NSApp —— 整 app 唯一一處指派,Dashboard / Settings / A1 hover panel /
-    /// menu-bar panel / pet panel / NSSavePanel 全部繼承(`.system` → nil = 回到跟隨系統)。
-    /// 隨後走**同一條** `appearanceTick` 重烤路徑:手動偏好變更與系統外觀通知只有一個 refresh authority。
     /// `fontStyleTick` 變更時儀表板/設定會重繪以套用 `Theme.FontScale`。
     private(set) var fontStyleTick = 0
+    /// 文字顏色代次:只讓儀表板重建;設定頁不換 identity,拖 ColorPicker 時才不會被打斷。
+    private(set) var textColorTick = 0
     /// Menu bar badge 烤圖代次(墨色 / label 設定);`MenuBarExtra` label 需顯式讀取才會重烤。
     private(set) var menuBarChromeTick = 0
 
@@ -218,7 +217,7 @@ final class AppModel {
         Theme.applyTextColors(preference: settings.dashboardTextColor,
                               primaryHex: settings.dashboardTextPrimaryHex,
                               secondaryHex: settings.dashboardTextSecondaryHex)
-        fontStyleTick &+= 1
+        textColorTick &+= 1
     }
 
     /// Badge 墨色 / 標籤樣式變更:強制選單列 label 重烤(`MenuBarExtra` 不會只因 `settings` 變就重繪)。
@@ -228,18 +227,21 @@ final class AppModel {
     }
 
     func resolveMenuBarBadgeLabel(providerId: String, displayName: String?) -> String {
-        if let raw = settings.chromeBadgeLabelOverrides?[providerId]?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            return String(raw.prefix(14))
-        }
         let brand = ProviderBrands.brand(for: providerId, displayName: displayName)
+        let styleDefault: String
         switch settings.menuBarBadgeLabelStyle {
-        case .code: return brand.code
-        case .short: return brand.shortName
-        case .full: return String(brand.displayName.prefix(14))
+        case .code: styleDefault = brand.code
+        case .short: styleDefault = brand.shortName
+        case .full: styleDefault = String(brand.displayName.prefix(14))
         }
+        return MenuBadgeLabel.resolve(
+            override: settings.chromeBadgeLabelOverrides?[providerId],
+            default: styleDefault)
     }
 
+    /// 把 app 外觀偏好套到 NSApp —— 整 app 唯一一處指派,Dashboard / Settings / A1 hover panel /
+    /// menu-bar panel / pet panel / NSSavePanel 全部繼承(`.system` → nil = 回到跟隨系統)。
+    /// 隨後走**同一條** `appearanceTick` 重烤路徑:手動偏好變更與系統外觀通知只有一個 refresh authority。
     private func applyAppearancePreference() {
         NSApp.appearance = settings.appearance.nsAppearanceName.flatMap { NSAppearance(named: $0) }
         appearanceTick += 1

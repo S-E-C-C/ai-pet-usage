@@ -191,12 +191,13 @@ struct AppSettings: Codable {
         fontDesign = FontDesignPreference.decodeTolerant(from: c, forKey: .fontDesign)
         fontSize = FontSizePreference.decodeTolerant(from: c, forKey: .fontSize)
         dashboardTextColor = DashboardTextColorPreference.decodeTolerant(from: c, forKey: .dashboardTextColor)
-        dashboardTextPrimaryHex = try? c.decodeIfPresent(UInt32.self, forKey: .dashboardTextPrimaryHex)
-        dashboardTextSecondaryHex = try? c.decodeIfPresent(UInt32.self, forKey: .dashboardTextSecondaryHex)
+        dashboardTextPrimaryHex = RGBHexValue.decodeTolerant(from: c, forKey: .dashboardTextPrimaryHex)
+        dashboardTextSecondaryHex = RGBHexValue.decodeTolerant(from: c, forKey: .dashboardTextSecondaryHex)
         menuBarBadgeInk = MenuBarBadgeInkPreference.decodeTolerant(from: c, forKey: .menuBarBadgeInk)
-        menuBarBadgeInkHex = try? c.decodeIfPresent(UInt32.self, forKey: .menuBarBadgeInkHex)
+        menuBarBadgeInkHex = RGBHexValue.decodeTolerant(from: c, forKey: .menuBarBadgeInkHex)
         menuBarBadgeLabelStyle = MenuBarBadgeLabelStyle.decodeTolerant(from: c, forKey: .menuBarBadgeLabelStyle)
-        chromeBadgeLabelOverrides = try? c.decodeIfPresent([String: String].self, forKey: .chromeBadgeLabelOverrides)
+        chromeBadgeLabelOverrides = try? c.decodeIfPresent([String: String].self,
+                                                           forKey: .chromeBadgeLabelOverrides)
         core = (try? c.decodeIfPresent(CoreSettings.self, forKey: .core)) ?? CoreSettings() ?? CoreSettings()
     }
 

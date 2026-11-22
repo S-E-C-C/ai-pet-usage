@@ -89,12 +89,19 @@ enum ColorHexCodec {
         hex.map { Color(nsColor: NSColor(hex: $0)) }
     }
 
+    /// 在 app 的實際外觀下解析動態色;半透明色(light 的 labelColor ≈ 85% 黑、secondaryLabel ≈ 50% 黑)
+    /// 先疊到視窗底色,否則只取 RGB 會把主/次文字都 seed 成純黑。
     static func hex(from color: Color) -> UInt32? {
-        guard let cg = NSColor(color).usingColorSpace(.sRGB)?.cgColor,
-              let comps = cg.components, comps.count >= 3 else { return nil }
-        let r = UInt32(min(255, max(0, Int(comps[0] * 255))))
-        let g = UInt32(min(255, max(0, Int(comps[1] * 255))))
-        let b = UInt32(min(255, max(0, Int(comps[2] * 255))))
-        return (r << 16) | (g << 8) | b
+        var result: UInt32?
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+            guard let c = NSColor(color).usingColorSpace(.sRGB),
+                  let bg = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) else { return }
+            result = RGBHexValue.flattened(
+                red: Double(c.redComponent), green: Double(c.greenComponent),
+                blue: Double(c.blueComponent), alpha: Double(c.alphaComponent),
+                overRed: Double(bg.redComponent), overGreen: Double(bg.greenComponent),
+                overBlue: Double(bg.blueComponent))
+        }
+        return result
     }
 }

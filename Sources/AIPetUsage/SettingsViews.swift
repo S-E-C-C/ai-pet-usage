@@ -70,7 +70,19 @@ struct GeneralSettings: View {
                 .pickerStyle(.segmented)
                 Picker("Dashboard text color", selection: Binding(
                     get: { model.settings.dashboardTextColor },
-                    set: { v in model.updateSettings { $0.dashboardTextColor = v } }
+                    set: { v in
+                        model.updateSettings { s in
+                            if v == .custom {
+                                if s.dashboardTextPrimaryHex == nil {
+                                    s.dashboardTextPrimaryHex = ColorHexCodec.hex(from: Theme.textPrimary)
+                                }
+                                if s.dashboardTextSecondaryHex == nil {
+                                    s.dashboardTextSecondaryHex = ColorHexCodec.hex(from: Theme.textSecondary)
+                                }
+                            }
+                            s.dashboardTextColor = v
+                        }
+                    }
                 )) {
                     ForEach(DashboardTextColorPreference.allCases, id: \.self) { pref in
                         Text(pref.displayName).tag(pref)
@@ -223,24 +235,27 @@ struct GeneralSettings: View {
     }
 
     private func chromeBadgeLabelField(_ providerId: String, indented: Bool) -> some View {
-        TextField("Badge label (optional)", text: Binding(
-            get: { model.settings.chromeBadgeLabelOverrides?[providerId] ?? "" },
-            set: { new in
-                model.updateSettings { s in
-                    var map = s.chromeBadgeLabelOverrides ?? [:]
-                    let trimmed = new.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        map.removeValue(forKey: providerId)
-                    } else {
-                        map[providerId] = String(trimmed.prefix(14))
-                    }
-                    s.chromeBadgeLabelOverrides = map.isEmpty ? nil : map
-                }
-            }
-        ))
+        TextField("Badge label (optional)", text: badgeLabelBinding(providerId))
         .textFieldStyle(.roundedBorder)
         .font(.caption)
         .padding(.leading, indented ? 28 : 0)
+    }
+
+    private func badgeLabelBinding(_ providerId: String) -> Binding<String> {
+        Binding(
+            get: { model.settings.chromeBadgeLabelOverrides?[providerId] ?? "" },
+            set: { newValue in
+                model.updateSettings { settings in
+                    var overrides = settings.chromeBadgeLabelOverrides ?? [:]
+                    // 存原字串(打字中的空白要保留);顯示時由 MenuBadgeLabel.resolve 清理。
+                    if !newValue.isEmpty {
+                        overrides[providerId] = newValue
+                    } else {
+                        overrides.removeValue(forKey: providerId)
+                    }
+                    settings.chromeBadgeLabelOverrides = overrides.isEmpty ? nil : overrides
+                }
+            })
     }
 
     private func hexColorBinding(get: @escaping () -> UInt32?, set: @escaping (UInt32?) -> Void) -> Binding<Color> {
