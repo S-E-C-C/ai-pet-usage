@@ -29,7 +29,7 @@ struct AIPetUsageApp: App {
         Window("AI Pet Usage", id: "dashboard") {
             DashboardRoot()
                 .environment(model)
-                .id(model.fontStyleTick)
+                .id("\(model.fontStyleTick)-\(model.textColorTick)")
         }
         .defaultSize(width: 920, height: 660)
 

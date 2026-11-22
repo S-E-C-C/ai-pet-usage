@@ -65,10 +65,12 @@ enum Theme {
     private static let defaultMuted = dynamic(light: .tertiaryLabelColor, darkHex: 0x8E9499)
     private static let defaultDisabled = dynamic(light: .quaternaryLabelColor, darkHex: 0x6F767D)
     private static let highContrastPrimary = dynamic(light: .black, darkHex: 0xF2F4F6)
-    private static let highContrastSecondary = dynamic(light: NSColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1),
-                                                       darkHex: 0xD0D4D9)
-    private static let highContrastMuted = dynamic(light: NSColor(red: 0.35, green: 0.35, blue: 0.38, alpha: 1),
-                                                   darkHex: 0xA8ADB2)
+    private static let highContrastSecondary = dynamic(
+        light: NSColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1),
+        darkHex: 0xD0D4D9)
+    private static let highContrastMuted = dynamic(
+        light: NSColor(red: 0.35, green: 0.35, blue: 0.38, alpha: 1),
+        darkHex: 0xA8ADB2)
 
     private(set) static var textColorPreference: DashboardTextColorPreference = .system
     private(set) static var customTextPrimaryHex: UInt32?
@@ -91,7 +93,9 @@ enum Theme {
         case .system: return defaultPrimary
         case .highContrast: return highContrastPrimary
         case .custom:
-            if let customTextPrimaryHex, let c = ColorHexCodec.color(from: customTextPrimaryHex) { return c }
+            if let customTextPrimaryHex, let color = ColorHexCodec.color(from: customTextPrimaryHex) {
+                return color
+            }
             return defaultPrimary
         }
     }
@@ -101,8 +105,12 @@ enum Theme {
         case .system: return defaultSecondary
         case .highContrast: return highContrastSecondary
         case .custom:
-            if let customTextSecondaryHex, let c = ColorHexCodec.color(from: customTextSecondaryHex) { return c }
-            if let customTextPrimaryHex, let c = ColorHexCodec.color(from: customTextPrimaryHex) { return c.opacity(0.82) }
+            if let customTextSecondaryHex, let color = ColorHexCodec.color(from: customTextSecondaryHex) {
+                return color
+            }
+            if let customTextPrimaryHex, let color = ColorHexCodec.color(from: customTextPrimaryHex) {
+                return color.opacity(0.82)
+            }
             return defaultSecondary
         }
     }
@@ -111,8 +119,7 @@ enum Theme {
         switch textColorPreference {
         case .system: return defaultMuted
         case .highContrast: return highContrastMuted
-        case .custom:
-            return resolvedSecondary().opacity(0.78)
+        case .custom: return resolvedSecondary().opacity(0.78)
         }
     }
 
@@ -134,8 +141,8 @@ enum Theme {
 
     /// 字級尺標:密度不變,只統一階層。
     enum FontScale {
-        static var metric: Font { Theme.sized(22, weight: .semibold) }
-        static var cardTitle: Font { Theme.sized(13, weight: .semibold) }
+        static var metric: Font { Theme.sized(17, weight: .semibold) }   // = macOS title2 預設
+        static var cardTitle: Font { Theme.sized(13, weight: .bold) }    // = macOS headline 預設
         static var secondaryInfo: Font { Theme.sized(12) }
         static var tableHeader: Font { Theme.sized(12, weight: .semibold) }
         static var note: Font { Theme.sized(12) }
