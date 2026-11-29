@@ -160,9 +160,9 @@ final class UpdateModelTests: XCTestCase {
         XCTAssertEqual(UpdateModel.releasesPerPage, 100)
         XCTAssertEqual(UpdateModel.maxReleasePages, 10)
         XCTAssertEqual(UpdateModel.releasesPageURL(page: 1).absoluteString,
-                       "https://api.github.com/repos/F-e-u-e-r/ai-pet-usage/releases?per_page=100&page=1")
+                       "https://api.github.com/repos/S-E-C-C/ai-pet-usage/releases?per_page=100&page=1")
         XCTAssertEqual(UpdateModel.releasesPageURL(page: 7).absoluteString,
-                       "https://api.github.com/repos/F-e-u-e-r/ai-pet-usage/releases?per_page=100&page=7")
+                       "https://api.github.com/repos/S-E-C-C/ai-pet-usage/releases?per_page=100&page=7")
     }
 
     /// (1) The applicable stable is found even behind > 30 (here 130) newer prereleases, on a later page.

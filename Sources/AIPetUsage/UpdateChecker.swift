@@ -142,7 +142,7 @@ final class UpdateChecker {
                url.host == "github.com" || (url.host?.hasSuffix(".github.com") ?? false) {
                 NSWorkspace.shared.open(url)
             } else {
-                NSWorkspace.shared.open(URL(string: "https://github.com/F-e-u-e-r/ai-pet-usage/releases")!)
+                NSWorkspace.shared.open(URL(string: "https://github.com/S-E-C-C/ai-pet-usage/releases")!)
             }
         case .alertSecondButtonReturn:
             UserDefaults.standard.set(release.tagName, forKey: Key.skippedTag)

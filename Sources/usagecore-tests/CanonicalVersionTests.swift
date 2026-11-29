@@ -139,7 +139,7 @@ final class CanonicalVersionTests: XCTestCase {
 
     // F5: asset / release tag / Homebrew cask URL agree mechanically for every canonical tag.
     func testAssetNameTagAndCaskURLAgreeMechanically() {
-        let caskURLTemplate = "https://github.com/F-e-u-e-r/ai-pet-usage/releases/download/v#{version}/AI-Pet-Usage-v#{version}-arm64.zip"
+        let caskURLTemplate = "https://github.com/S-E-C-C/ai-pet-usage/releases/download/v#{version}/AI-Pet-Usage-v#{version}-arm64.zip"
         for v in of("accept") {
             guard let c = CanonicalVersion(tag: v.input) else { continue }
             // the release workflow's legacy label sanitizer ([^A-Za-z0-9._-] → "-") is the identity on canonical tags
@@ -149,7 +149,7 @@ final class CanonicalVersionTests: XCTestCase {
             XCTAssertEqual(sanitized, c.tag)
             XCTAssertEqual(c.assetName, "AI-Pet-Usage-\(c.tag)-arm64.zip")
             XCTAssertEqual("v" + c.displayVersion, c.tag, "cask version = tag without v")
-            let releaseURL = "https://github.com/F-e-u-e-r/ai-pet-usage/releases/download/\(c.tag)/\(c.assetName)"
+            let releaseURL = "https://github.com/S-E-C-C/ai-pet-usage/releases/download/\(c.tag)/\(c.assetName)"
             XCTAssertEqual(caskURLTemplate.replacingOccurrences(of: "#{version}", with: c.displayVersion), releaseURL)
         }
         let beta = CanonicalVersion(tag: "v0.1.0-beta.1")!

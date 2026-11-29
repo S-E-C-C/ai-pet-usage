@@ -67,7 +67,7 @@ public enum UpdateModel {
 
     /// 固定端點上的第 `page` 頁(`per_page=100`)。
     public static func releasesPageURL(page: Int) -> URL {
-        URL(string: "https://api.github.com/repos/F-e-u-e-r/ai-pet-usage/releases?per_page=\(releasesPerPage)&page=\(page)")!
+        URL(string: "https://api.github.com/repos/S-E-C-C/ai-pet-usage/releases?per_page=\(releasesPerPage)&page=\(page)")!
     }
 
     public struct ReleasePage: Sendable {
