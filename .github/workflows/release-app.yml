@@ -163,7 +163,7 @@ jobs:
             printf '## What'\''s new\n\n%s\n\n' "$NOTES"
             printf '## Install\n\n'
             printf 'Homebrew (Apple Silicon, recommended):\n\n'
-            printf '    brew install --cask F-e-u-e-r/tap/ai-pet-usage\n\n'
+            printf '    brew install --cask S-E-C-C/tap/ai-pet-usage\n\n'
             printf 'Or download the arm64 zip below and drag the app to Applications.\n\n'
             printf '**%s**\n' "${BANNER}"
             printf 'macOS blocks the first launch: open the app, then System Settings -> Privacy & Security -> **Open Anyway** (only if you trust this release).\n'
