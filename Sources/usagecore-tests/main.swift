@@ -1469,6 +1469,8 @@ runSuite("WidgetSnapshotTests", [
     ("testWeeklyStaleLabelFutureSkew", widgetSnapshot.testWeeklyStaleLabelFutureSkew),
     ("testWeeklyStaleLabelUnderThreshold", widgetSnapshot.testWeeklyStaleLabelUnderThreshold),
     ("testWidgetSnapshotRowWeeklyAsOfJSONRoundTrip", widgetSnapshot.testWidgetSnapshotRowWeeklyAsOfJSONRoundTrip),
+    ("testDuplicateProviderStatesKeepFirstRowBeforeCap", widgetSnapshot.testDuplicateProviderStatesKeepFirstRowBeforeCap),
+    ("testBuilderSanitizesNonFiniteTodayCost", widgetSnapshot.testBuilderSanitizesNonFiniteTodayCost),
 ])
 
 let claudeStaleness = ClaudeStatuslineStalenessTests()
