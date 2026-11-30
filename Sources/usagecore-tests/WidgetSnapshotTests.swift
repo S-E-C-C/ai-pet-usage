@@ -131,6 +131,42 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.rows.first?.fiveHourPercent, 40)
     }
 
+    func testDuplicateNoDataStateDoesNotClaimRow() {
+        let limits = [
+            limit("codex", fiveHour: nil, weekly: nil),
+            limit("codex", fiveHour: 40, weekly: 55),
+            limit("claude-code", fiveHour: 10, weekly: 20),
+        ]
+        let snapshot = WidgetSnapshotBuilder.build(
+            dashboard: dashboard(limits: limits),
+            limitStates: limits,
+            enabledProviders: ["codex", "claude-code"],
+            maxRows: 2
+        )
+
+        XCTAssertEqual(Set(snapshot.rows.map(\.providerId)), ["codex", "claude-code"])
+        XCTAssertEqual(snapshot.rows.first { $0.providerId == "codex" }?.fiveHourPercent, 40)
+    }
+
+    func testDuplicateWithDataReplacesIdleRow() {
+        var idleCodex = limit("codex", fiveHour: nil, weekly: nil)
+        idleCodex.fiveHour.idle = true
+        for limits in [
+            [idleCodex, limit("codex", fiveHour: 40, weekly: 55)],
+            [limit("codex", fiveHour: 40, weekly: 55), idleCodex],
+        ] {
+            let snapshot = WidgetSnapshotBuilder.build(
+                dashboard: dashboard(limits: limits),
+                limitStates: limits,
+                enabledProviders: ["codex"]
+            )
+            XCTAssertEqual(snapshot.rows.count, 1)
+            XCTAssertEqual(snapshot.rows.first?.fiveHourPercent, 40)
+            XCTAssertEqual(snapshot.rows.first?.weeklyPercent, 55)
+            XCTAssertEqual(snapshot.rows.first?.idle, false)
+        }
+    }
+
     func testPercentMatrixClampsAndRounds() {
         let cases: [(Double?, Int?)] = [
             (nil, nil),

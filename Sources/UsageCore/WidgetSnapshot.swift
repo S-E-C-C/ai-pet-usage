@@ -92,18 +92,20 @@ public enum WidgetSnapshotBuilder {
         }
 
         var rows: [WidgetSnapshotRow] = []
-        var seenProviderIds = Set<String>()
+        var rowIndexByProviderId: [String: Int] = [:]
         for state in states {
             let fiveHour = intPercent(state.fiveHour.usedPercent)
             let weekly = intPercent(state.weekly.usedPercent)
             let idle = state.fiveHour.idle && fiveHour == nil && weekly == nil
             if fiveHour == nil, weekly == nil, !idle { continue }
-            // 同一 provider 重複的 state:第一個有資料的勝出,避免重複 row id 佔掉 row cap。
-            guard seenProviderIds.insert(state.providerId).inserted else { continue }
+            // 同一 provider 重複的 state:一個 provider 只佔一個 row(避免重複 id 佔掉 row cap)。
+            // 第一個有數字的勝出;先到的只是 idle 時,由後到的有數字 state 取代。
+            let existingIndex = rowIndexByProviderId[state.providerId]
+            if let existingIndex, !(rows[existingIndex].idle && !idle) { continue }
 
             let displayName = names[state.providerId] ?? state.providerId
             let chrome = WidgetProviderChrome.meta(for: state.providerId, displayName: displayName)
-            rows.append(WidgetSnapshotRow(
+            let row = WidgetSnapshotRow(
                 providerId: state.providerId,
                 shortName: chrome.shortName,
                 code: chrome.code,
@@ -111,7 +113,13 @@ public enum WidgetSnapshotBuilder {
                 fiveHourPercent: fiveHour,
                 weeklyPercent: weekly,
                 idle: idle
-            ))
+            )
+            if let existingIndex {
+                rows[existingIndex] = row
+            } else {
+                rowIndexByProviderId[state.providerId] = rows.count
+                rows.append(row)
+            }
         }
 
         rows.sort {
