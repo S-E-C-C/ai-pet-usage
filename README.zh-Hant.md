@@ -37,6 +37,7 @@
 - 🖥️ **macOS 桌面小工具** —— 小、中、大三種尺寸,顯示各供應商的 5 小時與週限額。週數值超過 30 分鐘未更新時(Claude、Antigravity、Cursor)會以淡色顯示,VoiceOver 會讀出資料時間(「as of 10h ago」),與選單列一致。簽署與安裝說明見 [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md)。
 - 👀 **即時更新與排程匯出** —— FSEvents 檔案監看讓資料保持新鮮;報表匯出可依排程執行。
 - 🪶 **僅監看(低記憶體)模式** —— Settings → General:完全不建立漂浮寵物視窗與動畫,餵食/XP 引擎僅在完整寵物模式下實例化(切到僅監看即釋放);使用量追蹤、選單列、頁面、通知與匯出照常運作。
+- 🎨 **外觀** —— Settings → General:System / Light / Dark、字型樣式(System、Rounded、Serif、Monospaced)與文字大小、儀表板文字顏色(System、High contrast,或自訂主/次文字顏色),以及選單列徽章選項 —— 標籤樣式(短代碼、短名稱或全名)、文字顏色(跟隨選單列、淺色、深色或自訂),並可為各供應商自訂徽章標籤。
 - ⌨️ **無頭 `aipet` CLI** —— 從終端機取得狀態、報表與 sprite 匯出。
 
 ## 📦 安裝(beta)
