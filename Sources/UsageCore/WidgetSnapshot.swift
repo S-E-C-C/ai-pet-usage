@@ -406,6 +406,7 @@ public enum WidgetSnapshotBuilder {
         }
 
         var rows: [WidgetSnapshotRow] = []
+        var seenProviderIds = Set<String>()
         for st in states {
             let display = names[st.providerId] ?? st.providerId
             // Grok 只用 weekly 欄(credits → weekly,confidence .estimated);5h 永不發佈。
@@ -414,6 +415,8 @@ public enum WidgetSnapshotBuilder {
             let week = intPercent(st.weekly.usedPercent)
             let idle = st.fiveHour.idle && five == nil && week == nil
             if five == nil, week == nil, !idle { continue }
+            // 同一 provider 重複的 state:第一個有資料的勝出,避免重複 row id 佔掉 row cap。
+            guard seenProviderIds.insert(st.providerId).inserted else { continue }
             let meta = WidgetProviderChrome.meta(for: st.providerId, displayName: display)
             rows.append(WidgetSnapshotRow(
                 providerId: st.providerId,
@@ -460,7 +463,7 @@ public enum WidgetSnapshotBuilder {
         return WidgetSnapshot(
             generatedAt: dashboard.generatedAt,
             todayTokens: dashboard.todayTotals.total,
-            todayCostUSD: cost.knownUSD,
+            todayCostUSD: cost.knownUSD.isFinite ? cost.knownUSD : nil,
             todayCostIsEstimated: cost.isEstimated,
             rows: rows,
             creditRows: creditRows

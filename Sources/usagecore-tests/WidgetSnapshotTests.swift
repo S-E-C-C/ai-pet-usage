@@ -685,4 +685,57 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(usnap([urow("cursor-ide-api", five: nil, week: nil, idle: true)]).legendCaption, "wk")
         XCTAssertEqual(usnap([]).legendCaption, "wk")
     }
+
+    // Ported from PR #153.
+    private func port153Dashboard(limits: [ProviderLimitState], cost: CostResult = .zero) -> DashboardState {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        return DashboardState(
+            generatedAt: now, snapshots: [], limitStates: limits,
+            todayTotals: .zero, todayCost: cost, todayByProvider: [],
+            burnRateTokensPerHour: 0, burnCostPerHour: 0, hourly: [],
+            topProjects: [], models: [], dataQuality: [], lastRefreshAt: now
+        )
+    }
+
+    private func port153Limit(_ id: String, five: Double?, week: Double?) -> ProviderLimitState {
+        ProviderLimitState(
+            providerId: id,
+            fiveHour: LimitWindowState(usedPercent: five, windowMinutes: 300, confidence: .high),
+            weekly: LimitWindowState(usedPercent: week, windowMinutes: 10_080, confidence: .high)
+        )
+    }
+
+    func testDuplicateProviderStatesKeepFirstRowBeforeCap() {
+        let limits = [
+            port153Limit("codex", five: 40, week: 55),
+            port153Limit("codex", five: 90, week: 95),
+            port153Limit("claude-code", five: 10, week: 20),
+        ]
+        let snap = WidgetSnapshotBuilder.build(
+            dashboard: port153Dashboard(limits: limits),
+            limitStates: limits,
+            enabledProviders: ["codex", "claude-code"],
+            maxRows: 2
+        )
+        XCTAssertEqual(Set(snap.rows.map { $0.providerId }), ["codex", "claude-code"])
+        XCTAssertEqual(snap.rows.count, 2)
+        XCTAssertEqual(snap.rows.first { $0.providerId == "codex" }?.fiveHourPercent, 40)
+    }
+
+    func testBuilderSanitizesNonFiniteTodayCost() throws {
+        for value in [Double.nan, Double.infinity, -Double.infinity] {
+            let snap = WidgetSnapshotBuilder.build(
+                dashboard: port153Dashboard(limits: [], cost: CostResult(knownUSD: value, isEstimated: true)),
+                limitStates: [], enabledProviders: []
+            )
+            XCTAssertNil(snap.todayCostUSD)
+            _ = try JSONEncoder().encode(snap)
+        }
+        let finite = WidgetSnapshotBuilder.build(
+            dashboard: port153Dashboard(limits: [], cost: CostResult(knownUSD: 12.5, isEstimated: false)),
+            limitStates: [], enabledProviders: []
+        )
+        XCTAssertEqual(finite.todayCostUSD, 12.5)
+        _ = try JSONEncoder().encode(finite)
+    }
 }
