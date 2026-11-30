@@ -722,6 +722,41 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(snap.rows.first { $0.providerId == "codex" }?.fiveHourPercent, 40)
     }
 
+    func testDuplicateNoDataStateDoesNotClaimRow() {
+        let limits = [
+            port153Limit("codex", five: nil, week: nil),
+            port153Limit("codex", five: 40, week: 55),
+            port153Limit("claude-code", five: 10, week: 20),
+        ]
+        let snap = WidgetSnapshotBuilder.build(
+            dashboard: port153Dashboard(limits: limits),
+            limitStates: limits,
+            enabledProviders: ["codex", "claude-code"],
+            maxRows: 2
+        )
+        XCTAssertEqual(Set(snap.rows.map { $0.providerId }), ["codex", "claude-code"])
+        XCTAssertEqual(snap.rows.first { $0.providerId == "codex" }?.fiveHourPercent, 40)
+    }
+
+    func testDuplicateWithDataReplacesIdleRow() {
+        var idleCodex = port153Limit("codex", five: nil, week: nil)
+        idleCodex.fiveHour.idle = true
+        for limits in [
+            [idleCodex, port153Limit("codex", five: 40, week: 55)],
+            [port153Limit("codex", five: 40, week: 55), idleCodex],
+        ] {
+            let snap = WidgetSnapshotBuilder.build(
+                dashboard: port153Dashboard(limits: limits),
+                limitStates: limits,
+                enabledProviders: ["codex"]
+            )
+            XCTAssertEqual(snap.rows.count, 1)
+            XCTAssertEqual(snap.rows.first?.fiveHourPercent, 40)
+            XCTAssertEqual(snap.rows.first?.weeklyPercent, 55)
+            XCTAssertEqual(snap.rows.first?.idle, false)
+        }
+    }
+
     func testBuilderSanitizesNonFiniteTodayCost() throws {
         for value in [Double.nan, Double.infinity, -Double.infinity] {
             let snap = WidgetSnapshotBuilder.build(
