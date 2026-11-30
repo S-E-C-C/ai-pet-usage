@@ -1471,6 +1471,8 @@ runSuite("WidgetSnapshotTests", [
     ("testWidgetSnapshotRowWeeklyAsOfJSONRoundTrip", widgetSnapshot.testWidgetSnapshotRowWeeklyAsOfJSONRoundTrip),
     ("testDuplicateProviderStatesKeepFirstRowBeforeCap", widgetSnapshot.testDuplicateProviderStatesKeepFirstRowBeforeCap),
     ("testBuilderSanitizesNonFiniteTodayCost", widgetSnapshot.testBuilderSanitizesNonFiniteTodayCost),
+    ("testDuplicateNoDataStateDoesNotClaimRow", widgetSnapshot.testDuplicateNoDataStateDoesNotClaimRow),
+    ("testDuplicateWithDataReplacesIdleRow", widgetSnapshot.testDuplicateWithDataReplacesIdleRow),
 ])
 
 let claudeStaleness = ClaudeStatuslineStalenessTests()

@@ -406,7 +406,7 @@ public enum WidgetSnapshotBuilder {
         }
 
         var rows: [WidgetSnapshotRow] = []
-        var seenProviderIds = Set<String>()
+        var rowIndexByProviderId: [String: Int] = [:]
         for st in states {
             let display = names[st.providerId] ?? st.providerId
             // Grok 只用 weekly 欄(credits → weekly,confidence .estimated);5h 永不發佈。
@@ -415,10 +415,12 @@ public enum WidgetSnapshotBuilder {
             let week = intPercent(st.weekly.usedPercent)
             let idle = st.fiveHour.idle && five == nil && week == nil
             if five == nil, week == nil, !idle { continue }
-            // 同一 provider 重複的 state:第一個有資料的勝出,避免重複 row id 佔掉 row cap。
-            guard seenProviderIds.insert(st.providerId).inserted else { continue }
+            // 同一 provider 重複的 state:一個 provider 只佔一個 row(避免重複 id 佔掉 row cap)。
+            // 第一個有數字的勝出;先到的只是 idle 時,由後到的有數字 state 取代。
+            let existingIndex = rowIndexByProviderId[st.providerId]
+            if let existingIndex, !(rows[existingIndex].idle && !idle) { continue }
             let meta = WidgetProviderChrome.meta(for: st.providerId, displayName: display)
-            rows.append(WidgetSnapshotRow(
+            let row = WidgetSnapshotRow(
                 providerId: st.providerId,
                 shortName: meta.shortName,
                 code: meta.code,
@@ -432,7 +434,13 @@ public enum WidgetSnapshotBuilder {
                 hidesFiveHourMeter: monthlyOnly,
                 fiveHourResetAt: five == nil ? nil : st.fiveHour.resetAt,
                 weeklyResetAt: week == nil ? nil : st.weekly.resetAt
-            ))
+            )
+            if let existingIndex {
+                rows[existingIndex] = row
+            } else {
+                rowIndexByProviderId[st.providerId] = rows.count
+                rows.append(row)
+            }
         }
 
         rows.sort {
