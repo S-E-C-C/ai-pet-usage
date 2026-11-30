@@ -1346,6 +1346,8 @@ runSuite("WidgetSnapshotTests", [
     ("testWidgetSnapshotDayCheck", widgetSnapshot.testWidgetSnapshotDayCheck),
     ("testGrokCopiesBothWindows", widgetSnapshot.testGrokCopiesBothWindows),
     ("testDuplicateProviderStatesKeepFirstRowBeforeCap", widgetSnapshot.testDuplicateProviderStatesKeepFirstRowBeforeCap),
+    ("testDuplicateNoDataStateDoesNotClaimRow", widgetSnapshot.testDuplicateNoDataStateDoesNotClaimRow),
+    ("testDuplicateWithDataReplacesIdleRow", widgetSnapshot.testDuplicateWithDataReplacesIdleRow),
     ("testPercentMatrixClampsAndRounds", widgetSnapshot.testPercentMatrixClampsAndRounds),
     ("testProviderOrderAndRowCap", widgetSnapshot.testProviderOrderAndRowCap),
     ("testCodableRoundTrip", widgetSnapshot.testCodableRoundTrip),
