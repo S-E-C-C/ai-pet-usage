@@ -1,19 +1,6 @@
 [
   {
     "providerId": "antigravity",
-    "modelId": "gemini-2.5-flash",
-    "displayName": "Gemini 2.5 Flash",
-    "inputPerMillion": 0.3,
-    "outputPerMillion": 2.5,
-    "currency": "USD",
-    "effectiveFrom": "2026-07-25",
-    "source": "openrouter.ai/api/v1/models (generated 2026-07-25)",
-    "userOverride": false,
-    "cacheReadPerMillion": 0.03,
-    "cacheWrite5mPerMillion": 0.083333
-  },
-  {
-    "providerId": "antigravity",
     "modelId": "gemini-2.5-flash-image",
     "displayName": "Nano Banana (Gemini 2.5 Flash Image)",
     "inputPerMillion": 0.3,
@@ -37,19 +24,6 @@
     "userOverride": false,
     "cacheReadPerMillion": 0.01,
     "cacheWrite5mPerMillion": 0.083333
-  },
-  {
-    "providerId": "antigravity",
-    "modelId": "gemini-2.5-pro",
-    "displayName": "Gemini 2.5 Pro",
-    "inputPerMillion": 1.25,
-    "outputPerMillion": 10.0,
-    "currency": "USD",
-    "effectiveFrom": "2026-07-25",
-    "source": "openrouter.ai/api/v1/models (generated 2026-07-25)",
-    "userOverride": false,
-    "cacheReadPerMillion": 0.125,
-    "cacheWrite5mPerMillion": 0.375
   },
   {
     "providerId": "antigravity",
@@ -257,27 +231,27 @@
     "providerId": "antigravity",
     "modelId": "gemini-4-argon",
     "displayName": "Gemini 4 Argon",
-    "inputPerMillion": 2.0,
-    "outputPerMillion": 10.0,
+    "inputPerMillion": 4.0,
+    "outputPerMillion": 20.0,
     "currency": "USD",
-    "effectiveFrom": "2026-10-14",
-    "source": "openrouter.ai/api/v1/models (generated 2026-10-14)",
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
     "userOverride": false,
-    "cacheReadPerMillion": 0.1,
-    "cacheWrite5mPerMillion": 0.1875
+    "cacheReadPerMillion": 0.2,
+    "cacheWrite5mPerMillion": 0.375
   },
   {
     "providerId": "antigravity",
     "modelId": "gemini-4-carbon",
     "displayName": "Gemini 4 Carbon",
-    "inputPerMillion": 2.0,
-    "outputPerMillion": 10.0,
+    "inputPerMillion": 4.0,
+    "outputPerMillion": 20.0,
     "currency": "USD",
-    "effectiveFrom": "2026-11-11",
-    "source": "openrouter.ai/api/v1/models (generated 2026-11-11)",
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
     "userOverride": false,
-    "cacheReadPerMillion": 0.1,
-    "cacheWrite5mPerMillion": 0.1875
+    "cacheReadPerMillion": 0.2,
+    "cacheWrite5mPerMillion": 0.375
   },
   {
     "providerId": "antigravity",
@@ -365,23 +339,23 @@
     "modelId": "gemma-3-27b-it",
     "displayName": "Gemma 3 27B",
     "inputPerMillion": 0.08,
-    "outputPerMillion": 0.16,
+    "outputPerMillion": 0.45,
     "currency": "USD",
-    "effectiveFrom": "2026-11-23",
-    "source": "openrouter.ai/api/v1/models (generated 2026-11-23)",
-    "userOverride": false
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
+    "userOverride": false,
+    "cacheReadPerMillion": 0.04
   },
   {
     "providerId": "antigravity",
     "modelId": "gemma-3-4b-it",
     "displayName": "Gemma 3 4B",
-    "inputPerMillion": 0.04,
-    "outputPerMillion": 0.05,
+    "inputPerMillion": 0.05,
+    "outputPerMillion": 0.1,
     "currency": "USD",
-    "effectiveFrom": "2026-11-28",
-    "source": "openrouter.ai/api/v1/models (generated 2026-11-28)",
-    "userOverride": false,
-    "cacheReadPerMillion": 0.02
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
+    "userOverride": false
   },
   {
     "providerId": "antigravity",
@@ -796,18 +770,6 @@
   },
   {
     "providerId": "codex",
-    "modelId": "gpt-5-image-mini",
-    "displayName": "GPT-5 Image Mini",
-    "inputPerMillion": 2.5,
-    "outputPerMillion": 2.0,
-    "currency": "USD",
-    "effectiveFrom": "2026-07-25",
-    "source": "openrouter.ai/api/v1/models (generated 2026-07-25)",
-    "userOverride": false,
-    "cacheReadPerMillion": 0.25
-  },
-  {
-    "providerId": "codex",
     "modelId": "gpt-5-mini",
     "displayName": "GPT-5 Mini",
     "inputPerMillion": 0.25,
@@ -1060,27 +1022,27 @@
     "providerId": "codex",
     "modelId": "gpt-5.6-sol",
     "displayName": "GPT-5.6 Sol",
-    "inputPerMillion": 4.0,
-    "outputPerMillion": 20.0,
+    "inputPerMillion": 5.0,
+    "outputPerMillion": 30.0,
     "currency": "USD",
-    "effectiveFrom": "2026-11-14",
-    "source": "openrouter.ai/api/v1/models (generated 2026-11-14)",
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
     "userOverride": false,
-    "cacheReadPerMillion": 0.4,
-    "cacheWrite5mPerMillion": 5.0
+    "cacheReadPerMillion": 0.5,
+    "cacheWrite5mPerMillion": 6.25
   },
   {
     "providerId": "codex",
     "modelId": "gpt-5.6-sol-pro",
     "displayName": "GPT-5.6 Sol Pro",
-    "inputPerMillion": 4.0,
-    "outputPerMillion": 20.0,
+    "inputPerMillion": 5.0,
+    "outputPerMillion": 30.0,
     "currency": "USD",
-    "effectiveFrom": "2026-10-15",
-    "source": "openrouter.ai/api/v1/models (generated 2026-10-15)",
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
     "userOverride": false,
-    "cacheReadPerMillion": 0.4,
-    "cacheWrite5mPerMillion": 5.0
+    "cacheReadPerMillion": 0.5,
+    "cacheWrite5mPerMillion": 6.25
   },
   {
     "providerId": "codex",
@@ -1340,25 +1302,25 @@
     "providerId": "codex",
     "modelId": "gpt-oss-20b",
     "displayName": "gpt-oss-20b",
-    "inputPerMillion": 0.075,
-    "outputPerMillion": 0.3,
+    "inputPerMillion": 0.17,
+    "outputPerMillion": 0.36,
     "currency": "USD",
-    "effectiveFrom": "2026-11-29",
-    "source": "openrouter.ai/api/v1/models (generated 2026-11-29)",
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
     "userOverride": false,
-    "cacheReadPerMillion": 0.0375
+    "cacheReadPerMillion": 0.09
   },
   {
     "providerId": "codex",
     "modelId": "gpt-oss-safeguard-20b",
     "displayName": "gpt-oss-safeguard-20b",
-    "inputPerMillion": 0.075,
-    "outputPerMillion": 0.3,
+    "inputPerMillion": 0.17,
+    "outputPerMillion": 0.36,
     "currency": "USD",
-    "effectiveFrom": "2026-07-25",
-    "source": "openrouter.ai/api/v1/models (generated 2026-07-25)",
+    "effectiveFrom": "2026-12-01",
+    "source": "openrouter.ai/api/v1/models (generated 2026-12-01)",
     "userOverride": false,
-    "cacheReadPerMillion": 0.0375
+    "cacheReadPerMillion": 0.09
   },
   {
     "providerId": "codex",
