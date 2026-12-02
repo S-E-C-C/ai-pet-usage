@@ -36,6 +36,7 @@ Your AI usage becomes a living companion — no dashboards to open, no commands 
 - 📄 **Offline HTML report export** — a local, offline-readable snapshot of Today, Limits, Projects, pricing assumptions, and data-quality notes.
 - 👀 **Live updates & scheduled exports** — FSEvents file-watching keeps data fresh; report export can run on a schedule.
 - 🪶 **Monitor-only (low RAM) mode** — Settings → General: the floating pet window and animations are never created, and the feeding/XP engine is only instantiated in full-pet mode (switching to monitor-only releases it); usage tracking, menu bar, pages, notifications, and export keep working.
+- 🎨 **Appearance** — Settings → General: System / Light / Dark, font style (System, Rounded, Serif, Monospaced) and text size, dashboard text color (System, High contrast, or custom main/secondary colors), and menu-bar badge options — label style (short codes, short names, or full names), text color (match menu bar, light, dark, or custom), and an optional per-provider badge label.
 - ⌨️ **Headless `aipet` CLI** — status, reports, and sprite export from the terminal.
 
 ## 📦 Install (beta)
