@@ -131,6 +131,8 @@ runSuite("CursorIdeAdapterTests", [
     ("testMoltenUnreadableTokenLinesCountAsParseErrors", cursorIde.testMoltenUnreadableTokenLinesCountAsParseErrors),
     ("testMoltenBraceInsideQuotedValueDoesNotEndMeta", cursorIde.testMoltenBraceInsideQuotedValueDoesNotEndMeta),
     ("testOverflowingTokenCountSaturates", cursorIde.testOverflowingTokenCountSaturates),
+    ("testSameNamedStructuredLogsInDifferentSessionsKeepDistinctIds", cursorIde.testSameNamedStructuredLogsInDifferentSessionsKeepDistinctIds),
+    ("testRewrittenStructuredLogDoesNotReuseAnId", cursorIde.testRewrittenStructuredLogDoesNotReuseAnId),
     ("testIncrementalEmitsOnlyNewLines", cursorIde.testIncrementalEmitsOnlyNewLines),
     ("testAvailabilityFollowsRootExistence", cursorIde.testAvailabilityFollowsRootExistence),
     ("testIdenticalRequestsFromBothSourcesAreBothCounted", cursorIde.testIdenticalRequestsFromBothSourcesAreBothCounted),

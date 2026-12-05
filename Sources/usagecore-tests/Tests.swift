@@ -3179,6 +3179,33 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertEqual(CursorIdeAdapter.parseInt("abc"), 0)
     }
 
+    func testSameNamedStructuredLogsInDifferentSessionsKeepDistinctIds() throws {
+        let root = makeTempDir()
+        for (session, output) in [("20261205T070000", 1), ("20261205T080000", 2)] {
+            let dir = root.appendingPathComponent("\(session)/window1/exthost/anysphere.cursor-always-local",
+                                                  isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: output) + "\n").data(using: .utf8)!
+                .write(to: dir.appendingPathComponent("Cursor Structured Logs.log"))
+        }
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 2)
+        XCTAssertEqual(Set(result.events.map(\.id)).count, 2, "same basename + same offset in two folders must not share an id")
+    }
+
+    func testRewrittenStructuredLogDoesNotReuseAnId() throws {
+        let root = try writeLog(lines: [tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        let log = adapter.structuredLogFiles(under: root)[0].url
+        try (tokenLine(ts: "2026-12-05 08:00:00.000", input: 2, output: 1) + "\n").data(using: .utf8)!.write(to: log)
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.count, 1)
+        XCTAssertTrue(r1.events.first?.id != r2.events.first?.id,
+                      "a rewritten file's line at the same offset must not reuse an id the ledger already holds")
+    }
+
     func testIncrementalEmitsOnlyNewLines() throws {
         let root = try writeLog(lines: [tokenLine(ts: "2026-11-10 08:01:00.000", input: 100, output: 10)])
         let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
