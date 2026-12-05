@@ -126,6 +126,7 @@ runSuite("CursorIdeAdapterTests", [
     ("testMoltenEventIdsStayUniqueAfterDaemonLogTruncation", cursorIde.testMoltenEventIdsStayUniqueAfterDaemonLogTruncation),
     ("testMoltenReplacedLogLargerThanOldOffsetIsReadFromStart", cursorIde.testMoltenReplacedLogLargerThanOldOffsetIsReadFromStart),
     ("testMoltenSameSizeReplacementIsRead", cursorIde.testMoltenSameSizeReplacementIsRead),
+    ("testMoltenUpgradedMarkLearnsInodeWithoutNewLines", cursorIde.testMoltenUpgradedMarkLearnsInodeWithoutNewLines),
     ("testMoltenUnreadableTokenLinesCountAsParseErrors", cursorIde.testMoltenUnreadableTokenLinesCountAsParseErrors),
     ("testMoltenBraceInsideQuotedValueDoesNotEndMeta", cursorIde.testMoltenBraceInsideQuotedValueDoesNotEndMeta),
     ("testOverflowingTokenCountSaturates", cursorIde.testOverflowingTokenCountSaturates),
