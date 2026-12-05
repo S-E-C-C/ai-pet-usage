@@ -151,12 +151,14 @@ public struct CursorIdeAdapter: ProviderAdapter {
         var events: [UsageEvent] = []
         var parseErrors = 0
         var scanned = 0
+        var structuredFileCount = 0
         var complete = true
         let decoder = JSONDecoder()
 
         if !roots.isEmpty {
             for root in roots {
                 let files = structuredLogFiles(under: root)
+                structuredFileCount += files.count
                 for (url, size) in files {
                     let key = url.path
                     let mark = state.files[key]
@@ -181,7 +183,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
             }
         }
 
-        let structuredFileCount = roots.reduce(0) { $0 + structuredLogFiles(under: $1).count }
         let agentHostPresent = agentHostLogFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         if structuredFileCount == 0, !agentHostPresent {
             complete = false

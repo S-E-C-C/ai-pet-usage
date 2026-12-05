@@ -118,8 +118,9 @@ public struct GrokCodeAdapter: ProviderAdapter {
         }
         var readings: [RateLimitReading] = []
         let observedAt = Date()
-        let tier = Self.readSubscriptionTier(from: billingLogFiles)
-        let weekly = Self.readWeeklyCreditsUsage(from: billingLogFiles)
+        let billing = Self.readBillingTail(from: billingLogFiles)
+        let tier = billing.tier
+        let weekly = billing.weekly
         if tier != nil || weekly != nil {
             let secondary = weekly.map {
                 RateLimitWindowReading(usedPercent: $0.usedPercent, windowMinutes: 10_080, resetsAt: $0.resetAt)
@@ -154,33 +155,51 @@ public struct GrokCodeAdapter: ProviderAdapter {
         let ctx: Ctx?
     }
 
-    /// 最後一筆含 `creditUsagePercent` 的 billing config 行(與 Grok CLI /usage 一致)。
-    public static func readWeeklyCreditsUsage(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024) -> GrokWeeklyCreditsUsage? {
+    static func readBillingTail(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024,
+                                needTier: Bool = true, needWeekly: Bool = true) -> (tier: String?, weekly: GrokWeeklyCreditsUsage?) {
         let decoder = JSONDecoder()
+        var tier: String?
+        var weekly: GrokWeeklyCreditsUsage?
         for url in urls {
+            let wantTier = needTier && tier == nil
+            let wantWeekly = needWeekly && weekly == nil
+            if !wantTier && !wantWeekly { break }
             guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
             defer { try? handle.close() }
             let size = (try? handle.seekToEnd()) ?? 0
             let start = size > UInt64(tailBytes) ? size - UInt64(tailBytes) : 0
             try? handle.seek(toOffset: start)
             guard let data = try? handle.readToEnd(), !data.isEmpty else { continue }
-            var latest: GrokWeeklyCreditsUsage?
+            var latestTier: String?
+            var latestWeekly: GrokWeeklyCreditsUsage?
             var scanStart = data.startIndex
             while scanStart < data.endIndex {
                 let lineEnd = data[scanStart...].firstIndex(of: 0x0A) ?? data.endIndex
                 let line = data[scanStart..<lineEnd]
                 scanStart = lineEnd < data.endIndex ? data.index(after: lineEnd) : data.endIndex
-                guard line.range(of: Data("creditUsagePercent".utf8)) != nil else { continue }
-                guard let parsed = try? decoder.decode(BillingLine.self, from: line),
-                      let cfg = parsed.ctx?.config,
-                      let raw = cfg.creditUsagePercent else { continue }
-                let endStr = cfg.billingPeriodEnd ?? cfg.currentPeriod?.end
-                let reset = endStr.flatMap { ISO8601.parse($0) }
-                latest = GrokWeeklyCreditsUsage(usedPercent: min(100, max(0, raw)), resetAt: reset)
+                if wantTier, line.count > 20, line.range(of: Data("subscriptionTier".utf8)) != nil,
+                   let parsed = try? decoder.decode(BillingLine.self, from: line),
+                   let candidate = parsed.ctx?.subscriptionTier, !candidate.isEmpty {
+                    latestTier = candidate
+                }
+                if wantWeekly, line.range(of: Data("creditUsagePercent".utf8)) != nil,
+                   let parsed = try? decoder.decode(BillingLine.self, from: line),
+                   let cfg = parsed.ctx?.config,
+                   let raw = cfg.creditUsagePercent {
+                    let endStr = cfg.billingPeriodEnd ?? cfg.currentPeriod?.end
+                    let reset = endStr.flatMap { ISO8601.parse($0) }
+                    latestWeekly = GrokWeeklyCreditsUsage(usedPercent: min(100, max(0, raw)), resetAt: reset)
+                }
             }
-            if let latest { return latest }
+            if let latestTier { tier = latestTier }
+            if let latestWeekly { weekly = latestWeekly }
         }
-        return nil
+        return (tier, weekly)
+    }
+
+    /// 最後一筆含 `creditUsagePercent` 的 billing config 行(與 Grok CLI /usage 一致)。
+    public static func readWeeklyCreditsUsage(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024) -> GrokWeeklyCreditsUsage? {
+        readBillingTail(from: urls, tailBytes: tailBytes, needTier: false, needWeekly: true).weekly
     }
 
     /// 讀 log 尾端(最後 ≤2MiB)的 billing 行,取**最後一筆非空** subscriptionTier。
@@ -188,32 +207,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
     /// billing 行只在 grok CLI 啟動時寫入,重度使用下可能沉到很深(實測 ~1MB);
     /// tier 一經 ingest 便持久化於 limits-state(nil 讀數不清除),tail 抓到一次即可。
     public static func readSubscriptionTier(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024) -> String? {
-        let decoder = JSONDecoder()
-        for url in urls {
-            guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
-            defer { try? handle.close() }
-            let size = (try? handle.seekToEnd()) ?? 0
-            let start = size > UInt64(tailBytes) ? size - UInt64(tailBytes) : 0
-            try? handle.seek(toOffset: start)
-            guard let data = try? handle.readToEnd(), !data.isEmpty else { continue }
-
-            var latest: String?
-            var scanStart = data.startIndex
-            // 從截斷點起第一行可能不完整,逐行掃、壞行跳過即可。
-            while scanStart < data.endIndex {
-                let lineEnd = data[scanStart...].firstIndex(of: 0x0A) ?? data.endIndex
-                let line = data[scanStart..<lineEnd]
-                scanStart = lineEnd < data.endIndex ? data.index(after: lineEnd) : data.endIndex
-                // quickFilter:先做便宜的子字串檢查,再窄解碼。
-                guard line.count > 20, line.range(of: Data("subscriptionTier".utf8)) != nil else { continue }
-                if let parsed = try? decoder.decode(BillingLine.self, from: line),
-                   let tier = parsed.ctx?.subscriptionTier, !tier.isEmpty {
-                    latest = tier
-                }
-            }
-            if let latest { return latest }
-        }
-        return nil
+        readBillingTail(from: urls, tailBytes: tailBytes, needTier: true, needWeekly: false).tier
     }
 
     // MARK: - 檔案內解析上下文(跨增量掃描持久化)

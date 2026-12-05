@@ -111,6 +111,7 @@ runSuite("GrokCodeAdapterTests", [
     ("testGeneratedPricesNeverAutoPriceGrok", grok.testGeneratedPricesNeverAutoPriceGrok),
     ("testCuratedEntryDeliberatelyPricesGrok", grok.testCuratedEntryDeliberatelyPricesGrok),
     ("testBillingTierParsedFromLogTail", grok.testBillingTierParsedFromLogTail),
+    ("testBillingTailSplitAcrossFilesKeepsIndependentFirstFileRules", grok.testBillingTailSplitAcrossFilesKeepsIndependentFirstFileRules),
     ("testWeeklyCreditsPercentFromLogTail", grok.testWeeklyCreditsPercentFromLogTail),
     ("testPlanOnlyReadingEmittedThroughRefresh", grok.testPlanOnlyReadingEmittedThroughRefresh),
     ("testWeeklyReadingEmittedThroughRefresh", grok.testWeeklyReadingEmittedThroughRefresh),
