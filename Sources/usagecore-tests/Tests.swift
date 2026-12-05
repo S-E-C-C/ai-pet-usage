@@ -3194,6 +3194,43 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertEqual(Set(result.events.map(\.id)).count, 2, "same basename + same offset in two folders must not share an id")
     }
 
+    func testLegacyStructuredMarkKeepsOldIdsWhenFileShrinks() throws {
+        // A file already being read before the id change: a re-read after it shrinks must reproduce the ids
+        // the ledger already holds (`cu:<stem>:<offset>`), or surviving lines are counted twice.
+        let root = try writeLog(lines: [
+            tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1),
+            tokenLine(ts: "2026-12-05 07:01:00.000", input: 20, output: 2),
+        ])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (log, size) = adapter.structuredLogFiles(under: root)[0]
+        var legacy = ScanState()
+        legacy.files[log.path] = FileScanMark(offset: size, size: size, context: nil)
+        try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1) + "\n").data(using: .utf8)!.write(to: log)
+        let (result, _) = try adapter.refreshUsage(state: legacy)
+        let stem = log.deletingPathExtension().lastPathComponent
+        XCTAssertEqual(result.events.map(\.id), ["cu:\(stem):0"])
+    }
+
+    func testStructuredIdsAreStableAcrossShrinkReread() throws {
+        let root = try writeLog(lines: [
+            tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1),
+            tokenLine(ts: "2026-12-05 07:01:00.000", input: 20, output: 2),
+        ])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        let log = adapter.structuredLogFiles(under: root)[0].url
+        try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1) + "\n").data(using: .utf8)!.write(to: log)
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.map(\.id), [r1.events[0].id], "a surviving line keeps its id")
+        XCTAssertTrue(r1.events[0].id.contains("2026-12-05 07:00:00.000"), "id uses the raw timestamp text, not the time zone")
+    }
+
+    func testDaemonInodeIsKeptWhenCurrentIsUnavailable() {
+        XCTAssertEqual(CursorIdeAdapter.inodeToStore(current: nil, saved: "1"), "1")
+        XCTAssertEqual(CursorIdeAdapter.inodeToStore(current: "2", saved: "1"), "2")
+        XCTAssertNil(CursorIdeAdapter.inodeToStore(current: nil, saved: nil))
+    }
+
     func testRewrittenStructuredLogDoesNotReuseAnId() throws {
         let root = try writeLog(lines: [tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1)])
         let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
