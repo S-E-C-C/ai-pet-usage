@@ -3145,6 +3145,14 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertEqual(r2.events.map(\.tokens.output), [2])
     }
 
+    func testDaemonMarkIsDroppedOnlyWhenBothInodesDifferKnown() {
+        XCTAssertTrue(CursorIdeAdapter.daemonMarkStillApplies(savedInode: nil, currentInode: "1"))
+        XCTAssertTrue(CursorIdeAdapter.daemonMarkStillApplies(savedInode: "1", currentInode: nil),
+                      "an unreadable inode is unknown, not a new file")
+        XCTAssertTrue(CursorIdeAdapter.daemonMarkStillApplies(savedInode: "1", currentInode: "1"))
+        XCTAssertFalse(CursorIdeAdapter.daemonMarkStillApplies(savedInode: "1", currentInode: "2"))
+    }
+
     func testMoltenUnreadableTokenLinesCountAsParseErrors() throws {
         let log = makeTempDir().appendingPathComponent("daemon.log")
         var data = Data()
