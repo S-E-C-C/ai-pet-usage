@@ -45,7 +45,7 @@ final class CursorQuotaTests: XCTestCase {
         let quota = CursorQuotaSnapshot(autoPercentUsed: 10, apiPercentUsed: 20,
                                          billingCycleStart: now, billingCycleEnd: now.addingTimeInterval(86400 * 20),
                                          fetchedAt: now)
-        let expanded = CursorQuotaDisplay.expandLimitStates([base], quota: quota)
+        let expanded = CursorQuotaDisplay.expandLimitStates([base], quota: quota, now: now)
         XCTAssertEqual(expanded.map { $0.providerId }, [CursorQuotaDisplay.autoId, CursorQuotaDisplay.apiId])
         XCTAssertEqual(expanded[0].weekly.usedPercent, 10)
         XCTAssertEqual(expanded[1].weekly.usedPercent, 20)
