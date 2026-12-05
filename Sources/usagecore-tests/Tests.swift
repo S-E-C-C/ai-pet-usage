@@ -2932,6 +2932,32 @@ final class GrokCodeAdapterTests: XCTestCase {
         XCTAssertNil(GrokCodeAdapter.readSubscriptionTier(from: [dir.appendingPathComponent("nope.jsonl")]))
     }
 
+    func testBillingTailSplitAcrossFilesKeepsIndependentFirstFileRules() throws {
+        let dir = makeTempDir()
+        let fileA = dir.appendingPathComponent("a.jsonl")
+        let fileB = dir.appendingPathComponent("b.jsonl")
+        let short = dir.appendingPathComponent("short.jsonl")
+        try """
+        {"ctx":{"subscriptionTier":"SuperGrok"}}
+        """.data(using: .utf8)!.write(to: fileA)
+        try """
+        {"ctx":{"subscriptionTier":"Free"}}
+        {"ctx":{"config":{"creditUsagePercent":40}}}
+        """.data(using: .utf8)!.write(to: fileB)
+        try "{\"subscriptionTier\"}".data(using: .utf8)!.write(to: short)
+
+        XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [fileA, fileB]), "SuperGrok")
+        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [fileA, fileB])?.usedPercent, 40)
+        XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [dir.appendingPathComponent("missing.jsonl"), fileA]), "SuperGrok")
+        XCTAssertNil(GrokCodeAdapter.readSubscriptionTier(from: [short]))
+
+        let adapter = GrokCodeAdapter(roots: [try makeFixtureSessions()], billingLogFiles: [fileA, fileB])
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.rateLimits.count, 1)
+        XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
+        XCTAssertEqual(result.rateLimits[0].secondary?.usedPercent, 40)
+    }
+
     func testWeeklyCreditsPercentFromLogTail() throws {
         let dir = makeTempDir()
         let log = dir.appendingPathComponent("unified.jsonl")
