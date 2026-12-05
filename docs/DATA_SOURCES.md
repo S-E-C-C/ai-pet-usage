@@ -136,7 +136,7 @@ Enable the provider in Settings → Providers (off by default, like OpenCode). T
 - `~/.grok/agent-host-daemon/daemon.log` (Molten / Cursor 3.33+ agent host; same token-ring lines with `meta={…}` instead of JSON)
 - Overrides: `CURSOR_LOGS` for structured-log root; `CURSOR_AGENT_HOST_LOG` for the Molten daemon log file path.
 
-When both sources are present, the same API round may appear in structured logs and `daemon.log`. Within one refresh, structured events win over matching agent-host duplicates (same model and per-request token counts, timestamps within ~2s). Across refreshes, whichever half reached the ledger first wins so totals are not double-counted (fingerprints persist in scan state); a daemon-only row can remain until a full reindex if Molten logged the round before the structured file caught up. Molten-only installs use `daemon.log` alone.
+Both sources are read and counted as they are; there is no cross-source dedupe. Cursor's classic structured logs stopped when the Molten `daemon.log` started (no overlapping requests were observed), and a token-count fingerprint cannot tell a duplicate from two real requests with the same counts. If a Cursor build ever wrote the same request to both logs, it would be counted twice.
 
 **Lines consumed**
 
