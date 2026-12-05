@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Reads Cursor IDE usage from:
@@ -166,20 +165,14 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
                     var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
                     let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
-                    // A file already being read before ids carried the path keeps the old id format, so a
-                    // re-read (e.g. after it shrinks) reproduces the ids the ledger already holds.
-                    let legacyIds = mark != nil && mark?.context?[Self.structuredIdVersionKey] == nil
                     do {
                         let newOffset = try StructuredLogScanner.scan(
                             url: url, from: startOffset,
                             quickFilters: ["Setting token details", "startup.workspace_paths"]
                         ) { hit in
-                            Self.handleStructuredLine(hit, decoder: decoder, sourcePath: url.path, legacyIds: legacyIds,
-                                                    ctx: &ctx, events: &events, parseErrors: &parseErrors)
+                            Self.handleStructuredLine(hit, decoder: decoder, sourcePath: url.path, ctx: &ctx, events: &events, parseErrors: &parseErrors)
                         }
-                        var context = ctx.serialized()
-                        if !legacyIds { context[Self.structuredIdVersionKey] = "2" }
-                        newState.files[key] = FileScanMark(offset: newOffset, size: size, context: context)
+                        newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
                     } catch {
                         parseErrors += 1
                         complete = false
@@ -244,21 +237,11 @@ public struct CursorIdeAdapter: ProviderAdapter {
                 newState)
     }
 
-    static let structuredIdVersionKey = "ids"
-
-    /// Session folders can repeat a log's basename and a rewritten file repeats offsets, and the ledger drops a
-    /// repeated id, so the id carries a stable hash of the full path plus the line's raw timestamp text (not the
-    /// parsed time, which depends on the machine's time zone). Files whose mark predates this keep the old
-    /// `cu:<stem>:<offset>` ids (`legacy`) so their re-reads match what the ledger holds.
-    static func structuredEventId(sourcePath: String, line: Data, byteOffset: Int64, legacy: Bool) -> String {
-        if legacy {
-            let stem = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
-            return "cu:\(stem):\(byteOffset)"
-        }
-        let digest = SHA256.hash(data: Data(sourcePath.utf8))
-        let pathKey = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
-        let stamp = String(decoding: line.prefix(23), as: UTF8.self)
-        return "cu:s:\(pathKey):\(stamp):\(byteOffset)"
+    /// `cu:<file stem>:<byte offset>`: depends only on the file, never on scan state, so any re-read reproduces
+    /// the ids the ledger already holds. Cursor's log names carry a timestamp and random suffix, so stems are unique.
+    static func structuredEventId(sourcePath: String, byteOffset: Int64) -> String {
+        let stem = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
+        return "cu:\(stem):\(byteOffset)"
     }
 
     /// Keep the last known inode when the current one cannot be read.
@@ -325,7 +308,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
     }
 
     static func handleStructuredLine(_ hit: StructuredLogScanner.LineHit, decoder: JSONDecoder, sourcePath: String,
-                                     legacyIds: Bool = false, ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
+                                     ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
         guard let ts = parseStructuredLogTimestamp(hit.data) else { return }
         guard let jsonStart = hit.data.firstIndex(of: UInt8(ascii: "{")) else { return }
         let jsonData = Data(hit.data[jsonStart...])
@@ -352,8 +335,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
             return
         }
         emitRequest(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-structured-log",
-                    id: structuredEventId(sourcePath: sourcePath, line: hit.data, byteOffset: hit.byteOffset,
-                                          legacy: legacyIds),
+                    id: structuredEventId(sourcePath: sourcePath, byteOffset: hit.byteOffset),
                     ctx: &ctx, events: &events)
     }
 
@@ -441,17 +423,49 @@ public struct CursorIdeAdapter: ProviderAdapter {
         let slice = line[metaStart...]
         guard let end = matchingBraceEnd(in: slice) else { return nil }
         let body = String(slice[..<end])
-        let keys = ["modelName", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
+        let keys: Set<String> = ["modelName", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
         var out: [String: String] = [:]
-        for key in keys {
-            if let quoted = firstRegexCapture("(?<![A-Za-z0-9_])\(key):\\s*\"([^\"]*)\"", in: body) {
-                out[key] = quoted
-            } else if let num = firstRegexCapture("(?<![A-Za-z0-9_])\(key):\\s*(\\d+)", in: body) {
-                out[key] = num
-            }
+        for (key, value) in topLevelMetaPairs(body) where keys.contains(key) && out[key] == nil {
+            out[key] = value
         }
         guard out["inputTokens"] != nil || out["outputTokens"] != nil else { return nil }
         return out
+    }
+
+    /// Splits `key: "str", key2: 42` at top-level commas, skipping commas and text inside quoted values,
+    /// so a key name that appears inside a string value is never read as a field.
+    static func topLevelMetaPairs(_ body: String) -> [(String, String)] {
+        var pairs: [(String, String)] = []
+        var field = ""
+        var inQuote = false
+        var escaped = false
+        func flush() {
+            if let colon = field.firstIndex(of: ":") {
+                let key = field[..<colon].trimmingCharacters(in: .whitespaces)
+                var value = field[field.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+                    value = String(value.dropFirst().dropLast())
+                } else if value.isEmpty || !value.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                    field = ""
+                    return   // only quoted strings and plain digit runs are values (e.g. `null` is not)
+                }
+                pairs.append((key, value))
+            }
+            field = ""
+        }
+        for c in body {
+            if inQuote {
+                if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inQuote = false }
+                field.append(c)
+            } else if c == "," {
+                flush()
+            } else {
+                if c == "\"" { inQuote = true }
+                field.append(c)
+            }
+        }
+        flush()
+        return pairs
     }
 
     static func matchingBraceEnd(in slice: Substring) -> String.Index? {
@@ -479,14 +493,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
             i = slice.index(after: i)
         }
         return nil
-    }
-
-    static func firstRegexCapture(_ pattern: String, in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
-              let cap = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[cap])
     }
 
     private static let structuredLogTimestampFormatter: DateFormatter = {
