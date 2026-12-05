@@ -28,11 +28,8 @@ public struct CursorIdeAdapter: ProviderAdapter {
         return [host]
     }
 
-    /// Persisted across refreshes so structured + agent-host halves of one round dedupe when they arrive separately.
-    static let crossSourceStateKey = "$cursor-ide.crossSourceDedupe"
-    private static let crossSourceContextKey = "entries"
-    private static let crossSourceMaxEntries = 256
-    private static let crossSourceMaxAgeMs: Int64 = 7 * 24 * 3_600 * 1_000
+    /// Scan-state key written by a removed cross-source dedupe; dropped on refresh.
+    static let legacyCrossSourceStateKey = "$cursor-ide.crossSourceDedupe"
 
     /// - Parameters:
     ///   - logRoots: Structured-log directory root(s). When nil, uses Application Support Cursor logs (or `CURSOR_LOGS`).
@@ -226,122 +223,13 @@ public struct CursorIdeAdapter: ProviderAdapter {
             }
         }
 
-        var persistedCross = Self.loadCrossSourceRecords(from: state)
-        events = Self.dropEventsMatchingPersistedCrossSource(events, persisted: &persistedCross)
-        events = Self.dedupeCrossSourceEvents(events)
-        Self.storeCrossSourceRecords(events, persisted: &persistedCross, into: &newState)
+        newState.files[Self.legacyCrossSourceStateKey] = nil
 
         return (AdapterRefreshResult(events: events, rateLimits: [], scannedFiles: scanned,
                                      parseErrors: parseErrors,
                                      completeness: (complete && parseErrors == 0) ? .complete
                                      : .incomplete("some sources unreadable or unparsable")),
                 newState)
-    }
-
-    /// Cross-refresh fingerprints for legacy structured logs vs Molten `daemon.log` duplicates.
-    /// Same-refresh pairing prefers structured (`dedupeCrossSourceEvents`); across refreshes the ledger keeps
-    /// whichever source arrived first and drops the late duplicate here (1:1 match on model + per-request token counts, ~2s skew).
-    struct CrossSourceRecord: Equatable {
-        var sourceKind: String
-        var tokenKey: String
-        var timestampMs: Int64
-    }
-
-    static func loadCrossSourceRecords(from state: ScanState) -> [CrossSourceRecord] {
-        guard let raw = state.files[crossSourceStateKey]?.context?[crossSourceContextKey] else { return [] }
-        return raw.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-            guard parts.count == 3,
-                  let ms = Int64(parts[1]) else { return nil }
-            return CrossSourceRecord(sourceKind: String(parts[0]), tokenKey: String(parts[2]), timestampMs: ms)
-        }
-    }
-
-    static func dropEventsMatchingPersistedCrossSource(_ events: [UsageEvent],
-                                                       persisted: inout [CrossSourceRecord],
-                                                       maxSkewMs: Int64 = 2_000) -> [UsageEvent] {
-        guard !persisted.isEmpty else { return events }
-        var kept: [UsageEvent] = []
-        for event in events {
-            let key = tokenModelKey(event)
-            let ms = epochMilliseconds(event.timestamp)
-            let opposite = event.sourceKind == "cursor-agent-host-log" ? "cursor-structured-log" : "cursor-agent-host-log"
-            if let idx = persisted.firstIndex(where: { record in
-                record.sourceKind == opposite && record.tokenKey == key && abs(record.timestampMs - ms) <= maxSkewMs
-            }) {
-                persisted.remove(at: idx)
-                // First source to land in the ledger wins across refreshes (avoids double-count);
-                // same-refresh pairing in `dedupeCrossSourceEvents` still prefers structured.
-            } else {
-                kept.append(event)
-            }
-        }
-        return kept
-    }
-
-    static func storeCrossSourceRecords(_ emitted: [UsageEvent], persisted: inout [CrossSourceRecord],
-                                        into state: inout ScanState) {
-        let nowMs = epochMilliseconds(Date())
-        for event in emitted {
-            persisted.append(CrossSourceRecord(sourceKind: event.sourceKind,
-                                               tokenKey: tokenModelKey(event),
-                                               timestampMs: epochMilliseconds(event.timestamp)))
-        }
-        persisted = persisted.filter { nowMs - $0.timestampMs <= crossSourceMaxAgeMs }
-        if persisted.count > crossSourceMaxEntries {
-            persisted.removeFirst(persisted.count - crossSourceMaxEntries)
-        }
-        let serialized = persisted.map { "\($0.sourceKind)\t\($0.timestampMs)\t\($0.tokenKey)" }.joined(separator: "\n")
-        state.files[crossSourceStateKey] = FileScanMark(
-            offset: 0, size: 0,
-            context: serialized.isEmpty ? nil : [crossSourceContextKey: serialized])
-    }
-
-    /// Pair each structured event with at most one agent-host duplicate within `maxSkewMs` (structured wins).
-    static func dedupeCrossSourceEvents(_ events: [UsageEvent], maxSkewMs: Int64 = 2_000) -> [UsageEvent] {
-        guard events.count > 1 else { return events }
-        var structured: [UsageEvent] = []
-        var agentHost: [UsageEvent] = []
-        for e in events {
-            if e.sourceKind == "cursor-agent-host-log" { agentHost.append(e) }
-            else { structured.append(e) }
-        }
-        guard !structured.isEmpty, !agentHost.isEmpty else {
-            return events.sorted { $0.timestamp < $1.timestamp }
-        }
-
-        var adjacency: [[Int]] = Array(repeating: [], count: structured.count)
-        for (si, st) in structured.enumerated() {
-            let key = tokenModelKey(st)
-            let stMs = epochMilliseconds(st.timestamp)
-            for (ai, ah) in agentHost.enumerated() where tokenModelKey(ah) == key {
-                guard abs(epochMilliseconds(ah.timestamp) - stMs) <= maxSkewMs else { continue }
-                adjacency[si].append(ai)
-            }
-        }
-        var agentMatch: [Int: Int] = [:]
-        func augment(_ si: Int, _ seen: inout Set<Int>) -> Bool {
-            for ai in adjacency[si] {
-                if seen.contains(ai) { continue }
-                seen.insert(ai)
-                if agentMatch[ai] == nil || augment(agentMatch[ai]!, &seen) {
-                    agentMatch[ai] = si
-                    return true
-                }
-            }
-            return false
-        }
-        for si in structured.indices {
-            var seen = Set<Int>()
-            _ = augment(si, &seen)
-        }
-        let keptAgentHost = agentHost.enumerated().compactMap { agentMatch[$0.offset] != nil ? nil : $0.element }
-        return (structured + keptAgentHost).sorted { $0.timestamp < $1.timestamp }
-    }
-
-    static func tokenModelKey(_ event: UsageEvent) -> String {
-        "\(event.modelId ?? "")|\(event.tokens.input)|\(event.tokens.output)|" +
-            "\(event.tokens.cacheRead)|\(event.tokens.cacheWriteUnknown)"
     }
 
     static func epochMilliseconds(_ date: Date) -> Int64 {

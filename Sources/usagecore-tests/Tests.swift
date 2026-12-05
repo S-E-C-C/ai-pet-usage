@@ -3166,77 +3166,27 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertFalse(CursorIdeAdapter(logRoots: [], includeDefaultAgentHostLog: false).detectAvailability().available)
     }
 
-    func testDedupesIdenticalRoundAcrossStructuredAndAgentHost() {
-        let ts = date("2026-12-05T05:16:43.242Z")
-        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 10, cacheWriteUnknown: 0)
-        let structured = UsageEvent(
-            id: "cu:log:1", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
-            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
-        let agentHost = UsageEvent(
-            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
-            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
-        let out = CursorIdeAdapter.dedupeCrossSourceEvents([agentHost, structured])
-        XCTAssertEqual(out.count, 1)
-        XCTAssertEqual(out[0].sourceKind, "cursor-structured-log")
+    func testIdenticalRequestsFromBothSourcesAreBothCounted() throws {
+        // No cross-source dedupe: the two logs never overlap in practice, and a token-count fingerprint
+        // cannot tell a duplicate from two real requests with the same counts.
+        let instant = date("2026-12-05T05:16:43.242Z")
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        local.timeZone = .current
+        let root = try writeLog(lines: [tokenLine(ts: local.string(from: instant), input: 500, output: 30)])
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T05:16:43.242Z", input: 500, output: 30)])
+        let adapter = CursorIdeAdapter(logRoots: [root], agentHostLogFile: log, includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 2)
     }
 
-    func testDedupesAcrossSourcesWithinTimestampSkew() {
-        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 0, cacheWriteUnknown: 0)
-        let structured = UsageEvent(
-            id: "cu:log:1", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:43.242Z"), tokens: tokens,
-            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
-        let agentHost = UsageEvent(
-            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:43.900Z"), tokens: tokens,
-            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
-        XCTAssertEqual(CursorIdeAdapter.dedupeCrossSourceEvents([agentHost, structured]).count, 1)
-    }
-
-    func testDedupePairsStaggeredTimestampsOptimally() {
-        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 0, cacheWriteUnknown: 0)
-        let structured0 = UsageEvent(
-            id: "cu:log:0", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:40.000Z"), tokens: tokens,
-            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
-        let structured3 = UsageEvent(
-            id: "cu:log:3", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:43.000Z"), tokens: tokens,
-            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
-        let agent2 = UsageEvent(
-            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:42.000Z"), tokens: tokens,
-            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
-        let agent4 = UsageEvent(
-            id: "cu:daemon:4", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:44.000Z"), tokens: tokens,
-            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
-        XCTAssertEqual(CursorIdeAdapter.dedupeCrossSourceEvents([structured0, structured3, agent2, agent4]).count, 2)
-    }
-
-    func testCrossRefreshDedupeWhenSourcesArriveSeparately() throws {
-        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 0, cacheWriteUnknown: 0)
-        let ts = date("2026-12-05T05:16:43.242Z")
-        let structured = UsageEvent(
-            id: "cu:log:1", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
-            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
-        let agentHost = UsageEvent(
-            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
-            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
-
+    func testRefreshDropsLegacyCrossSourceStateKey() throws {
         var state = ScanState()
-        var persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
-        CursorIdeAdapter.storeCrossSourceRecords([structured], persisted: &persisted, into: &state)
-        persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
-        XCTAssertEqual(CursorIdeAdapter.dropEventsMatchingPersistedCrossSource([agentHost],
-                                                                               persisted: &persisted).count, 0)
-
-        state = ScanState()
-        persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
-        CursorIdeAdapter.storeCrossSourceRecords([agentHost], persisted: &persisted, into: &state)
-        persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
-        XCTAssertEqual(CursorIdeAdapter.dropEventsMatchingPersistedCrossSource([structured],
-                                                                               persisted: &persisted).count, 0)
+        state.files["$cursor-ide.crossSourceDedupe"] = FileScanMark(offset: 0, size: 0, context: ["entries": "x"])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], includeDefaultAgentHostLog: false)
+        let (_, newState) = try adapter.refreshUsage(state: state)
+        XCTAssertNil(newState.files["$cursor-ide.crossSourceDedupe"])
     }
 
     func testWatchFilesIncludesDaemonPathBeforeFileExists() {
@@ -3245,19 +3195,6 @@ final class CursorIdeAdapterTests: XCTestCase {
         let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: missing,
                                        includeDefaultAgentHostLog: false)
         XCTAssertEqual(adapter.watchFiles.map(\.path), [missing.path])
-    }
-
-    func testDedupeDoesNotCollapseTwoAgentHostEvents() {
-        let tokens = TokenBreakdown(input: 100, output: 10, cacheRead: 0, cacheWriteUnknown: 0)
-        let a = UsageEvent(
-            id: "cu:daemon:1", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:43.242Z"), tokens: tokens,
-            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
-        let b = UsageEvent(
-            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5",
-            timestamp: date("2026-12-05T05:16:44.242Z"), tokens: tokens,
-            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
-        XCTAssertEqual(CursorIdeAdapter.dedupeCrossSourceEvents([a, b]).count, 2)
     }
 
     func testWatchFilesIncludesMoltenDaemonLog() throws {
