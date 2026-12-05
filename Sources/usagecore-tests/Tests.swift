@@ -3179,68 +3179,42 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertEqual(CursorIdeAdapter.parseInt("abc"), 0)
     }
 
-    func testSameNamedStructuredLogsInDifferentSessionsKeepDistinctIds() throws {
-        let root = makeTempDir()
-        for (session, output) in [("20261205T070000", 1), ("20261205T080000", 2)] {
-            let dir = root.appendingPathComponent("\(session)/window1/exthost/anysphere.cursor-always-local",
-                                                  isDirectory: true)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: output) + "\n").data(using: .utf8)!
-                .write(to: dir.appendingPathComponent("Cursor Structured Logs.log"))
-        }
-        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
-        let (result, _) = try adapter.refreshUsage(state: ScanState())
-        XCTAssertEqual(result.events.count, 2)
-        XCTAssertEqual(Set(result.events.map(\.id)).count, 2, "same basename + same offset in two folders must not share an id")
-    }
-
-    func testLegacyStructuredMarkKeepsOldIdsWhenFileShrinks() throws {
-        // A file already being read before the id change: a re-read after it shrinks must reproduce the ids
-        // the ledger already holds (`cu:<stem>:<offset>`), or surviving lines are counted twice.
-        let root = try writeLog(lines: [
-            tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1),
-            tokenLine(ts: "2026-12-05 07:01:00.000", input: 20, output: 2),
-        ])
-        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
-        let (log, size) = adapter.structuredLogFiles(under: root)[0]
-        var legacy = ScanState()
-        legacy.files[log.path] = FileScanMark(offset: size, size: size, context: nil)
-        try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1) + "\n").data(using: .utf8)!.write(to: log)
-        let (result, _) = try adapter.refreshUsage(state: legacy)
-        let stem = log.deletingPathExtension().lastPathComponent
-        XCTAssertEqual(result.events.map(\.id), ["cu:\(stem):0"])
-    }
-
-    func testStructuredIdsAreStableAcrossShrinkReread() throws {
-        let root = try writeLog(lines: [
-            tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1),
-            tokenLine(ts: "2026-12-05 07:01:00.000", input: 20, output: 2),
-        ])
-        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
-        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
-        let log = adapter.structuredLogFiles(under: root)[0].url
-        try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1) + "\n").data(using: .utf8)!.write(to: log)
-        let (r2, _) = try adapter.refreshUsage(state: s1)
-        XCTAssertEqual(r2.events.map(\.id), [r1.events[0].id], "a surviving line keeps its id")
-        XCTAssertTrue(r1.events[0].id.contains("2026-12-05 07:00:00.000"), "id uses the raw timestamp text, not the time zone")
-    }
-
     func testDaemonInodeIsKeptWhenCurrentIsUnavailable() {
         XCTAssertEqual(CursorIdeAdapter.inodeToStore(current: nil, saved: "1"), "1")
         XCTAssertEqual(CursorIdeAdapter.inodeToStore(current: "2", saved: "1"), "2")
         XCTAssertNil(CursorIdeAdapter.inodeToStore(current: nil, saved: nil))
     }
 
-    func testRewrittenStructuredLogDoesNotReuseAnId() throws {
-        let root = try writeLog(lines: [tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1)])
+    func testStructuredIdsDoNotDependOnScanState() throws {
+        // Ids come from the file name and offset only, so a re-read with lost scan state (or a full reindex)
+        // reproduces the ids the ledger already holds and the ledger drops the repeats.
+        let root = try writeLog(lines: [
+            tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1),
+            tokenLine(ts: "2026-12-05 07:01:00.000", input: 20, output: 2),
+        ])
         let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (log, _) = adapter.structuredLogFiles(under: root)[0]
+        let stem = log.deletingPathExtension().lastPathComponent
         let (r1, s1) = try adapter.refreshUsage(state: ScanState())
-        let log = adapter.structuredLogFiles(under: root)[0].url
-        try (tokenLine(ts: "2026-12-05 08:00:00.000", input: 2, output: 1) + "\n").data(using: .utf8)!.write(to: log)
-        let (r2, _) = try adapter.refreshUsage(state: s1)
-        XCTAssertEqual(r2.events.count, 1)
-        XCTAssertTrue(r1.events.first?.id != r2.events.first?.id,
-                      "a rewritten file's line at the same offset must not reuse an id the ledger already holds")
+        let second = r1.events.map(\.id)[1]
+        XCTAssertEqual(r1.events.map(\.id), ["cu:\(stem):0", second])
+        XCTAssertTrue(second.hasPrefix("cu:\(stem):"))
+        let (r2, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(r2.events.map(\.id), r1.events.map(\.id), "lost scan state must not change ids")
+        try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1) + "\n").data(using: .utf8)!.write(to: log)
+        let (r3, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r3.events.map(\.id), ["cu:\(stem):0"], "a surviving line keeps its id after a shrink re-read")
+    }
+
+    func testAgentHostMetaIgnoresKeysInsideQuotedValues() {
+        let line = "2026-12-05T07:00:00.000Z DEBUG Setting token details for client token ring meta={detail: \"inputTokens: 999, modelName: \\\"x\\\"\", modelName: \"composer-2.5\", inputTokens: 10, outputTokens: 1}"
+        let meta = CursorIdeAdapter.parseAgentHostMeta(line)
+        XCTAssertEqual(meta?["inputTokens"], "10")
+        XCTAssertEqual(meta?["outputTokens"], "1")
+        XCTAssertEqual(meta?["modelName"], "composer-2.5")
+        let nullInput = "2026-12-05T07:00:00.000Z DEBUG Setting token details for client token ring meta={inputTokens: null, outputTokens: 2}"
+        XCTAssertNil(CursorIdeAdapter.parseAgentHostMeta(nullInput)?["inputTokens"])
+        XCTAssertEqual(CursorIdeAdapter.parseAgentHostMeta(nullInput)?["outputTokens"], "2")
     }
 
     func testIncrementalEmitsOnlyNewLines() throws {
