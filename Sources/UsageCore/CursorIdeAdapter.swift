@@ -195,10 +195,16 @@ public struct CursorIdeAdapter: ProviderAdapter {
             let key = hostURL.path
             // Not `URL.resourceValues`: it caches on the URL instance, and this adapter (and its URL) lives
             // for the whole app session, so the daemon log would look frozen at its first-seen size.
-            let size = ((try? FileManager.default.attributesOfItem(atPath: hostURL.path))?[.size] as? NSNumber)?
-                .int64Value ?? 0
-            let mark = state.files[key]
-            if !(mark?.size == size && mark?.offset == size) {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: hostURL.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            // A rotated/replaced log is a new file (new inode): its saved offset means nothing, read it from 0.
+            let inode = (attrs?[.systemFileNumber] as? NSNumber).map { String($0.uint64Value) }
+            let savedInode = state.files[key]?.context?["inode"]
+            let mark = (savedInode == nil || savedInode == inode) ? state.files[key] : nil
+            if attrs == nil {
+                parseErrors += 1
+                complete = false
+            } else if !(mark?.size == size && mark?.offset == size) {
                 scanned += 1
                 var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
                 let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
@@ -210,7 +216,9 @@ public struct CursorIdeAdapter: ProviderAdapter {
                         Self.handleAgentHostLine(hit, sourcePath: hostURL.path, ctx: &ctx,
                                                  events: &events, parseErrors: &parseErrors)
                     }
-                    newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                    var context = ctx.serialized()
+                    if let inode { context["inode"] = inode }
+                    newState.files[key] = FileScanMark(offset: newOffset, size: size, context: context)
                 } catch {
                     parseErrors += 1
                     complete = false
@@ -232,7 +240,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
     /// Cross-refresh fingerprints for legacy structured logs vs Molten `daemon.log` duplicates.
     /// Same-refresh pairing prefers structured (`dedupeCrossSourceEvents`); across refreshes the ledger keeps
-    /// whichever source arrived first and drops the late duplicate here (1:1 match on model + token delta, ~2s skew).
+    /// whichever source arrived first and drops the late duplicate here (1:1 match on model + per-request token counts, ~2s skew).
     struct CrossSourceRecord: Equatable {
         var sourceKind: String
         var tokenKey: String
@@ -424,9 +432,13 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
     static func handleAgentHostLine(_ hit: StructuredLogScanner.LineHit, sourcePath: String,
                                     ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
-        guard let line = String(data: hit.data, encoding: .utf8) else { return }
+        // Every hit passed the token-ring quick filter, so a line we cannot read is a lost request: report it.
+        guard let line = String(data: hit.data, encoding: .utf8),
+              let ts = parseAgentHostLogTimestamp(hit.data) else {
+            parseErrors += 1
+            return
+        }
         guard line.contains("Setting token details for client token ring") else { return }
-        guard let ts = parseAgentHostLogTimestamp(hit.data) else { return }
         guard let fields = parseAgentHostMeta(line) else {
             parseErrors += 1
             return
@@ -478,7 +490,11 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
     static func parseInt(_ raw: String?) -> Int {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return 0 }
-        return min(max(Int(raw) ?? 0, 0), maxTokenCount)
+        guard let value = Int(raw) else {
+            // All digits but too large for Int: saturate instead of silently counting 0.
+            return raw.allSatisfy({ $0.isASCII && $0.isNumber }) ? maxTokenCount : 0
+        }
+        return min(max(value, 0), maxTokenCount)
     }
 
     static let maxTokenCount = 1_000_000_000_000
@@ -513,9 +529,21 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
     static func matchingBraceEnd(in slice: Substring) -> String.Index? {
         var depth = 1
+        var inQuote = false
         var i = slice.startIndex
         while i < slice.endIndex {
             let c = slice[i]
+            if inQuote {
+                if c == "\\" {
+                    i = slice.index(after: i)
+                    if i == slice.endIndex { break }
+                } else if c == "\"" {
+                    inQuote = false
+                }
+                i = slice.index(after: i)
+                continue
+            }
+            if c == "\"" { inQuote = true }
             if c == "{" { depth += 1 }
             if c == "}" {
                 depth -= 1
