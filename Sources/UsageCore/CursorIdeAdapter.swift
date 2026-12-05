@@ -197,7 +197,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
             // A rotated/replaced log is a new file (new inode): its saved offset means nothing, read it from 0.
             let inode = (attrs?[.systemFileNumber] as? NSNumber).map { String($0.uint64Value) }
             let savedInode = state.files[key]?.context?["inode"]
-            let mark = (savedInode == nil || savedInode == inode) ? state.files[key] : nil
+            let mark = Self.daemonMarkStillApplies(savedInode: savedInode, currentInode: inode) ? state.files[key] : nil
             if attrs == nil {
                 parseErrors += 1
                 complete = false
@@ -236,6 +236,12 @@ public struct CursorIdeAdapter: ProviderAdapter {
                                      completeness: (complete && parseErrors == 0) ? .complete
                                      : .incomplete("some sources unreadable or unparsable")),
                 newState)
+    }
+
+    /// A saved daemon.log mark is discarded only when both inodes are known and differ.
+    static func daemonMarkStillApplies(savedInode: String?, currentInode: String?) -> Bool {
+        guard let savedInode, let currentInode else { return true }
+        return savedInode == currentInode
     }
 
     static func epochMilliseconds(_ date: Date) -> Int64 {
