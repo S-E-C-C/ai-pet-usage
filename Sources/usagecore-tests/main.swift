@@ -118,8 +118,12 @@ runSuite("GrokCodeAdapterTests", [
 
 let cursorIde = CursorIdeAdapterTests()
 runSuite("CursorIdeAdapterTests", [
-    ("testParsesDeltaTokensModelAndProject", cursorIde.testParsesDeltaTokensModelAndProject),
-    ("testRegressionResetsWithoutNegativeEvent", cursorIde.testRegressionResetsWithoutNegativeEvent),
+    ("testParsesPerRequestTokensModelAndProject", cursorIde.testParsesPerRequestTokensModelAndProject),
+    ("testSmallerLaterRequestStillCounts", cursorIde.testSmallerLaterRequestStillCounts),
+    ("testCacheReadAboveInputClampsUncachedInputToZero", cursorIde.testCacheReadAboveInputClampsUncachedInputToZero),
+    ("testRealMoltenRoundsSumPerRequest", cursorIde.testRealMoltenRoundsSumPerRequest),
+    ("testMoltenLinesAppendedBetweenRefreshesAreCounted", cursorIde.testMoltenLinesAppendedBetweenRefreshesAreCounted),
+    ("testMoltenEventIdsStayUniqueAfterDaemonLogTruncation", cursorIde.testMoltenEventIdsStayUniqueAfterDaemonLogTruncation),
     ("testIncrementalEmitsOnlyNewLines", cursorIde.testIncrementalEmitsOnlyNewLines),
     ("testAvailabilityFollowsRootExistence", cursorIde.testAvailabilityFollowsRootExistence),
     ("testDedupesIdenticalRoundAcrossStructuredAndAgentHost",
