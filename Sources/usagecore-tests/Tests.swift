@@ -3006,7 +3006,8 @@ final class CursorIdeAdapterTests: XCTestCase {
             "\"message\":\"Setting token details for client token ring\",\"metadata\":\(meta)}"
     }
 
-    func testParsesDeltaTokensModelAndProject() throws {
+    func testParsesPerRequestTokensModelAndProject() throws {
+        // Each token-ring line is one model request (inputTokens includes cached tokens).
         let lines = [
             workspaceLine(),
             tokenLine(ts: "2026-11-10 08:01:00.000", input: 1000, output: 50),
@@ -3018,8 +3019,8 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertEqual(result.events.count, 2)
         XCTAssertEqual(result.events[0].tokens.input, 1000)
         XCTAssertEqual(result.events[0].tokens.output, 50)
-        XCTAssertEqual(result.events[1].tokens.input, 500)
-        XCTAssertEqual(result.events[1].tokens.output, 30)
+        XCTAssertEqual(result.events[1].tokens.input, 1490, "uncached input = inputTokens - cacheReadTokens")
+        XCTAssertEqual(result.events[1].tokens.output, 80, "output is per request, not a delta")
         XCTAssertEqual(result.events[1].tokens.cacheRead, 10)
         XCTAssertEqual(result.events[0].modelId, "composer-2.5")
         XCTAssertEqual(result.events[0].projectId, projectPath)
@@ -3027,7 +3028,7 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertEqual(result.rateLimits.count, 0)
     }
 
-    func testRegressionResetsWithoutNegativeEvent() throws {
+    func testSmallerLaterRequestStillCounts() throws {
         let lines = [
             tokenLine(ts: "2026-11-10 08:01:00.000", input: 2000, output: 100),
             tokenLine(ts: "2026-11-10 08:02:00.000", input: 500, output: 20),
@@ -3036,9 +3037,63 @@ final class CursorIdeAdapterTests: XCTestCase {
         let root = try writeLog(lines: lines)
         let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
         let (result, _) = try adapter.refreshUsage(state: ScanState())
-        XCTAssertEqual(result.events.count, 2, "regression line emits nothing; third line deltas from new baseline")
-        XCTAssertEqual(result.events[0].tokens.input, 2000)
-        XCTAssertEqual(result.events[1].tokens.input, 300)
+        XCTAssertEqual(result.events.map(\.tokens.input), [2000, 500, 800])
+        XCTAssertEqual(result.events.map(\.tokens.output), [100, 20, 40])
+    }
+
+    func testCacheReadAboveInputClampsUncachedInputToZero() throws {
+        let root = try writeLog(lines: [tokenLine(ts: "2026-11-10 08:01:00.000", input: 100, output: 5, cache: 150)])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 1)
+        XCTAssertEqual(result.events[0].tokens.input, 0)
+        XCTAssertEqual(result.events[0].tokens.cacheRead, 150)
+    }
+
+    func testRealMoltenRoundsSumPerRequest() throws {
+        // Three consecutive rounds copied (numbers only) from a real daemon.log.
+        let lines = [
+            agentHostTokenLine(ts: "2026-12-05T07:12:57.813Z", input: 81643, output: 126, cache: 80640),
+            agentHostTokenLine(ts: "2026-12-05T07:12:58.759Z", input: 82904, output: 103, cache: 81536),
+            agentHostTokenLine(ts: "2026-12-05T07:13:02.665Z", input: 83759, output: 971, cache: 82816),
+        ]
+        let log = try writeDaemonLog(lines: lines)
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.map(\.tokens.input), [1003, 1368, 943])
+        XCTAssertEqual(result.events.map(\.tokens.output), [126, 103, 971])
+        XCTAssertEqual(result.events.map(\.tokens.cacheRead), [80640, 81536, 82816])
+    }
+
+    func testMoltenLinesAppendedBetweenRefreshesAreCounted() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        let handle = try FileHandle(forWritingTo: log)
+        handle.seekToEndOfFile()
+        handle.write((agentHostTokenLine(ts: "2026-12-05T07:00:05.000Z", input: 20, output: 2) + "\n")
+            .data(using: .utf8)!)
+        try handle.close()
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r1.events.count, 1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2], "same adapter instance must see the file grow")
+    }
+
+    func testMoltenEventIdsStayUniqueAfterDaemonLogTruncation() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        // Rotated/truncated log: a new, shorter file whose first line sits at the same byte offset.
+        try (agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 2, output: 1) + "\n")
+            .data(using: .utf8)!.write(to: log)
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r1.events.count, 1)
+        XCTAssertEqual(r2.events.count, 1)
+        XCTAssertTrue(r1.events.first?.id != r2.events.first?.id,
+                      "same byte offset after truncation must not reuse an id the ledger already holds")
     }
 
     func testIncrementalEmitsOnlyNewLines() throws {
@@ -3187,7 +3242,9 @@ final class CursorIdeAdapterTests: XCTestCase {
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.events.count, 2)
         XCTAssertEqual(result.events[0].tokens.input, 1000)
-        XCTAssertEqual(result.events[1].tokens.input, 500)
+        XCTAssertEqual(result.events[1].tokens.input, 1490)
+        XCTAssertEqual(result.events[1].tokens.output, 80)
+        XCTAssertEqual(result.events[1].tokens.cacheRead, 10)
         XCTAssertEqual(result.events[0].sourceKind, "cursor-agent-host-log")
         XCTAssertEqual(result.events[0].modelId, "composer-2.5")
         if case .complete = result.completeness { XCTAssertTrue(true) }
