@@ -7,8 +7,8 @@ import Foundation
 /// Only lines with `Setting token details for client token ring` and (structured logs only)
 /// `cursor_agent_exec.startup.workspace_paths` are decoded. Message bodies, chat DBs, and credentials are never read.
 ///
-/// Token fields are cumulative per log file; each event is the positive delta since the previous reading
-/// (regression resets the baseline with no negative event).
+/// Each token-ring line is one model request (`usedTokens` = input + output against the context window), so
+/// each line becomes one event; `inputTokens` includes cached tokens, which are split out as cache read/write.
 public struct CursorIdeAdapter: ProviderAdapter {
     public let providerId = "cursor-ide"
     public var reportedLimitCapability: ReportedLimitCapability { .notProvided }
@@ -137,7 +137,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
         and, on Molten builds, ~/.grok/agent-host-daemon/daemon.log — only token-ring metadata \
         (input/output/cache token counts, model name, timestamp) and workspace path announcements on structured logs. \
         Chat transcripts, store.db, and Application Support credentials are never parsed. \
-        Per-round usage is derived as positive deltas of cumulative counters. No local subscription usage-percent source is read.
+        Each token-ring line is counted as one model request. No local subscription usage-percent source is read.
         """
     }
 
@@ -193,7 +193,10 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
         if let hostURL = agentHostLogFile, FileManager.default.fileExists(atPath: hostURL.path) {
             let key = hostURL.path
-            let size = (try? hostURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            // Not `URL.resourceValues`: it caches on the URL instance, and this adapter (and its URL) lives
+            // for the whole app session, so the daemon log would look frozen at its first-seen size.
+            let size = ((try? FileManager.default.attributesOfItem(atPath: hostURL.path))?[.size] as? NSNumber)?
+                .int64Value ?? 0
             let mark = state.files[key]
             if !(mark?.size == size && mark?.offset == size) {
                 scanned += 1
@@ -356,20 +359,12 @@ public struct CursorIdeAdapter: ProviderAdapter {
         var model: String?
         var projectId: String?
         var projectName: String?
-        var prevInput: Int = 0
-        var prevOutput: Int = 0
-        var prevCacheRead: Int = 0
-        var prevCacheWriteUnknown: Int = 0
 
         init(from dict: [String: String]?) {
             guard let dict else { return }
             model = dict["model"]
             projectId = dict["projectId"]
             projectName = dict["projectName"]
-            prevInput = Int(dict["prevInput"] ?? "") ?? 0
-            prevOutput = Int(dict["prevOutput"] ?? "") ?? 0
-            prevCacheRead = Int(dict["prevCacheRead"] ?? "") ?? 0
-            prevCacheWriteUnknown = Int(dict["prevCacheWriteUnknown"] ?? "") ?? 0
         }
 
         func serialized() -> [String: String] {
@@ -377,10 +372,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
             if let model { d["model"] = model }
             if let projectId { d["projectId"] = projectId }
             if let projectName { d["projectName"] = projectName }
-            d["prevInput"] = String(prevInput)
-            d["prevOutput"] = String(prevOutput)
-            d["prevCacheRead"] = String(prevCacheRead)
-            d["prevCacheWriteUnknown"] = String(prevCacheWriteUnknown)
             return d
         }
     }
@@ -426,9 +417,9 @@ public struct CursorIdeAdapter: ProviderAdapter {
             parseErrors += 1
             return
         }
-        emitTokenDelta(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-structured-log",
-                       idStem: URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent,
-                       byteOffset: hit.byteOffset, ctx: &ctx, events: &events)
+        let stem = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
+        emitRequest(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-structured-log",
+                    id: "cu:\(stem):\(hit.byteOffset)", ctx: &ctx, events: &events)
     }
 
     static func handleAgentHostLine(_ hit: StructuredLogScanner.LineHit, sourcePath: String,
@@ -448,40 +439,21 @@ public struct CursorIdeAdapter: ProviderAdapter {
             cacheWriteTokens: fields["cacheWriteTokens"],
             workspacePaths: nil
         )
-        emitTokenDelta(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-agent-host-log",
-                       idStem: "daemon", byteOffset: hit.byteOffset, ctx: &ctx, events: &events)
+        // One shared, never-renamed file: the byte offset alone repeats after truncation/rotation and the
+        // ledger drops a repeated id, so the line's own timestamp is part of the id.
+        emitRequest(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-agent-host-log",
+                    id: "cu:daemon:\(epochMilliseconds(ts)):\(hit.byteOffset)", ctx: &ctx, events: &events)
     }
 
-    private static func emitTokenDelta(meta: TokenRingMetadata, timestamp: Date, sourcePath: String, sourceKind: String,
-                                       idStem: String, byteOffset: Int64,
-                                       ctx: inout FileContext, events: inout [UsageEvent]) {
+    /// One token-ring line = one model request. `inputTokens` is the whole prompt (cached tokens included),
+    /// so uncached input = input − cacheRead − cacheWrite; output and cache counts are per request.
+    private static func emitRequest(meta: TokenRingMetadata, timestamp: Date, sourcePath: String, sourceKind: String,
+                                    id: String, ctx: inout FileContext, events: inout [UsageEvent]) {
         if let model = meta.modelName, !model.isEmpty { ctx.model = model }
-
-        let cur = TokenBreakdown(
-            input: parseInt(meta.inputTokens),
-            output: parseInt(meta.outputTokens),
-            cacheRead: parseInt(meta.cacheReadTokens),
-            cacheWriteUnknown: parseInt(meta.cacheWriteTokens)
-        )
-        guard let delta = positiveDelta(
-            prev: TokenBreakdown(input: ctx.prevInput, output: ctx.prevOutput,
-                                 cacheRead: ctx.prevCacheRead,
-                                 cacheWriteUnknown: ctx.prevCacheWriteUnknown),
-            cur: cur
-        ) else {
-            ctx.prevInput = cur.input
-            ctx.prevOutput = cur.output
-            ctx.prevCacheRead = cur.cacheRead
-            ctx.prevCacheWriteUnknown = cur.cacheWriteUnknown
-            return
-        }
-
-        ctx.prevInput = cur.input
-        ctx.prevOutput = cur.output
-        ctx.prevCacheRead = cur.cacheRead
-        ctx.prevCacheWriteUnknown = cur.cacheWriteUnknown
-
-        let id = "cu:\(idStem):\(byteOffset)"
+        let tokens = requestTokens(input: parseInt(meta.inputTokens), output: parseInt(meta.outputTokens),
+                                   cacheRead: parseInt(meta.cacheReadTokens),
+                                   cacheWrite: parseInt(meta.cacheWriteTokens))
+        guard tokens.total > 0 else { return }
         events.append(UsageEvent(
             id: id,
             providerId: "cursor-ide",
@@ -489,10 +461,15 @@ public struct CursorIdeAdapter: ProviderAdapter {
             projectName: ctx.projectName,
             modelId: ctx.model,
             timestamp: timestamp,
-            tokens: delta,
+            tokens: tokens,
             sourceKind: sourceKind,
             sourcePath: sourcePath
         ))
+    }
+
+    static func requestTokens(input: Int, output: Int, cacheRead: Int, cacheWrite: Int) -> TokenBreakdown {
+        TokenBreakdown(input: max(0, input - cacheRead - cacheWrite), output: output,
+                       cacheRead: cacheRead, cacheWriteUnknown: cacheWrite)
     }
 
     struct WrappedMetadata: Decodable {
@@ -505,19 +482,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
     }
 
     static let maxTokenCount = 1_000_000_000_000
-
-    /// Positive delta only; cumulative regression → nil (caller resets baseline, no event).
-    static func positiveDelta(prev: TokenBreakdown, cur: TokenBreakdown) -> TokenBreakdown? {
-        if prev.total == 0 { return cur.total > 0 ? cur : nil }
-        if cur.input < prev.input || cur.output < prev.output { return nil }
-        let delta = TokenBreakdown(
-            input: max(0, cur.input - prev.input),
-            output: max(0, cur.output - prev.output),
-            cacheRead: max(0, cur.cacheRead - prev.cacheRead),
-            cacheWriteUnknown: max(0, cur.cacheWriteUnknown - prev.cacheWriteUnknown)
-        )
-        return delta.total > 0 ? delta : nil
-    }
 
     static func firstWorkspacePath(from jsonArrayString: String?) -> String? {
         guard let raw = jsonArrayString?.data(using: .utf8),
