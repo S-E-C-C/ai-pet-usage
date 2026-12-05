@@ -1,14 +1,14 @@
 import Foundation
 
-/// Reads Cursor IDE agent structured logs under
-/// `~/Library/Application Support/Cursor/logs/**/anysphere.cursor-always-local/Cursor Structured Logs*.log`.
-/// Only lines with `Setting token details for client token ring` (per-round token totals as strings in metadata)
-/// and `cursor_agent_exec.startup.workspace_paths` (workspace path list) are decoded. Message bodies,
-/// chat store databases, and credentials are never read.
+/// Reads Cursor IDE usage from:
+/// 1. `~/Library/Application Support/Cursor/logs/**/anysphere.cursor-always-local/Cursor Structured Logs*.log`
+/// 2. `~/.grok/agent-host-daemon/daemon.log` (Molten / 3.33+ agent host; token lines use `meta={…}` not JSON)
 ///
-/// Token fields in the log are cumulative within a composer session; each event is the positive delta since
-/// the previous reading in the same log file (regression resets the baseline with no negative event).
-/// Cursor does not expose subscription usage-percent in these logs, so none is reported.
+/// Only lines with `Setting token details for client token ring` and (structured logs only)
+/// `cursor_agent_exec.startup.workspace_paths` are decoded. Message bodies, chat DBs, and credentials are never read.
+///
+/// Token fields are cumulative per log file; each event is the positive delta since the previous reading
+/// (regression resets the baseline with no negative event).
 public struct CursorIdeAdapter: ProviderAdapter {
     public let providerId = "cursor-ide"
     public var reportedLimitCapability: ReportedLimitCapability { .notProvided }
@@ -16,12 +16,30 @@ public struct CursorIdeAdapter: ProviderAdapter {
     public let displayName = "Cursor"
 
     private let candidateRoots: [URL]
+    private let agentHostLogFile: URL?
 
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    public init(logRoots: [URL]? = nil) {
+    /// Molten usage appends to a single shared file — file-level FSEvents, not only the logs tree.
+    public var watchFiles: [URL] {
+        guard let host = agentHostLogFile else { return [] }
+        return [host]
+    }
+
+    /// Persisted across refreshes so structured + agent-host halves of one round dedupe when they arrive separately.
+    static let crossSourceStateKey = "$cursor-ide.crossSourceDedupe"
+    private static let crossSourceContextKey = "entries"
+    private static let crossSourceMaxEntries = 256
+    private static let crossSourceMaxAgeMs: Int64 = 7 * 24 * 3_600 * 1_000
+
+    /// - Parameters:
+    ///   - logRoots: Structured-log directory root(s). When nil, uses Application Support Cursor logs (or `CURSOR_LOGS`).
+    ///   - agentHostLogFile: Explicit Molten daemon log path for tests; when nil and `includeDefaultAgentHostLog`,
+    ///     uses `CURSOR_AGENT_HOST_LOG` or `~/.grok/agent-host-daemon/daemon.log`.
+    ///   - includeDefaultAgentHostLog: When false, never scans the default Molten log (unit tests with temp structured logs).
+    public init(logRoots: [URL]? = nil, agentHostLogFile: URL? = nil, includeDefaultAgentHostLog: Bool = true) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let logRoots {
             self.candidateRoots = logRoots
@@ -33,42 +51,102 @@ public struct CursorIdeAdapter: ProviderAdapter {
                 home.appendingPathComponent("Library/Application Support/Cursor/logs", isDirectory: true),
             ]
         }
+        if let agentHostLogFile {
+            self.agentHostLogFile = agentHostLogFile
+        } else if includeDefaultAgentHostLog {
+            self.agentHostLogFile = Self.defaultAgentHostLogURL(home: home)
+        } else {
+            self.agentHostLogFile = nil
+        }
     }
 
-    static func builtinRoots() -> [(url: URL, label: String)] {
-        [(FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Cursor/logs"),
-          "~/Library/Application Support/Cursor/logs")]
+    static func defaultAgentHostLogURL(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        if let custom = ProcessInfo.processInfo.environment["CURSOR_AGENT_HOST_LOG"],
+           !custom.isEmpty {
+            return URL(fileURLWithPath: custom, isDirectory: false)
+        }
+        return home.appendingPathComponent(".grok/agent-host-daemon/daemon.log", isDirectory: false)
+    }
+
+    static func builtinRoots(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [(url: URL, label: String)] {
+        let agentURL = defaultAgentHostLogURL(home: home)
+        let agentLabel: String = {
+            if let custom = ProcessInfo.processInfo.environment["CURSOR_AGENT_HOST_LOG"],
+               !custom.isEmpty { return custom }
+            return "~/.grok/agent-host-daemon/daemon.log"
+        }()
+        return [
+            (home.appendingPathComponent("Library/Application Support/Cursor/logs", isDirectory: true),
+             "~/Library/Application Support/Cursor/logs"),
+            (agentURL, agentLabel),
+        ]
+    }
+
+    private var disclosureCandidates: [URL] {
+        var list = candidateRoots
+        if let host = agentHostLogFile { list.append(host) }
+        return list
+    }
+
+    private var disclosureSelectedRoot: URL? {
+        let structuredActive = roots.contains { !structuredLogFiles(under: $0).isEmpty }
+        if structuredActive, let root = roots.first { return root }
+        if let host = agentHostLogFile, FileManager.default.fileExists(atPath: host.path) { return host }
+        return roots.first
     }
 
     public func detectAvailability() -> ProviderAvailability {
-        let disclosure = RootDisclosure.classify(selectedRoot: roots.first,
-                                                 candidates: candidateRoots,
+        let disclosure = RootDisclosure.classify(selectedRoot: disclosureSelectedRoot,
+                                                 candidates: disclosureCandidates,
                                                  builtin: Self.builtinRoots())
-        guard let root = roots.first else {
+        let hasStructured: Bool = roots.contains { !structuredLogFiles(under: $0).isEmpty }
+        let hasAgentHost = agentHostLogFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        guard hasStructured || hasAgentHost else {
+            if roots.isEmpty, agentHostLogFile == nil {
+                return ProviderAvailability(available: false,
+                                            detail: "Cursor logs directory not found",
+                                            disclosure: disclosure)
+            }
             return ProviderAvailability(available: false,
-                                        detail: "Cursor logs directory not found",
+                                        detail: "no Cursor structured logs or agent-host daemon log found",
                                         disclosure: disclosure)
         }
-        let hasLogs = !structuredLogFiles(under: root).isEmpty
-        guard hasLogs else {
-            return ProviderAvailability(available: false,
-                                        detail: "no Cursor Structured Logs under \(root.path)",
-                                        disclosure: disclosure)
+        let detail: String = switch (hasStructured, hasAgentHost) {
+        case (true, true): "found structured Cursor logs and Molten agent-host log"
+        case (true, false): "found structured Cursor logs"
+        case (false, true): "found Molten agent-host log"
+        case (false, false): "found Cursor usage sources"
         }
-        return ProviderAvailability(available: true, detail: "found \(root.path)", disclosure: disclosure)
+        return ProviderAvailability(available: true, detail: detail, disclosure: disclosure)
     }
 
     public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        candidateRoots.prefix(1).map { DiagnosticSourceDescriptor(id: .cursorStructuredLogs, url: $0) }
+        var out: [DiagnosticSourceDescriptor] = []
+        if let root = candidateRoots.first {
+            out.append(DiagnosticSourceDescriptor(id: .cursorStructuredLogs, url: root))
+        }
+        if let host = agentHostLogFile {
+            out.append(DiagnosticSourceDescriptor(id: .cursorAgentHostLog, url: host))
+        }
+        return out
     }
 
     public func explainDataSources() -> String {
-        "Reads Cursor IDE structured logs (Cursor Structured Logs*.log) under ~/Library/Application Support/Cursor/logs — only token-ring metadata (input/output/cache token counts, model name, timestamp) and workspace path announcements. Chat transcripts, store.db, and Application Support credentials are never parsed. Per-round usage is derived as positive deltas of cumulative counters. No local subscription usage-percent source is read."
+        """
+        Reads Cursor IDE structured logs (Cursor Structured Logs*.log) under ~/Library/Application Support/Cursor/logs \
+        and, on Molten builds, ~/.grok/agent-host-daemon/daemon.log — only token-ring metadata \
+        (input/output/cache token counts, model name, timestamp) and workspace path announcements on structured logs. \
+        Chat transcripts, store.db, and Application Support credentials are never parsed. \
+        Per-round usage is derived as positive deltas of cumulative counters. No local subscription usage-percent source is read.
+        """
     }
 
     public func explainRequiredPermissions() -> String {
-        "Read-only access to ~/Library/Application Support/Cursor/logs (or CURSOR_LOGS when set). Needed to attribute Cursor IDE token usage per workspace and model. No credentials are read and nothing is uploaded."
+        """
+        Read-only access to ~/Library/Application Support/Cursor/logs (or CURSOR_LOGS when set) and \
+        ~/.grok/agent-host-daemon/daemon.log (or CURSOR_AGENT_HOST_LOG). Needed to attribute Cursor IDE token usage \
+        per workspace and model. No credentials are read and nothing is uploaded.
+        """
     }
 
     public func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) {
@@ -79,24 +157,55 @@ public struct CursorIdeAdapter: ProviderAdapter {
         var complete = true
         let decoder = JSONDecoder()
 
-        for root in roots {
-            let files = structuredLogFiles(under: root)
-            if files.isEmpty { complete = false }
-            for (url, size) in files {
-                let key = url.path
-                let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue }
-                scanned += 1
+        if !roots.isEmpty {
+            for root in roots {
+                let files = structuredLogFiles(under: root)
+                for (url, size) in files {
+                    let key = url.path
+                    let mark = state.files[key]
+                    if let mark, mark.size == size, mark.offset == size { continue }
+                    scanned += 1
 
+                    var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
+                    let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                    do {
+                        let newOffset = try StructuredLogScanner.scan(
+                            url: url, from: startOffset,
+                            quickFilters: ["Setting token details", "startup.workspace_paths"]
+                        ) { hit in
+                            Self.handleStructuredLine(hit, decoder: decoder, sourcePath: url.path, ctx: &ctx,
+                                                    events: &events, parseErrors: &parseErrors)
+                        }
+                        newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                    } catch {
+                        parseErrors += 1
+                        complete = false
+                    }
+                }
+            }
+        }
+
+        let structuredFileCount = roots.reduce(0) { $0 + structuredLogFiles(under: $1).count }
+        let agentHostPresent = agentHostLogFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        if structuredFileCount == 0, !agentHostPresent {
+            complete = false
+        }
+
+        if let hostURL = agentHostLogFile, FileManager.default.fileExists(atPath: hostURL.path) {
+            let key = hostURL.path
+            let size = (try? hostURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            let mark = state.files[key]
+            if !(mark?.size == size && mark?.offset == size) {
+                scanned += 1
                 var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
                 let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
                 do {
                     let newOffset = try StructuredLogScanner.scan(
-                        url: url, from: startOffset,
-                        quickFilters: ["Setting token details", "startup.workspace_paths"]
+                        url: hostURL, from: startOffset,
+                        quickFilters: ["Setting token details for client token ring"]
                     ) { hit in
-                        Self.handleLine(hit, decoder: decoder, sourcePath: url.path, ctx: &ctx,
-                                        events: &events, parseErrors: &parseErrors)
+                        Self.handleAgentHostLine(hit, sourcePath: hostURL.path, ctx: &ctx,
+                                                 events: &events, parseErrors: &parseErrors)
                     }
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
                 } catch {
@@ -106,11 +215,126 @@ public struct CursorIdeAdapter: ProviderAdapter {
             }
         }
 
+        var persistedCross = Self.loadCrossSourceRecords(from: state)
+        events = Self.dropEventsMatchingPersistedCrossSource(events, persisted: &persistedCross)
+        events = Self.dedupeCrossSourceEvents(events)
+        Self.storeCrossSourceRecords(events, persisted: &persistedCross, into: &newState)
+
         return (AdapterRefreshResult(events: events, rateLimits: [], scannedFiles: scanned,
                                      parseErrors: parseErrors,
                                      completeness: (complete && parseErrors == 0) ? .complete
                                      : .incomplete("some sources unreadable or unparsable")),
                 newState)
+    }
+
+    /// Cross-refresh fingerprints for legacy structured logs vs Molten `daemon.log` duplicates.
+    /// Same-refresh pairing prefers structured (`dedupeCrossSourceEvents`); across refreshes the ledger keeps
+    /// whichever source arrived first and drops the late duplicate here (1:1 match on model + token delta, ~2s skew).
+    struct CrossSourceRecord: Equatable {
+        var sourceKind: String
+        var tokenKey: String
+        var timestampMs: Int64
+    }
+
+    static func loadCrossSourceRecords(from state: ScanState) -> [CrossSourceRecord] {
+        guard let raw = state.files[crossSourceStateKey]?.context?[crossSourceContextKey] else { return [] }
+        return raw.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3,
+                  let ms = Int64(parts[1]) else { return nil }
+            return CrossSourceRecord(sourceKind: String(parts[0]), tokenKey: String(parts[2]), timestampMs: ms)
+        }
+    }
+
+    static func dropEventsMatchingPersistedCrossSource(_ events: [UsageEvent],
+                                                       persisted: inout [CrossSourceRecord],
+                                                       maxSkewMs: Int64 = 2_000) -> [UsageEvent] {
+        guard !persisted.isEmpty else { return events }
+        var kept: [UsageEvent] = []
+        for event in events {
+            let key = tokenModelKey(event)
+            let ms = epochMilliseconds(event.timestamp)
+            let opposite = event.sourceKind == "cursor-agent-host-log" ? "cursor-structured-log" : "cursor-agent-host-log"
+            if let idx = persisted.firstIndex(where: { record in
+                record.sourceKind == opposite && record.tokenKey == key && abs(record.timestampMs - ms) <= maxSkewMs
+            }) {
+                persisted.remove(at: idx)
+                // First source to land in the ledger wins across refreshes (avoids double-count);
+                // same-refresh pairing in `dedupeCrossSourceEvents` still prefers structured.
+            } else {
+                kept.append(event)
+            }
+        }
+        return kept
+    }
+
+    static func storeCrossSourceRecords(_ emitted: [UsageEvent], persisted: inout [CrossSourceRecord],
+                                        into state: inout ScanState) {
+        let nowMs = epochMilliseconds(Date())
+        for event in emitted {
+            persisted.append(CrossSourceRecord(sourceKind: event.sourceKind,
+                                               tokenKey: tokenModelKey(event),
+                                               timestampMs: epochMilliseconds(event.timestamp)))
+        }
+        persisted = persisted.filter { nowMs - $0.timestampMs <= crossSourceMaxAgeMs }
+        if persisted.count > crossSourceMaxEntries {
+            persisted.removeFirst(persisted.count - crossSourceMaxEntries)
+        }
+        let serialized = persisted.map { "\($0.sourceKind)\t\($0.timestampMs)\t\($0.tokenKey)" }.joined(separator: "\n")
+        state.files[crossSourceStateKey] = FileScanMark(
+            offset: 0, size: 0,
+            context: serialized.isEmpty ? nil : [crossSourceContextKey: serialized])
+    }
+
+    /// Pair each structured event with at most one agent-host duplicate within `maxSkewMs` (structured wins).
+    static func dedupeCrossSourceEvents(_ events: [UsageEvent], maxSkewMs: Int64 = 2_000) -> [UsageEvent] {
+        guard events.count > 1 else { return events }
+        var structured: [UsageEvent] = []
+        var agentHost: [UsageEvent] = []
+        for e in events {
+            if e.sourceKind == "cursor-agent-host-log" { agentHost.append(e) }
+            else { structured.append(e) }
+        }
+        guard !structured.isEmpty, !agentHost.isEmpty else {
+            return events.sorted { $0.timestamp < $1.timestamp }
+        }
+
+        var adjacency: [[Int]] = Array(repeating: [], count: structured.count)
+        for (si, st) in structured.enumerated() {
+            let key = tokenModelKey(st)
+            let stMs = epochMilliseconds(st.timestamp)
+            for (ai, ah) in agentHost.enumerated() where tokenModelKey(ah) == key {
+                guard abs(epochMilliseconds(ah.timestamp) - stMs) <= maxSkewMs else { continue }
+                adjacency[si].append(ai)
+            }
+        }
+        var agentMatch: [Int: Int] = [:]
+        func augment(_ si: Int, _ seen: inout Set<Int>) -> Bool {
+            for ai in adjacency[si] {
+                if seen.contains(ai) { continue }
+                seen.insert(ai)
+                if agentMatch[ai] == nil || augment(agentMatch[ai]!, &seen) {
+                    agentMatch[ai] = si
+                    return true
+                }
+            }
+            return false
+        }
+        for si in structured.indices {
+            var seen = Set<Int>()
+            _ = augment(si, &seen)
+        }
+        let keptAgentHost = agentHost.enumerated().compactMap { agentMatch[$0.offset] != nil ? nil : $0.element }
+        return (structured + keptAgentHost).sorted { $0.timestamp < $1.timestamp }
+    }
+
+    static func tokenModelKey(_ event: UsageEvent) -> String {
+        "\(event.modelId ?? "")|\(event.tokens.input)|\(event.tokens.output)|" +
+            "\(event.tokens.cacheRead)|\(event.tokens.cacheWriteUnknown)"
+    }
+
+    static func epochMilliseconds(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
     // MARK: - discovery
@@ -175,9 +399,9 @@ public struct CursorIdeAdapter: ProviderAdapter {
         let workspacePaths: String?
     }
 
-    static func handleLine(_ hit: StructuredLogScanner.LineHit, decoder: JSONDecoder, sourcePath: String,
-                           ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
-        guard let ts = parseLogTimestamp(hit.data) else { return }
+    static func handleStructuredLine(_ hit: StructuredLogScanner.LineHit, decoder: JSONDecoder, sourcePath: String,
+                                     ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
+        guard let ts = parseStructuredLogTimestamp(hit.data) else { return }
         guard let jsonStart = hit.data.firstIndex(of: UInt8(ascii: "{")) else { return }
         let jsonData = Data(hit.data[jsonStart...])
         guard let envelope = try? decoder.decode(LogEnvelope.self, from: jsonData),
@@ -202,7 +426,35 @@ public struct CursorIdeAdapter: ProviderAdapter {
             parseErrors += 1
             return
         }
+        emitTokenDelta(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-structured-log",
+                       idStem: URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent,
+                       byteOffset: hit.byteOffset, ctx: &ctx, events: &events)
+    }
 
+    static func handleAgentHostLine(_ hit: StructuredLogScanner.LineHit, sourcePath: String,
+                                    ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
+        guard let line = String(data: hit.data, encoding: .utf8) else { return }
+        guard line.contains("Setting token details for client token ring") else { return }
+        guard let ts = parseAgentHostLogTimestamp(hit.data) else { return }
+        guard let fields = parseAgentHostMeta(line) else {
+            parseErrors += 1
+            return
+        }
+        let meta = TokenRingMetadata(
+            modelName: fields["modelName"],
+            inputTokens: fields["inputTokens"],
+            outputTokens: fields["outputTokens"],
+            cacheReadTokens: fields["cacheReadTokens"],
+            cacheWriteTokens: fields["cacheWriteTokens"],
+            workspacePaths: nil
+        )
+        emitTokenDelta(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-agent-host-log",
+                       idStem: "daemon", byteOffset: hit.byteOffset, ctx: &ctx, events: &events)
+    }
+
+    private static func emitTokenDelta(meta: TokenRingMetadata, timestamp: Date, sourcePath: String, sourceKind: String,
+                                       idStem: String, byteOffset: Int64,
+                                       ctx: inout FileContext, events: inout [UsageEvent]) {
         if let model = meta.modelName, !model.isEmpty { ctx.model = model }
 
         let cur = TokenBreakdown(
@@ -229,18 +481,16 @@ public struct CursorIdeAdapter: ProviderAdapter {
         ctx.prevCacheRead = cur.cacheRead
         ctx.prevCacheWriteUnknown = cur.cacheWriteUnknown
 
-        let stem = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
-        let id = "cu:\(stem):\(hit.byteOffset)"
-
+        let id = "cu:\(idStem):\(byteOffset)"
         events.append(UsageEvent(
             id: id,
             providerId: "cursor-ide",
             projectId: ctx.projectId,
             projectName: ctx.projectName,
             modelId: ctx.model,
-            timestamp: ts,
+            timestamp: timestamp,
             tokens: delta,
-            sourceKind: "cursor-structured-log",
+            sourceKind: sourceKind,
             sourcePath: sourcePath
         ))
     }
@@ -251,7 +501,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
     static func parseInt(_ raw: String?) -> Int {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return 0 }
-        // Cap per-field so summing four counters (`TokenBreakdown.total`) cannot overflow and trap.
         return min(max(Int(raw) ?? 0, 0), maxTokenCount)
     }
 
@@ -278,7 +527,50 @@ public struct CursorIdeAdapter: ProviderAdapter {
         return first
     }
 
-  private static let logTimestampFormatter: DateFormatter = {
+    // MARK: - Agent host meta (`meta={key: "str", key2: 42}` — not JSON)
+
+    static func parseAgentHostMeta(_ line: String) -> [String: String]? {
+        guard let metaStart = line.range(of: "meta={")?.upperBound else { return nil }
+        let slice = line[metaStart...]
+        guard let end = matchingBraceEnd(in: slice) else { return nil }
+        let body = String(slice[..<end])
+        let keys = ["modelName", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]
+        var out: [String: String] = [:]
+        for key in keys {
+            if let quoted = firstRegexCapture("(?<![A-Za-z0-9_])\(key):\\s*\"([^\"]*)\"", in: body) {
+                out[key] = quoted
+            } else if let num = firstRegexCapture("(?<![A-Za-z0-9_])\(key):\\s*(\\d+)", in: body) {
+                out[key] = num
+            }
+        }
+        guard out["inputTokens"] != nil || out["outputTokens"] != nil else { return nil }
+        return out
+    }
+
+    static func matchingBraceEnd(in slice: Substring) -> String.Index? {
+        var depth = 1
+        var i = slice.startIndex
+        while i < slice.endIndex {
+            let c = slice[i]
+            if c == "{" { depth += 1 }
+            if c == "}" {
+                depth -= 1
+                if depth == 0 { return i }
+            }
+            i = slice.index(after: i)
+        }
+        return nil
+    }
+
+    static func firstRegexCapture(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
+              let cap = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[cap])
+    }
+
+    private static let structuredLogTimestampFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -286,9 +578,30 @@ public struct CursorIdeAdapter: ProviderAdapter {
         return f
     }()
 
-    static func parseLogTimestamp(_ line: Data) -> Date? {
+    static func parseStructuredLogTimestamp(_ line: Data) -> Date? {
         guard let prefix = String(data: line.prefix(23), encoding: .utf8) else { return nil }
-        return logTimestampFormatter.date(from: prefix)
+        return structuredLogTimestampFormatter.date(from: prefix)
+    }
+
+    private static let agentHostTimestampFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    static func parseAgentHostLogTimestamp(_ line: Data) -> Date? {
+        guard let text = String(data: line, encoding: .utf8),
+              let end = text.firstIndex(of: " ") else { return nil }
+        let stamp = String(text[..<end])
+        if let d = agentHostTimestampFormatter.date(from: stamp) { return d }
+        let whole = ISO8601DateFormatter()
+        whole.formatOptions = [.withInternetDateTime]
+        return whole.date(from: stamp)
+    }
+
+    @available(*, deprecated, renamed: "parseStructuredLogTimestamp")
+    static func parseLogTimestamp(_ line: Data) -> Date? {
+        parseStructuredLogTimestamp(line)
     }
 }
 
