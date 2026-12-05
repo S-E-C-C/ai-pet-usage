@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Reads Cursor IDE usage from:
@@ -238,6 +239,16 @@ public struct CursorIdeAdapter: ProviderAdapter {
                 newState)
     }
 
+    /// Session folders can repeat a log's basename and a rewritten file repeats offsets, and the ledger drops a
+    /// repeated id: the id carries a stable hash of the full path plus the line's timestamp. (Events stored
+    /// before this keep their old `cu:<stem>:<offset>` ids; files are never re-read, and a full reindex is
+    /// id-keyed and keeps history rather than adding events when old ids are absent.)
+    static func structuredEventId(sourcePath: String, timestamp: Date, byteOffset: Int64) -> String {
+        let digest = SHA256.hash(data: Data(sourcePath.utf8))
+        let pathKey = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+        return "cu:s:\(pathKey):\(epochMilliseconds(timestamp)):\(byteOffset)"
+    }
+
     /// A saved daemon.log mark is discarded only when both inodes are known and differ.
     static func daemonMarkStillApplies(savedInode: String?, currentInode: String?) -> Bool {
         guard let savedInode, let currentInode else { return true }
@@ -325,9 +336,9 @@ public struct CursorIdeAdapter: ProviderAdapter {
             parseErrors += 1
             return
         }
-        let stem = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
         emitRequest(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-structured-log",
-                    id: "cu:\(stem):\(hit.byteOffset)", ctx: &ctx, events: &events)
+                    id: structuredEventId(sourcePath: sourcePath, timestamp: ts, byteOffset: hit.byteOffset),
+                    ctx: &ctx, events: &events)
     }
 
     static func handleAgentHostLine(_ hit: StructuredLogScanner.LineHit, sourcePath: String,
