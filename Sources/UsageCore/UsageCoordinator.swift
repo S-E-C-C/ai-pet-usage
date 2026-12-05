@@ -762,7 +762,12 @@ public actor UsageCoordinator {
             for file in adapter.watchFiles {
                 triggerFiles.insert(file.path)
                 let parent = file.deletingLastPathComponent()
-                if fm.fileExists(atPath: parent.path) { watchDirs.insert(parent.path) }
+                guard parent.path != "/" else { continue }
+                if fm.fileExists(atPath: file.path) || fm.fileExists(atPath: parent.path) {
+                    if fm.fileExists(atPath: parent.path) {
+                        watchDirs.insert(parent.path)
+                    }
+                }
             }
         }
         return WatchPlan(dirs: watchDirs.sorted(),

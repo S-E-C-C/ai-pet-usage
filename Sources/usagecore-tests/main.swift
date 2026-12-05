@@ -122,6 +122,17 @@ runSuite("CursorIdeAdapterTests", [
     ("testRegressionResetsWithoutNegativeEvent", cursorIde.testRegressionResetsWithoutNegativeEvent),
     ("testIncrementalEmitsOnlyNewLines", cursorIde.testIncrementalEmitsOnlyNewLines),
     ("testAvailabilityFollowsRootExistence", cursorIde.testAvailabilityFollowsRootExistence),
+    ("testDedupesIdenticalRoundAcrossStructuredAndAgentHost",
+     cursorIde.testDedupesIdenticalRoundAcrossStructuredAndAgentHost),
+    ("testDedupesAcrossSourcesWithinTimestampSkew", cursorIde.testDedupesAcrossSourcesWithinTimestampSkew),
+    ("testDedupePairsStaggeredTimestampsOptimally", cursorIde.testDedupePairsStaggeredTimestampsOptimally),
+    ("testCrossRefreshDedupeWhenSourcesArriveSeparately", cursorIde.testCrossRefreshDedupeWhenSourcesArriveSeparately),
+    ("testWatchFilesIncludesDaemonPathBeforeFileExists", cursorIde.testWatchFilesIncludesDaemonPathBeforeFileExists),
+    ("testDedupeDoesNotCollapseTwoAgentHostEvents", cursorIde.testDedupeDoesNotCollapseTwoAgentHostEvents),
+    ("testWatchFilesIncludesMoltenDaemonLog", cursorIde.testWatchFilesIncludesMoltenDaemonLog),
+    ("testMoltenAgentHostPathIsBuiltinForDisclosure", cursorIde.testMoltenAgentHostPathIsBuiltinForDisclosure),
+    ("testParsesMoltenAgentHostDaemonLog", cursorIde.testParsesMoltenAgentHostDaemonLog),
+    ("testAgentHostMetaParserHandlesQuotedModel", cursorIde.testAgentHostMetaParserHandlesQuotedModel),
     ("testCursorEnabledInDefaultSettings", cursorIde.testCursorEnabledInDefaultSettings),
 ])
 

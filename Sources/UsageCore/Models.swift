@@ -699,6 +699,8 @@ public enum DiagnosticSourceID: String, Codable, Sendable, CaseIterable {
     case agyBrain
     /// Cursor IDE structured logs under ~/Library/Application Support/Cursor/logs.
     case cursorStructuredLogs
+    /// Cursor Molten agent-host daemon log (`~/.grok/agent-host-daemon/daemon.log`).
+    case cursorAgentHostLog
     /// opencode 的 SQLite 資料庫(db + wal 視為同一來源;WAL 活躍不得誤判 stale)。
     case opencodeDb
 }
