@@ -201,7 +201,13 @@ public struct CursorIdeAdapter: ProviderAdapter {
             if attrs == nil {
                 parseErrors += 1
                 complete = false
-            } else if !(mark?.size == size && mark?.offset == size) {
+            } else if var unchanged = mark, unchanged.size == size, unchanged.offset == size {
+                // Nothing new to read; still record the inode on marks saved before inode tracking.
+                if savedInode == nil, let inode {
+                    unchanged.context = (unchanged.context ?? [:]).merging(["inode": inode]) { $1 }
+                    newState.files[key] = unchanged
+                }
+            } else {
                 scanned += 1
                 var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
                 let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
