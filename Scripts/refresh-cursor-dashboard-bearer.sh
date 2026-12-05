@@ -49,7 +49,13 @@ validate_token() {
 
 # Response body path for quota JSON (private temp; not argv-visible Authorization).
 QUOTA_CHECK_JSON=""
+QUOTA_HDR=""
 CURSOR_QUOTA_HTTP_CODE=""
+# The header file holds the bearer token: remove temp files on every exit path (curl/python failure under
+# set -e, Ctrl-C), not only on a normal function return.
+trap 'rm -f "${QUOTA_HDR:-}" "${QUOTA_CHECK_JSON:-}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cleanup_quota_temp() {
   [[ -n "$QUOTA_CHECK_JSON" && -f "$QUOTA_CHECK_JSON" ]] && rm -f "$QUOTA_CHECK_JSON"
@@ -59,17 +65,18 @@ cleanup_quota_temp() {
 fetch_status() {
   local token="$1"
   cleanup_quota_temp
-  local hdr body
-  hdr="$(mktemp -t cursor-quota-hdr.XXXXXX)"
-  body="$(mktemp -t cursor-quota-body.XXXXXX)"
-  chmod 600 "$hdr" "$body"
-  trap 'rm -f "$hdr"' RETURN
-  printf 'Authorization: Bearer %s\n' "$token" >"$hdr"
+  local body
+  QUOTA_HDR="$(mktemp "${TMPDIR:-/tmp}/cursor-quota-hdr.XXXXXX")"
+  body="$(mktemp "${TMPDIR:-/tmp}/cursor-quota-body.XXXXXX")"
   QUOTA_CHECK_JSON="$body"
+  chmod 600 "$QUOTA_HDR" "$body"
+  printf 'Authorization: Bearer %s\n' "$token" >"$QUOTA_HDR"
   CURSOR_QUOTA_HTTP_CODE="$(curl -sS -o "$body" -w '%{http_code}' -X POST "$ENDPOINT" \
-    -H @"$hdr" \
+    -H @"$QUOTA_HDR" \
     -H 'Content-Type: application/json' \
     -d '{}')"
+  rm -f "$QUOTA_HDR"
+  QUOTA_HDR=""
 }
 
 check_only() {
@@ -131,7 +138,7 @@ APPLESCRIPT
     exit 1
   }
 else
-  echo "unknown arg: $1" >&2
+  echo "unknown argument (not echoed: it may be a token)" >&2
   usage >&2
   exit 2
 fi
@@ -146,6 +153,10 @@ if [[ "$CURSOR_QUOTA_HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 
+if [[ -L "$BEARER_FILE" ]]; then
+  echo "error: $BEARER_FILE is a symlink; refusing to write the token through it" >&2
+  exit 1
+fi
 umask 077
 printf '%s\n' "$token" >"$BEARER_FILE"
 chmod 600 "$BEARER_FILE"

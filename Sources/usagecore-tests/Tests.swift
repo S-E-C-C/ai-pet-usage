@@ -3096,6 +3096,63 @@ final class CursorIdeAdapterTests: XCTestCase {
                       "same byte offset after truncation must not reuse an id the ledger already holds")
     }
 
+    func replaceFile(_ url: URL, lines: [String]) throws {
+        // A new file moved over the old path (new inode), as a log rotation would.
+        let tmp = url.deletingLastPathComponent().appendingPathComponent("replacement.tmp")
+        try (lines.joined(separator: "\n") + "\n").data(using: .utf8)!.write(to: tmp)
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+    }
+
+    func testMoltenReplacedLogLargerThanOldOffsetIsReadFromStart() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (_, s1) = try adapter.refreshUsage(state: ScanState())
+        try replaceFile(log, lines: [
+            agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 20, output: 2),
+            agentHostTokenLine(ts: "2026-12-05T08:00:01.000Z", input: 30, output: 3),
+            agentHostTokenLine(ts: "2026-12-05T08:00:02.000Z", input: 40, output: 4),
+        ])
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2, 3, 4], "a replaced log is a new file: read it from byte 0")
+    }
+
+    func testMoltenSameSizeReplacementIsRead() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (_, s1) = try adapter.refreshUsage(state: ScanState())
+        try replaceFile(log, lines: [agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 20, output: 2)])
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2], "same-size replacement must not look already consumed")
+    }
+
+    func testMoltenUnreadableTokenLinesCountAsParseErrors() throws {
+        let log = makeTempDir().appendingPathComponent("daemon.log")
+        var data = Data()
+        var bad = agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1).data(using: .utf8)!
+        bad.insert(0xFF, at: bad.count - 2)   // invalid UTF-8 inside the meta
+        data.append(bad); data.append(0x0A)
+        data.append((agentHostTokenLine(ts: "not-a-time", input: 10, output: 1) + "\n").data(using: .utf8)!)
+        try data.write(to: log)
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertTrue(result.events.isEmpty)
+        XCTAssertEqual(result.parseErrors, 2, "a dropped token line must be reported, not silently skipped")
+    }
+
+    func testMoltenBraceInsideQuotedValueDoesNotEndMeta() throws {
+        let line = "2026-12-05T07:00:00.000Z DEBUG Setting token details for client token ring meta={detail: \"a}b\", modelName: \"composer-2.5\", inputTokens: 100, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0}"
+        XCTAssertEqual(CursorIdeAdapter.parseAgentHostMeta(line)?["inputTokens"], "100")
+    }
+
+    func testOverflowingTokenCountSaturates() {
+        XCTAssertEqual(CursorIdeAdapter.parseInt("18446744073709551616"), CursorIdeAdapter.maxTokenCount)
+        XCTAssertEqual(CursorIdeAdapter.parseInt("-5"), 0)
+        XCTAssertEqual(CursorIdeAdapter.parseInt("abc"), 0)
+    }
+
     func testIncrementalEmitsOnlyNewLines() throws {
         let root = try writeLog(lines: [tokenLine(ts: "2026-11-10 08:01:00.000", input: 100, output: 10)])
         let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
