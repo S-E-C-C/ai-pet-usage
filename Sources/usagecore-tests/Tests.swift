@@ -3127,6 +3127,24 @@ final class CursorIdeAdapterTests: XCTestCase {
         XCTAssertEqual(r2.events.map(\.tokens.output), [2], "same-size replacement must not look already consumed")
     }
 
+    func testMoltenUpgradedMarkLearnsInodeWithoutNewLines() throws {
+        // A mark saved before inode tracking, already at EOF: an unchanged refresh must still record the
+        // inode, or a later same-size replacement looks consumed forever.
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (_, scanned) = try adapter.refreshUsage(state: ScanState())
+        var legacy = scanned
+        var mark = legacy.files[log.path]!
+        mark.context?["inode"] = nil
+        legacy.files[log.path] = mark
+        let (r1, s1) = try adapter.refreshUsage(state: legacy)
+        XCTAssertTrue(r1.events.isEmpty, "upgrade must not replay an already-consumed log")
+        try replaceFile(log, lines: [agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 20, output: 2)])
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2])
+    }
+
     func testMoltenUnreadableTokenLinesCountAsParseErrors() throws {
         let log = makeTempDir().appendingPathComponent("daemon.log")
         var data = Data()
