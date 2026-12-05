@@ -166,15 +166,20 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
                     var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
                     let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                    // A file already being read before ids carried the path keeps the old id format, so a
+                    // re-read (e.g. after it shrinks) reproduces the ids the ledger already holds.
+                    let legacyIds = mark != nil && mark?.context?[Self.structuredIdVersionKey] == nil
                     do {
                         let newOffset = try StructuredLogScanner.scan(
                             url: url, from: startOffset,
                             quickFilters: ["Setting token details", "startup.workspace_paths"]
                         ) { hit in
-                            Self.handleStructuredLine(hit, decoder: decoder, sourcePath: url.path, ctx: &ctx,
-                                                    events: &events, parseErrors: &parseErrors)
+                            Self.handleStructuredLine(hit, decoder: decoder, sourcePath: url.path, legacyIds: legacyIds,
+                                                    ctx: &ctx, events: &events, parseErrors: &parseErrors)
                         }
-                        newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                        var context = ctx.serialized()
+                        if !legacyIds { context[Self.structuredIdVersionKey] = "2" }
+                        newState.files[key] = FileScanMark(offset: newOffset, size: size, context: context)
                     } catch {
                         parseErrors += 1
                         complete = false
@@ -221,7 +226,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
                                                  events: &events, parseErrors: &parseErrors)
                     }
                     var context = ctx.serialized()
-                    if let inode { context["inode"] = inode }
+                    if let keep = Self.inodeToStore(current: inode, saved: savedInode) { context["inode"] = keep }
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: context)
                 } catch {
                     parseErrors += 1
@@ -239,15 +244,25 @@ public struct CursorIdeAdapter: ProviderAdapter {
                 newState)
     }
 
+    static let structuredIdVersionKey = "ids"
+
     /// Session folders can repeat a log's basename and a rewritten file repeats offsets, and the ledger drops a
-    /// repeated id: the id carries a stable hash of the full path plus the line's timestamp. (Events stored
-    /// before this keep their old `cu:<stem>:<offset>` ids; files are never re-read, and a full reindex is
-    /// id-keyed and keeps history rather than adding events when old ids are absent.)
-    static func structuredEventId(sourcePath: String, timestamp: Date, byteOffset: Int64) -> String {
+    /// repeated id, so the id carries a stable hash of the full path plus the line's raw timestamp text (not the
+    /// parsed time, which depends on the machine's time zone). Files whose mark predates this keep the old
+    /// `cu:<stem>:<offset>` ids (`legacy`) so their re-reads match what the ledger holds.
+    static func structuredEventId(sourcePath: String, line: Data, byteOffset: Int64, legacy: Bool) -> String {
+        if legacy {
+            let stem = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
+            return "cu:\(stem):\(byteOffset)"
+        }
         let digest = SHA256.hash(data: Data(sourcePath.utf8))
         let pathKey = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
-        return "cu:s:\(pathKey):\(epochMilliseconds(timestamp)):\(byteOffset)"
+        let stamp = String(decoding: line.prefix(23), as: UTF8.self)
+        return "cu:s:\(pathKey):\(stamp):\(byteOffset)"
     }
+
+    /// Keep the last known inode when the current one cannot be read.
+    static func inodeToStore(current: String?, saved: String?) -> String? { current ?? saved }
 
     /// A saved daemon.log mark is discarded only when both inodes are known and differ.
     static func daemonMarkStillApplies(savedInode: String?, currentInode: String?) -> Bool {
@@ -310,7 +325,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
     }
 
     static func handleStructuredLine(_ hit: StructuredLogScanner.LineHit, decoder: JSONDecoder, sourcePath: String,
-                                     ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
+                                     legacyIds: Bool = false, ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
         guard let ts = parseStructuredLogTimestamp(hit.data) else { return }
         guard let jsonStart = hit.data.firstIndex(of: UInt8(ascii: "{")) else { return }
         let jsonData = Data(hit.data[jsonStart...])
@@ -337,7 +352,8 @@ public struct CursorIdeAdapter: ProviderAdapter {
             return
         }
         emitRequest(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-structured-log",
-                    id: structuredEventId(sourcePath: sourcePath, timestamp: ts, byteOffset: hit.byteOffset),
+                    id: structuredEventId(sourcePath: sourcePath, line: hit.data, byteOffset: hit.byteOffset,
+                                          legacy: legacyIds),
                     ctx: &ctx, events: &events)
     }
 
