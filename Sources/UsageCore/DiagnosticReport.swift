@@ -221,6 +221,7 @@ public struct DiagnosticReport: Encodable, Sendable {
         case .grokSessions: return "~/.grok/sessions"
         case .agyBrain: return "~/.gemini/antigravity-cli/brain"
         case .cursorStructuredLogs: return "~/Library/Application Support/Cursor/logs"
+        case .cursorAgentHostLog: return "~/.grok/agent-host-daemon/daemon.log"
         case .opencodeDb: return "~/.local/share/opencode/opencode.db"
         }
     }

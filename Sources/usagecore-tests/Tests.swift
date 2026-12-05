@@ -3013,7 +3013,7 @@ final class CursorIdeAdapterTests: XCTestCase {
             tokenLine(ts: "2026-11-10 08:02:00.000", input: 1500, output: 80, cache: 10),
         ]
         let root = try writeLog(lines: lines)
-        let adapter = CursorIdeAdapter(logRoots: [root])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.events.count, 2)
         XCTAssertEqual(result.events[0].tokens.input, 1000)
@@ -3034,7 +3034,7 @@ final class CursorIdeAdapterTests: XCTestCase {
             tokenLine(ts: "2026-11-10 08:03:00.000", input: 800, output: 40),
         ]
         let root = try writeLog(lines: lines)
-        let adapter = CursorIdeAdapter(logRoots: [root])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.events.count, 2, "regression line emits nothing; third line deltas from new baseline")
         XCTAssertEqual(result.events[0].tokens.input, 2000)
@@ -3043,7 +3043,7 @@ final class CursorIdeAdapterTests: XCTestCase {
 
     func testIncrementalEmitsOnlyNewLines() throws {
         let root = try writeLog(lines: [tokenLine(ts: "2026-11-10 08:01:00.000", input: 100, output: 10)])
-        let adapter = CursorIdeAdapter(logRoots: [root])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
         let (r1, s1) = try adapter.refreshUsage(state: ScanState())
         let (r2, _) = try adapter.refreshUsage(state: s1)
         XCTAssertEqual(r1.events.count, 1)
@@ -3051,7 +3051,156 @@ final class CursorIdeAdapterTests: XCTestCase {
     }
 
     func testAvailabilityFollowsRootExistence() {
-        XCTAssertFalse(CursorIdeAdapter(logRoots: []).detectAvailability().available)
+        XCTAssertFalse(CursorIdeAdapter(logRoots: [], includeDefaultAgentHostLog: false).detectAvailability().available)
+    }
+
+    func testDedupesIdenticalRoundAcrossStructuredAndAgentHost() {
+        let ts = date("2026-12-05T05:16:43.242Z")
+        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 10, cacheWriteUnknown: 0)
+        let structured = UsageEvent(
+            id: "cu:log:1", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
+            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
+        let agentHost = UsageEvent(
+            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
+            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
+        let out = CursorIdeAdapter.dedupeCrossSourceEvents([agentHost, structured])
+        XCTAssertEqual(out.count, 1)
+        XCTAssertEqual(out[0].sourceKind, "cursor-structured-log")
+    }
+
+    func testDedupesAcrossSourcesWithinTimestampSkew() {
+        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 0, cacheWriteUnknown: 0)
+        let structured = UsageEvent(
+            id: "cu:log:1", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:43.242Z"), tokens: tokens,
+            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
+        let agentHost = UsageEvent(
+            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:43.900Z"), tokens: tokens,
+            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
+        XCTAssertEqual(CursorIdeAdapter.dedupeCrossSourceEvents([agentHost, structured]).count, 1)
+    }
+
+    func testDedupePairsStaggeredTimestampsOptimally() {
+        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 0, cacheWriteUnknown: 0)
+        let structured0 = UsageEvent(
+            id: "cu:log:0", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:40.000Z"), tokens: tokens,
+            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
+        let structured3 = UsageEvent(
+            id: "cu:log:3", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:43.000Z"), tokens: tokens,
+            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
+        let agent2 = UsageEvent(
+            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:42.000Z"), tokens: tokens,
+            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
+        let agent4 = UsageEvent(
+            id: "cu:daemon:4", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:44.000Z"), tokens: tokens,
+            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
+        XCTAssertEqual(CursorIdeAdapter.dedupeCrossSourceEvents([structured0, structured3, agent2, agent4]).count, 2)
+    }
+
+    func testCrossRefreshDedupeWhenSourcesArriveSeparately() throws {
+        let tokens = TokenBreakdown(input: 500, output: 30, cacheRead: 0, cacheWriteUnknown: 0)
+        let ts = date("2026-12-05T05:16:43.242Z")
+        let structured = UsageEvent(
+            id: "cu:log:1", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
+            sourceKind: "cursor-structured-log", sourcePath: "/tmp/a.log")
+        let agentHost = UsageEvent(
+            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5", timestamp: ts, tokens: tokens,
+            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
+
+        var state = ScanState()
+        var persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
+        CursorIdeAdapter.storeCrossSourceRecords([structured], persisted: &persisted, into: &state)
+        persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
+        XCTAssertEqual(CursorIdeAdapter.dropEventsMatchingPersistedCrossSource([agentHost],
+                                                                               persisted: &persisted).count, 0)
+
+        state = ScanState()
+        persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
+        CursorIdeAdapter.storeCrossSourceRecords([agentHost], persisted: &persisted, into: &state)
+        persisted = CursorIdeAdapter.loadCrossSourceRecords(from: state)
+        XCTAssertEqual(CursorIdeAdapter.dropEventsMatchingPersistedCrossSource([structured],
+                                                                               persisted: &persisted).count, 0)
+    }
+
+    func testWatchFilesIncludesDaemonPathBeforeFileExists() {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cursor-molten-\(UUID().uuidString)/daemon.log")
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: missing,
+                                       includeDefaultAgentHostLog: false)
+        XCTAssertEqual(adapter.watchFiles.map(\.path), [missing.path])
+    }
+
+    func testDedupeDoesNotCollapseTwoAgentHostEvents() {
+        let tokens = TokenBreakdown(input: 100, output: 10, cacheRead: 0, cacheWriteUnknown: 0)
+        let a = UsageEvent(
+            id: "cu:daemon:1", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:43.242Z"), tokens: tokens,
+            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
+        let b = UsageEvent(
+            id: "cu:daemon:2", providerId: "cursor-ide", modelId: "composer-2.5",
+            timestamp: date("2026-12-05T05:16:44.242Z"), tokens: tokens,
+            sourceKind: "cursor-agent-host-log", sourcePath: "/tmp/daemon.log")
+        XCTAssertEqual(CursorIdeAdapter.dedupeCrossSourceEvents([a, b]).count, 2)
+    }
+
+    func testWatchFilesIncludesMoltenDaemonLog() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T05:16:43.242Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log, includeDefaultAgentHostLog: false)
+        XCTAssertEqual(adapter.watchFiles.map(\.path), [log.path])
+    }
+
+    func testMoltenAgentHostPathIsBuiltinForDisclosure() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let agentLog = home.appendingPathComponent(".grok/agent-host-daemon/daemon.log", isDirectory: false)
+        let builtins = CursorIdeAdapter.builtinRoots(home: home)
+        let disclosure = RootDisclosure.classify(selectedRoot: agentLog, candidates: [agentLog], builtin: builtins)
+        XCTAssertEqual(disclosure, .builtin(label: "~/.grok/agent-host-daemon/daemon.log"))
+    }
+
+    func writeDaemonLog(lines: [String]) throws -> URL {
+        let root = makeTempDir()
+        let log = root.appendingPathComponent("daemon.log")
+        try (lines.joined(separator: "\n") + "\n").data(using: .utf8)!.write(to: log)
+        return log
+    }
+
+    func agentHostTokenLine(ts: String, input: Int, output: Int, cache: Int = 0, model: String = "composer-2.5") -> String {
+        """
+        \(ts) DEBUG Setting token details for client token ring meta={module_version: "test", loop: "local_loop", modelName: "\(model)", inputTokens: \(input), outputTokens: \(output), cacheReadTokens: \(cache), cacheWriteTokens: 0}
+        """
+    }
+
+    func testParsesMoltenAgentHostDaemonLog() throws {
+        let lines = [
+            agentHostTokenLine(ts: "2026-12-05T05:16:43.242Z", input: 1000, output: 50),
+            agentHostTokenLine(ts: "2026-12-05T05:16:44.965Z", input: 1500, output: 80, cache: 10),
+        ]
+        let log = try writeDaemonLog(lines: lines)
+        let emptyRoot = makeTempDir()
+        let adapter = CursorIdeAdapter(logRoots: [emptyRoot], agentHostLogFile: log, includeDefaultAgentHostLog: false)
+        XCTAssertTrue(adapter.detectAvailability().available)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 2)
+        XCTAssertEqual(result.events[0].tokens.input, 1000)
+        XCTAssertEqual(result.events[1].tokens.input, 500)
+        XCTAssertEqual(result.events[0].sourceKind, "cursor-agent-host-log")
+        XCTAssertEqual(result.events[0].modelId, "composer-2.5")
+        if case .complete = result.completeness { XCTAssertTrue(true) }
+        else { XCTAssertEqual(String(describing: result.completeness), "complete") }
+    }
+
+    func testAgentHostMetaParserHandlesQuotedModel() {
+        let line = #"""
+        2026-12-05T05:16:48.602Z DEBUG Setting token details for client token ring meta={modelName: "composer-2.5-fast", inputTokens: 82618, outputTokens: 326, cacheReadTokens: 80256, cacheWriteTokens: 0}
+        """#
+        let fields = CursorIdeAdapter.parseAgentHostMeta(line)
+        XCTAssertEqual(fields?["modelName"], "composer-2.5-fast")
+        XCTAssertEqual(fields?["inputTokens"], "82618")
     }
 
     func testCursorEnabledInDefaultSettings() {

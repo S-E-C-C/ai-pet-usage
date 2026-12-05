@@ -132,8 +132,11 @@ Enable the provider in Settings → Providers (off by default, like OpenCode). T
 
 **Paths read**
 
-- `~/Library/Application Support/Cursor/logs/**/anysphere.cursor-always-local/Cursor Structured Logs*.log`
-- Override: set `CURSOR_LOGS` to the logs directory root if Cursor is relocated.
+- `~/Library/Application Support/Cursor/logs/**/anysphere.cursor-always-local/Cursor Structured Logs*.log` (classic extension-host logs)
+- `~/.grok/agent-host-daemon/daemon.log` (Molten / Cursor 3.33+ agent host; same token-ring lines with `meta={…}` instead of JSON)
+- Overrides: `CURSOR_LOGS` for structured-log root; `CURSOR_AGENT_HOST_LOG` for the Molten daemon log file path.
+
+When both sources are present, the same API round may appear in structured logs and `daemon.log`. Within one refresh, structured events win over matching agent-host duplicates (same model and token delta, timestamps within ~2s). Across refreshes, whichever half reached the ledger first wins so totals are not double-counted (fingerprints persist in scan state); a daemon-only row can remain until a full reindex if Molten logged the round before the structured file caught up. Molten-only installs use `daemon.log` alone.
 
 **Lines consumed**
 
@@ -146,7 +149,7 @@ Enable the provider in Settings → Providers (off by default, like OpenCode). T
 
 **Narrow decode (privacy boundary).** Each matching line is parsed through a **narrow decoder** that declares only the fields listed above. Prompts, diffs, and chat content are **not decoded into retained objects, written to the ledger, or included in reports/diagnostics.**
 
-Token counts are **provider-reported per API round** (confidence: high for shape). Counters are cumulative within a composer session; the adapter emits **positive deltas** only and resets on regression (no negative events). Cursor does **not** expose subscription usage-percent in these logs — local token totals never appear as a 0–100% ring (no fake “100%” at heavy use).
+Token counts are **provider-reported per API round** (confidence: high for shape). Counters are cumulative within a composer session; the adapter emits **positive deltas** only and resets on regression (no negative events). Legacy structured logs isolate each session in its own file; the shared Molten `daemon.log` may interleave concurrent sessions, so deltas are best-effort when multiple composers run at once (a lower cumulative reading resets the baseline and the next line can emit an inflated positive delta — never a negative event). Cursor does **not** expose subscription usage-percent in these logs — local token totals never appear as a 0–100% ring (no fake “100%” at heavy use).
 
 **Official plan usage (opt-in):** Providers → **Cursor** → **Show plan usage % (Cursor dashboard)** — one-time **Allow (api2.cursor.sh)** consent; the consent sheet only checks bearer *files*, not env or `state.vscdb`. After Allow, the app resolves the full token chain and fetches immediately. The app **never uses Keychain**. Token order: (1) optional bearer file (default `~/Library/Application Support/AIPetUsage/cursor-dashboard-bearer.txt`, or Settings path / `CURSOR_DASHBOARD_BEARER_FILE`), (2) env `CURSOR_ACCESS_TOKEN`, (3) **plaintext** `cursorAuth/accessToken` from read-only `state.vscdb` (allowlisted `ItemTable` query; busy → ephemeral copy). Encrypted `cursor-safe-storage:v1:` rows are ignored. For accurate % on current Cursor, paste a fresh dashboard JWT into the bearer file yourself (the app does not read Keychain). When a usable JWT is present, it POSTs to `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` about every 15 minutes (and on manual Refresh). Parsed: `planUsage.autoPercentUsed` (**Cursor models**), `planUsage.apiPercentUsed` (**Other models**), `billingCycleEnd`. JWT is sent only to `api2.cursor.sh` over HTTPS; never logged or persisted by the app. Menu bar / pet chrome can show two monthly meters when the toggle is on.
 
