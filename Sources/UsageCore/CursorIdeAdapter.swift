@@ -1,4 +1,148 @@
 import Foundation
+import Darwin
+
+/// The cache must return the old listing exactly; capture directory metadata before listing files so a concurrent change misses next time.
+final class StructuredLogListingCache: @unchecked Sendable {
+    private struct StatSnapshot {
+        let mtime: timespec
+        let ctime: timespec
+        let device: dev_t
+        let inode: ino_t
+        let flags: UInt32
+    }
+
+    private struct DirectorySnapshot {
+        let url: URL
+        let stat: StatSnapshot
+    }
+
+    private struct FileSnapshot {
+        let url: URL
+        let size: Int64
+        let stat: StatSnapshot
+    }
+
+    private struct Entry {
+        let root: URL
+        let dirs: [DirectorySnapshot]
+        let files: [FileSnapshot]
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private let coarseMtimeWindow: TimeInterval
+    private(set) var fullWalks = 0
+
+    init(coarseMtimeWindow: TimeInterval = 2) {
+        self.coarseMtimeWindow = coarseMtimeWindow
+    }
+
+    func lookup(root: URL, listing: (URL) -> (files: [(url: URL, size: Int64)], complete: Bool)) -> [(url: URL, size: Int64)] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let key = root.absoluteString
+        if let entry = entries[key], entry.root == root, let hitFiles = hit(entry) {
+            return hitFiles.map { file in
+                var url = file.url
+                url.removeAllCachedResourceValues()
+                return (url: url, size: file.size)
+            }
+        }
+
+        entries[key] = nil
+        fullWalks += 1
+        let captureStart = Date()
+        var failed = false
+        var dirs: [DirectorySnapshot] = []
+        var capturedLogs: Set<String> = []
+        if let rootStat = lstat(root), isDirectory(rootStat) {
+            dirs.append(DirectorySnapshot(url: root, stat: snapshot(rootStat)))
+            let fm = FileManager.default
+            guard let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [],
+                errorHandler: { _, _ in failed = true; return true }
+            ) else {
+                failed = true
+                return storeAndReturn(root: root, dirs: dirs, capturedLogs: capturedLogs, listing: listing(root), captureStart: captureStart, failed: failed)
+            }
+            for case let url as URL in enumerator {
+                guard let st = lstat(url) else {
+                    failed = true
+                    continue
+                }
+                let isDir = isDirectory(st)
+                if url.lastPathComponent.hasPrefix(".") {
+                    if isDir { enumerator.skipDescendants() }
+                    continue
+                }
+                if isHidden(st) { failed = true }
+                if isDir {
+                    dirs.append(DirectorySnapshot(url: url, stat: snapshot(st)))
+                } else if isRegular(st), url.pathExtension == "log", CursorIdeAdapter.isStructuredLog(url) {
+                    capturedLogs.insert(url.path)
+                }
+            }
+        } else {
+            failed = true
+        }
+
+        return storeAndReturn(root: root, dirs: dirs, capturedLogs: capturedLogs, listing: listing(root), captureStart: captureStart, failed: failed)
+    }
+
+    private func storeAndReturn(root: URL, dirs: [DirectorySnapshot], capturedLogs: Set<String>, listing: (files: [(url: URL, size: Int64)], complete: Bool), captureStart: Date, failed: Bool) -> [(url: URL, size: Int64)] {
+        let files = listing.files.filter { CursorIdeAdapter.isStructuredLog($0.url) }
+        let fileSnapshots = files.compactMap { file -> FileSnapshot? in
+            guard let st = lstat(file.url), isRegular(st), !isHidden(st) else { return nil }
+            return FileSnapshot(url: file.url, size: file.size, stat: snapshot(st))
+        }
+        let cutoff = captureStart.timeIntervalSince1970 - coarseMtimeWindow
+        let oldEnough = dirs.allSatisfy {
+            Double($0.stat.mtime.tv_sec) + Double($0.stat.mtime.tv_nsec) / 1e9 < cutoff
+        }
+        // A log seen by the capture walk but missing from the listing (e.g. hidden in between) would never be
+        // re-checked on a hit, so only store a capture whose structured logs match the listing exactly.
+        let consistent = Set(files.map { $0.url.path }) == capturedLogs
+        if !failed && listing.complete && fileSnapshots.count == files.count && oldEnough && consistent {
+            entries[root.absoluteString] = Entry(root: root, dirs: dirs, files: fileSnapshots)
+        }
+        return files
+    }
+
+    private func hit(_ entry: Entry) -> [(url: URL, size: Int64)]? {
+        for dir in entry.dirs {
+            guard let current = lstat(dir.url), isDirectory(current), !isHidden(current), sameIdentity(current, dir.stat),
+                  sameTime(current.st_mtimespec, dir.stat.mtime), sameTime(current.st_ctimespec, dir.stat.ctime) else { return nil }
+        }
+        var files: [(url: URL, size: Int64)] = []
+        for file in entry.files {
+            guard let current = lstat(file.url), isRegular(current), !isHidden(current), sameIdentity(current, file.stat) else { return nil }
+            files.append((url: file.url, size: Int64(current.st_size)))
+        }
+        return files
+    }
+
+    private func lstat(_ url: URL) -> stat? {
+        var result = stat()
+        let status: Int32 = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return Darwin.lstat(path, &result)
+        }
+        return status == 0 ? result : nil
+    }
+
+    private func snapshot(_ st: stat) -> StatSnapshot {
+        StatSnapshot(mtime: st.st_mtimespec, ctime: st.st_ctimespec, device: st.st_dev, inode: st.st_ino, flags: st.st_flags)
+    }
+
+    private func sameIdentity(_ st: stat, _ saved: StatSnapshot) -> Bool { st.st_dev == saved.device && st.st_ino == saved.inode }
+    private func sameTime(_ lhs: timespec, _ rhs: timespec) -> Bool { lhs.tv_sec == rhs.tv_sec && lhs.tv_nsec == rhs.tv_nsec }
+    private func isDirectory(_ st: stat) -> Bool { (st.st_mode & S_IFMT) == S_IFDIR }
+    private func isRegular(_ st: stat) -> Bool { (st.st_mode & S_IFMT) == S_IFREG }
+    private func isHidden(_ st: stat) -> Bool { (st.st_flags & UInt32(UF_HIDDEN)) != 0 }
+}
 
 /// Reads Cursor IDE usage from:
 /// 1. `~/Library/Application Support/Cursor/logs/**/anysphere.cursor-always-local/Cursor Structured Logs*.log`
@@ -17,6 +161,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
     private let candidateRoots: [URL]
     private let agentHostLogFile: URL?
+    private let listingCache: StructuredLogListingCache
 
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -37,6 +182,13 @@ public struct CursorIdeAdapter: ProviderAdapter {
     ///     uses `CURSOR_AGENT_HOST_LOG` or `~/.grok/agent-host-daemon/daemon.log`.
     ///   - includeDefaultAgentHostLog: When false, never scans the default Molten log (unit tests with temp structured logs).
     public init(logRoots: [URL]? = nil, agentHostLogFile: URL? = nil, includeDefaultAgentHostLog: Bool = true) {
+        self.init(logRoots: logRoots, agentHostLogFile: agentHostLogFile,
+                  includeDefaultAgentHostLog: includeDefaultAgentHostLog, listingCache: StructuredLogListingCache())
+    }
+
+    init(logRoots: [URL]? = nil, agentHostLogFile: URL? = nil, includeDefaultAgentHostLog: Bool = true,
+         listingCache: StructuredLogListingCache) {
+        self.listingCache = listingCache
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let logRoots {
             self.candidateRoots = logRoots
@@ -266,8 +418,9 @@ public struct CursorIdeAdapter: ProviderAdapter {
     }
 
     func structuredLogFiles(under root: URL) -> [(url: URL, size: Int64)] {
-        let listing = JSONLScanner.listFiles(root: root, pathExtension: "log")
-        return listing.files.filter { Self.isStructuredLog($0.url) }
+        listingCache.lookup(root: root) { root in
+            JSONLScanner.listFiles(root: root, pathExtension: "log")
+        }
     }
 
     func hasStructuredLog(under root: URL) -> Bool {

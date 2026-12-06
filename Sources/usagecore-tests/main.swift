@@ -155,6 +155,22 @@ runSuite("CursorIdeAdapterTests", [
     ("testCursorEnabledInDefaultSettings", cursorIde.testCursorEnabledInDefaultSettings),
 ])
 
+let structuredLogCache = StructuredLogListingCacheTests()
+runSuite("StructuredLogListingCacheTests", [
+    ("testFirstCallMissThenUnchangedHit", structuredLogCache.testFirstCallMissThenUnchangedHit),
+    ("testFileGrowthAndTruncationAreHitsWithFreshSizes", structuredLogCache.testFileGrowthAndTruncationAreHitsWithFreshSizes),
+    ("testDirectoryAndFileMutationsMiss", structuredLogCache.testDirectoryAndFileMutationsMiss),
+    ("testNamesReplacementHiddenAndNonLogChangesMatchFreshListing", structuredLogCache.testNamesReplacementHiddenAndNonLogChangesMatchFreshListing),
+    ("testReplacementBySymlinkAndDirectoryCannotHit", structuredLogCache.testReplacementBySymlinkAndDirectoryCannotHit),
+    ("testNewSessionTreeAndTwoRootsAreIndependent", structuredLogCache.testNewSessionTreeAndTwoRootsAreIndependent),
+    ("testRootDeletionAndDefaultWindowDoNotKeepEntries", structuredLogCache.testRootDeletionAndDefaultWindowDoNotKeepEntries),
+    ("testCtimeIdentityAndHiddenFlagChangesMiss", structuredLogCache.testCtimeIdentityAndHiddenFlagChangesMiss),
+    ("testPercentEscapedSiblingNamesUseFileSystemRepresentations", structuredLogCache.testPercentEscapedSiblingNamesUseFileSystemRepresentations),
+    ("testFutureMtimeAndUnreadableDirectoryNeverCache", structuredLogCache.testFutureMtimeAndUnreadableDirectoryNeverCache),
+    ("testExistingHiddenNonDotDirectoryNeverCaches", structuredLogCache.testExistingHiddenNonDotDirectoryNeverCaches),
+    ("testFileHiddenBetweenCaptureAndListingIsNeverCached", structuredLogCache.testFileHiddenBetweenCaptureAndListingIsNeverCached),
+])
+
 let antigravityDisplay = AntigravityQuotaDisplayTests()
 runSuite("AntigravityQuotaDisplayTests", [
     ("testExpandLimitStatesIntoTwoBuckets", antigravityDisplay.testExpandLimitStatesIntoTwoBuckets),
