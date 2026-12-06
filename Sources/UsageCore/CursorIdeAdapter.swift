@@ -85,18 +85,17 @@ public struct CursorIdeAdapter: ProviderAdapter {
         return list
     }
 
-    private var disclosureSelectedRoot: URL? {
-        let structuredActive = roots.contains { !structuredLogFiles(under: $0).isEmpty }
+    private func disclosureSelectedRoot(structuredActive: Bool) -> URL? {
         if structuredActive, let root = roots.first { return root }
         if let host = agentHostLogFile, FileManager.default.fileExists(atPath: host.path) { return host }
         return roots.first
     }
 
     public func detectAvailability() -> ProviderAvailability {
-        let disclosure = RootDisclosure.classify(selectedRoot: disclosureSelectedRoot,
+        let hasStructured = roots.contains { hasStructuredLog(under: $0) }
+        let disclosure = RootDisclosure.classify(selectedRoot: disclosureSelectedRoot(structuredActive: hasStructured),
                                                  candidates: disclosureCandidates,
                                                  builtin: Self.builtinRoots())
-        let hasStructured: Bool = roots.contains { !structuredLogFiles(under: $0).isEmpty }
         let hasAgentHost = agentHostLogFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         guard hasStructured || hasAgentHost else {
             if roots.isEmpty, agentHostLogFile == nil {
@@ -269,6 +268,10 @@ public struct CursorIdeAdapter: ProviderAdapter {
     func structuredLogFiles(under root: URL) -> [(url: URL, size: Int64)] {
         let listing = JSONLScanner.listFiles(root: root, pathExtension: "log")
         return listing.files.filter { Self.isStructuredLog($0.url) }
+    }
+
+    func hasStructuredLog(under root: URL) -> Bool {
+        JSONLScanner.containsFile(root: root, pathExtension: "log", where: Self.isStructuredLog)
     }
 
     // MARK: - parse
