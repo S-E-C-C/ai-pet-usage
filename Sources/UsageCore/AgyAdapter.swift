@@ -1,12 +1,39 @@
 import Foundation
 
+final class QuotaFetchThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastAttempt: Date?
+    private let minInterval: TimeInterval
+    private let now: () -> Date
+
+    init(minInterval: TimeInterval, now: @escaping () -> Date) {
+        self.minInterval = minInterval.isFinite ? max(0, minInterval) : 300
+        self.now = now
+    }
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let current = now()
+        guard let lastAttempt else {
+            self.lastAttempt = current
+            return true
+        }
+        guard current < lastAttempt || current.timeIntervalSince(lastAttempt) >= minInterval else {
+            return false
+        }
+        self.lastAttempt = current
+        return true
+    }
+}
+
 /// Reads the Agy CLI (`agy`) local brain transcripts under
 /// `~/.gemini/antigravity-cli/brain/<conversation-uuid>/.system_generated/logs/transcript.jsonl`.
 /// Only per-turn token fields on model lines are decoded; prompts, thinking, and tool payloads
 /// (`content`, `thinking`, `tool_calls`) are never decoded into retained objects.
 /// Workspace paths come from a narrow read of `cache/conversation_metadata.json`
 /// (`summary.WorkspaceURIs` only, keyed by conversation id matching the brain folder name).
-/// Official quota buckets come from `agy -p "/usage"` on refresh (may use the CLI's network/auth).
+/// Official quota buckets come from `agy -p "/usage"` at most once per 5 minutes per adapter instance (may use the CLI's network/auth).
 /// Token totals remain transcript-only (`providerId: antigravity` / pricing namespace).
 public struct AgyAdapter: ProviderAdapter {
     public let providerId = "antigravity"
@@ -18,6 +45,7 @@ public struct AgyAdapter: ProviderAdapter {
     private let conversationMetadataURLs: [URL]
     /// When false, refresh only reads local transcripts (never spawns `agy /usage`).
     private let enableOfficialQuotaFetch: Bool
+    private let quotaThrottle: QuotaFetchThrottle
     private let quotaFetcher: () -> AntigravityQuotaSnapshot?
 
     /// Whether refresh spawns `agy /usage`; when false a persisted snapshot is stale by definition.
@@ -29,6 +57,8 @@ public struct AgyAdapter: ProviderAdapter {
 
     public init(brainRoots: [URL]? = nil, conversationMetadataURLs: [URL]? = nil,
                 enableOfficialQuotaFetch: Bool = false,
+                quotaFetchMinInterval: TimeInterval = 300,
+                now: @escaping () -> Date = Date.init,
                 quotaFetcher: @escaping () -> AntigravityQuotaSnapshot? = { AntigravityQuotaFetcher.fetch() }) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let cliHome = home.appendingPathComponent(".gemini/antigravity-cli")
@@ -36,6 +66,7 @@ public struct AgyAdapter: ProviderAdapter {
         self.conversationMetadataURLs = conversationMetadataURLs
             ?? [cliHome.appendingPathComponent("cache/conversation_metadata.json")]
         self.enableOfficialQuotaFetch = enableOfficialQuotaFetch
+        self.quotaThrottle = QuotaFetchThrottle(minInterval: quotaFetchMinInterval, now: now)
         self.quotaFetcher = quotaFetcher
     }
 
@@ -118,7 +149,7 @@ public struct AgyAdapter: ProviderAdapter {
 
         var rateLimits: [RateLimitReading] = []
         var quotaSnapshot: AntigravityQuotaSnapshot?
-        if enableOfficialQuotaFetch,
+        if enableOfficialQuotaFetch, quotaThrottle.claim(),
            let snapshot = quotaFetcher(),
            let reading = AntigravityQuotaFetcher.geminiModelsRateLimit(from: snapshot) {
             quotaSnapshot = snapshot

@@ -231,6 +231,22 @@ runSuite("AntigravityStaleQuotaTests", [
     ("testDashboardBucketSummaryDropsExpiredValue", agyStale.testDashboardBucketSummaryDropsExpiredValue),
 ])
 
+let agyThrottle = AntigravityQuotaThrottleTests()
+runSuite("AntigravityQuotaThrottleTests", [
+    ("testFirstRefreshFetchesSnapshotAndReading", agyThrottle.testFirstRefreshFetchesSnapshotAndReading),
+    ("testSecondRefreshAt299SecondsSkipsAndReturnsNoObservation", agyThrottle.testSecondRefreshAt299SecondsSkipsAndReturnsNoObservation),
+    ("testRefreshAtExactly300SecondsFetches", agyThrottle.testRefreshAtExactly300SecondsFetches),
+    ("testNilFetchStillConsumesSlotUntil300Seconds", agyThrottle.testNilFetchStillConsumesSlotUntil300Seconds),
+    ("testClockMovingBackwardsFetches", agyThrottle.testClockMovingBackwardsFetches),
+    ("testDisabledAdapterNeverFetchesAcrossTimes", agyThrottle.testDisabledAdapterNeverFetchesAcrossTimes),
+    ("testStructCopySharesThrottle", agyThrottle.testStructCopySharesThrottle),
+    ("testNewAdapterFetchesImmediately", agyThrottle.testNewAdapterFetchesImmediately),
+    ("testConcurrentRefreshesClaimOnlyOneSlot", agyThrottle.testConcurrentRefreshesClaimOnlyOneSlot),
+    ("testThrottleNormalizesNaNAndNegativeIntervals", agyThrottle.testThrottleNormalizesNaNAndNegativeIntervals),
+    ("testTranscriptEventsRemainOnThrottledRefresh", agyThrottle.testTranscriptEventsRemainOnThrottledRefresh),
+    ("testCoordinatorPreservesDashboardQuotaAcrossThrottledRefreshes", agyThrottle.testCoordinatorPreservesDashboardQuotaAcrossThrottledRefreshes),
+])
+
 let ledger = LedgerTests()
 runSuite("LedgerTests", [
     ("testDedupeAndPersistence", ledger.testDedupeAndPersistence),
