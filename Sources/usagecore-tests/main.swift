@@ -219,6 +219,12 @@ runSuite("LedgerTests", [
     ("testRevisionAdvancesOnCommitsOnly", ledger.testRevisionAdvancesOnCommitsOnly),
 ])
 
+let lineRanges = UsageLedgerLineRangesTests()
+runSuite("UsageLedgerLineRangesTests", [
+    ("testLineRangesMatchDataSplitForEdgesAndRandomInputs", lineRanges.testLineRangesMatchDataSplitForEdgesAndRandomInputs),
+    ("testLoadPreservesBlankLineBehavior", lineRanges.testLoadPreservesBlankLineBehavior),
+])
+
 let trustMachine = TrustHealthMachineTests()
 runSuite("TrustHealthMachineTests", [
     ("testEveryStateEntryAndExit", trustMachine.testEveryStateEntryAndExit),
