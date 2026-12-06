@@ -20,6 +20,14 @@ runSuite("JSONLScannerTests", [
     ("testChunkBoundaryScanPreservesOffsetsAndLines", scanner.testChunkBoundaryScanPreservesOffsetsAndLines),
 ])
 
+let cursorAvailability = CursorIdeAvailabilityTests()
+runSuite("CursorIdeAvailabilityTests", [
+    ("testContainsFileBoundaryCases", cursorAvailability.testContainsFileBoundaryCases),
+    ("testContainsFileEquivalentAcrossTreesAndHiddenModes", cursorAvailability.testContainsFileEquivalentAcrossTreesAndHiddenModes),
+    ("testDetectAvailabilityPreservesOldOutputs", cursorAvailability.testDetectAvailabilityPreservesOldOutputs),
+    ("testUnreadableSiblingDoesNotStopSearch", cursorAvailability.testUnreadableSiblingDoesNotStopSearch),
+])
+
 let trends = TrendsDataTests()
 runSuite("TrendsDataTests", [
     ("testDailyBucketsAggregateByLocalDay", trends.testDailyBucketsAggregateByLocalDay),

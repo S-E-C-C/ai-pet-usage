@@ -90,4 +90,31 @@ public enum JSONLScanner {
         }
         return (out, complete)
     }
+
+    /// Returns whether the listFiles filters find a matching regular file, stopping at the first match.
+    static func containsFile(root: URL, pathExtension: String,
+                                    includeHiddenFiles: Bool = false,
+                                    where match: (URL) -> Bool) -> Bool {
+        let fm = FileManager.default
+        var found = false
+        autoreleasepool {
+            var opts: FileManager.DirectoryEnumerationOptions = []
+            if !includeHiddenFiles { opts.insert(.skipsHiddenFiles) }
+            guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+                                         options: opts,
+                                         errorHandler: { _, _ in true }) else {
+                return
+            }
+            for case let url as URL in en {
+                guard url.pathExtension == pathExtension else { continue }
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]) else { continue }
+                guard values.isRegularFile == true else { continue }
+                if match(url) {
+                    found = true
+                    break
+                }
+            }
+        }
+        return found
+    }
 }
