@@ -147,12 +147,6 @@ public enum ColabCreditsFetcher {
         return URL(fileURLWithPath: line)
     }
 
-    /// Legacy plaintext OAuth cache (pre–keyring colab-cli). Presence only — never read.
-    public static func legacyTokenFileURL() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/colab-cli/token.json")
-    }
-
     public static func fetch(
         now: Date = Date(),
         executableURL: URL? = resolveColabBinary(),

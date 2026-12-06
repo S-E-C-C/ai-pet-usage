@@ -524,11 +524,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
         whole.formatOptions = [.withInternetDateTime]
         return whole.date(from: stamp)
     }
-
-    @available(*, deprecated, renamed: "parseStructuredLogTimestamp")
-    static func parseLogTimestamp(_ line: Data) -> Date? {
-        parseStructuredLogTimestamp(line)
-    }
 }
 
 // MARK: - Structured log scanner (.log lines, not JSONL)

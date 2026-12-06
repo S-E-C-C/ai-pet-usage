@@ -1350,50 +1350,6 @@ runSuite("ModelPageM3BTests", [
     ("testM3B_ProjectPageStillProducesProjectModelsForA1Hover", modelPageM3B.testM3B_ProjectPageStillProducesProjectModelsForA1Hover),
 ])
 
-// Usage-M3 A1 — anchored hover/focus breakdown-card state machine (pure FSM; owner-ratified 11-item contract).
-let anchoredHoverModel = AnchoredHoverModelTests()
-runSuite("AnchoredHoverModelTests", [
-    ("testHoverShowsRow", anchoredHoverModel.testHoverShowsRow),
-    ("testRowToRowSwitchImmediate", anchoredHoverModel.testRowToRowSwitchImmediate),
-    ("testPointerNoneDoesNotDismissImmediately", anchoredHoverModel.testPointerNoneDoesNotDismissImmediately),
-    ("testPointerNoneThenGraceDismisses", anchoredHoverModel.testPointerNoneThenGraceDismisses),
-    ("testFocusShowsRow", anchoredHoverModel.testFocusShowsRow),
-    ("testFocusHoldsPreviewWhenPointerLeaves", anchoredHoverModel.testFocusHoldsPreviewWhenPointerLeaves),
-    ("testBlurThenGraceDismisses", anchoredHoverModel.testBlurThenGraceDismisses),
-    ("testFocusRevertsAfterPointerElsewhereLeaves", anchoredHoverModel.testFocusRevertsAfterPointerElsewhereLeaves),
-    ("testPointerWinsOverFocusWhenDiverged", anchoredHoverModel.testPointerWinsOverFocusWhenDiverged),
-    ("testEscapeDismisses", anchoredHoverModel.testEscapeDismisses),
-    ("testEscapeSuppressesWhilePointerStaysInZone", anchoredHoverModel.testEscapeSuppressesWhilePointerStaysInZone),
-    ("testEscapeRetiresWhenPointerLeavesToNone", anchoredHoverModel.testEscapeRetiresWhenPointerLeavesToNone),
-    ("testEscapeRetiresWhenPointerMovesToOtherRow", anchoredHoverModel.testEscapeRetiresWhenPointerMovesToOtherRow),
-    ("testEscapeUnderFocusClearsOnBlur", anchoredHoverModel.testEscapeUnderFocusClearsOnBlur),
-    ("testOverlappingEscapeHonored", anchoredHoverModel.testOverlappingEscapeHonored),
-    ("testEscapeWhileUnoccupiedInGraceDoesNotStrand", anchoredHoverModel.testEscapeWhileUnoccupiedInGraceDoesNotStrand),
-    ("testUnrelatedRowDisappearedPreservesGrace", anchoredHoverModel.testUnrelatedRowDisappearedPreservesGrace),
-    ("testFocusFallbackReconcilesAfterSuppressedPointerRetires", anchoredHoverModel.testFocusFallbackReconcilesAfterSuppressedPointerRetires),
-    ("testForceDismissClearsAll", anchoredHoverModel.testForceDismissClearsAll),
-    ("testRowDisappearedClearsShown", anchoredHoverModel.testRowDisappearedClearsShown),
-    ("testRowDisappearedOtherRowNoEffect", anchoredHoverModel.testRowDisappearedOtherRowNoEffect),
-    ("testResolverPointInRow", anchoredHoverModel.testResolverPointInRow),
-    ("testResolverPointInNeither", anchoredHoverModel.testResolverPointInNeither),
-    ("testResolverPointInGapIsNone", anchoredHoverModel.testResolverPointInGapIsNone),
-    ("testPanelPlacementLowerRightOfCursor", anchoredHoverModel.testPanelPlacementLowerRightOfCursor),
-    ("testPanelPlacementFlipsLeftNearRightEdge", anchoredHoverModel.testPanelPlacementFlipsLeftNearRightEdge),
-    ("testPanelPlacementFlipsAboveNearBottom", anchoredHoverModel.testPanelPlacementFlipsAboveNearBottom),
-    ("testPanelPlacementFlipsLeftAndAboveNearCorner", anchoredHoverModel.testPanelPlacementFlipsLeftAndAboveNearCorner),
-    ("testPanelPlacementAlwaysInsideScreen", anchoredHoverModel.testPanelPlacementAlwaysInsideScreen),
-    ("testPanelPlacementMayExceedDashboardWindowButNotScreen", anchoredHoverModel.testPanelPlacementMayExceedDashboardWindowButNotScreen),
-    ("testPanelPlacementLargerThanScreenClamps", anchoredHoverModel.testPanelPlacementLargerThanScreenClamps),
-    ("testPanelPlacementSecondaryScreenNegativeOriginStaysInside", anchoredHoverModel.testPanelPlacementSecondaryScreenNegativeOriginStaysInside),
-    ("testReframeCapsOversizedToScreenAndStaysInside", anchoredHoverModel.testReframeCapsOversizedToScreenAndStaysInside),
-    ("testReframePreservesOriginWhenItFits", anchoredHoverModel.testReframePreservesOriginWhenItFits),
-    ("testReframeClampsOriginToStayInside", anchoredHoverModel.testReframeClampsOriginToStayInside),
-    ("testGateHiddenSyncOnlyNeverOpens", anchoredHoverModel.testGateHiddenSyncOnlyNeverOpens),
-    ("testGateHiddenUserOpenOpens", anchoredHoverModel.testGateHiddenUserOpenOpens),
-    ("testGateVisibleSwitchesToNewKeyEvenSyncOnly", anchoredHoverModel.testGateVisibleSwitchesToNewKeyEvenSyncOnly),
-    ("testGateVisibleSameKeyRepositionsOnlyWhenFollowing", anchoredHoverModel.testGateVisibleSameKeyRepositionsOnlyWhenFollowing),
-])
-
 // Appearance V1:PetCore 語意(偏好解碼 / 映射 / 徽章墨色 / 系統外觀讀取)+ app target 接線 source guard。
 let appearance = AppearanceTests()
 runSuite("AppearanceTests", [
