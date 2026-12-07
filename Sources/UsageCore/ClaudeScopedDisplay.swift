@@ -22,7 +22,8 @@ public enum StatuslineAge {
     public static func weeklyAsOfLabel(for state: ProviderLimitState, now: Date) -> String? {
         guard ClaudeScopedDisplay.isClaudeChromeId(state.providerId)
                 || AntigravityQuotaDisplay.isQuotaChromeId(state.providerId)
-                || CursorQuotaDisplay.isQuotaChromeId(state.providerId),
+                || CursorQuotaDisplay.isQuotaChromeId(state.providerId)
+                || state.providerId == "grok-code",
               state.weekly.usedPercent != nil else { return nil }
         return asOfLabel(observedAt: state.weekly.observedAt, now: now)
     }

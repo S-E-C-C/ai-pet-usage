@@ -125,6 +125,25 @@ runSuite("GrokCodeAdapterTests", [
     ("testWeeklyReadingEmittedThroughRefresh", grok.testWeeklyReadingEmittedThroughRefresh),
 ])
 
+let grokMeterAge = GrokMeterAgeTests()
+runSuite("GrokMeterAgeTests", [
+    ("testA1ReleaseIdentityKeepsDisplayVersion", grokMeterAge.testA1ReleaseIdentityKeepsDisplayVersion),
+    ("testA2SourceIdentityUsesMtimeAndFallbacks", grokMeterAge.testA2SourceIdentityUsesMtimeAndFallbacks),
+    ("testB1AdapterUsesNewestWeeklySourceTime", grokMeterAge.testB1AdapterUsesNewestWeeklySourceTime),
+    ("testB2EngineDisplaysGrokSourceAge", grokMeterAge.testB2EngineDisplaysGrokSourceAge),
+    ("testB3GrokDecreaseNeedsTwoNewerRefreshTimes", grokMeterAge.testB3GrokDecreaseNeedsTwoNewerRefreshTimes),
+    ("testA5GrokWindowStaleAndAsOfLabel", grokMeterAge.testA5GrokWindowStaleAndAsOfLabel),
+    ("testA6OfficialQuotaCarriesFetchedAt", grokMeterAge.testA6OfficialQuotaCarriesFetchedAt),
+    ("testA7EmptyLogHasNoWeeklyReading", grokMeterAge.testA7EmptyLogHasNoWeeklyReading),
+    ("testB7NewerLineMovesSourceForward", grokMeterAge.testB7NewerLineMovesSourceForward),
+    ("testB8NonStringTimestampKeepsBillingData", grokMeterAge.testB8NonStringTimestampKeepsBillingData),
+    ("testB4OlderReplayIsFullyInert", grokMeterAge.testB4OlderReplayIsFullyInert),
+    ("testB5OldStateWithoutSourceUsesObservedTime", grokMeterAge.testB5OldStateWithoutSourceUsesObservedTime),
+    ("testB6MissingSourceFallsBackToObservedTime", grokMeterAge.testB6MissingSourceFallsBackToObservedTime),
+    ("testA9TimestampParserAcceptsFractionFreeOffsetsAndRejectsGarbage", grokMeterAge.testA9TimestampParserAcceptsFractionFreeOffsetsAndRejectsGarbage),
+    ("testA10DateZeroFallsBackWithoutSuffixAndSymlinkReadUsesTarget", grokMeterAge.testA10DateZeroFallsBackWithoutSuffixAndSymlinkReadUsesTarget),
+])
+
 let cursorIde = CursorIdeAdapterTests()
 runSuite("CursorIdeAdapterTests", [
     ("testParsesPerRequestTokensModelAndProject", cursorIde.testParsesPerRequestTokensModelAndProject),

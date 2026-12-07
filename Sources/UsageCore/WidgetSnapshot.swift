@@ -230,6 +230,7 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
         return ClaudeScopedDisplay.isClaudeChromeId(providerId)
             || AntigravityQuotaDisplay.isQuotaChromeId(providerId)
             || CursorQuotaDisplay.isQuotaChromeId(providerId)
+            || providerId == "grok-code"
     }
 }
 

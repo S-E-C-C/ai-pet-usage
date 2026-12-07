@@ -381,7 +381,7 @@ public enum GrokChromeDisplay {
     }
 
     public static func normalizeLimitState(_ state: ProviderLimitState,
-                                           officialQuota: GrokQuotaSnapshot?) -> ProviderLimitState {
+                                           officialQuota: GrokQuotaSnapshot?, now: Date = Date()) -> ProviderLimitState {
         guard state.providerId == providerId else { return state }
         var s = state
         // Grok 無 5h 配額:不論有無官方 credits,5h 一律清空(契約:永不發佈 5h %)
@@ -392,7 +392,8 @@ public enum GrokChromeDisplay {
             s.weekly = LimitWindowState(usedPercent: q.usedPercent,
                                         resetAt: q.periodEnd,
                                         windowMinutes: 10_080,
-                                        confidence: .estimated)
+                                        confidence: .estimated,
+                                        observedAt: min(q.fetchedAt, now))
             s.todayActivityPercent = nil
             return s
         }
