@@ -35,19 +35,26 @@ final class FileListingCache: @unchecked Sendable {
     private let include: (URL) -> Bool
     private let coarseMtimeWindow: TimeInterval
     private let listing: (URL) -> (files: [(url: URL, size: Int64)], complete: Bool)
+    typealias EnumeratorFactory = (URL, [URLResourceKey], @escaping (URL, Error) -> Bool) -> FileManager.DirectoryEnumerator?
+    private let makeEnumerator: EnumeratorFactory
     private(set) var fullWalks = 0
 
     /// `listing` defaults to `JSONLScanner.listFiles` with this cache's extension and hidden-file setting; tests inject it for
-    /// fallback cases.
+    /// fallback cases. `makeEnumerator` defaults to `FileManager.enumerator(at:…)`; tests inject a nil-returning one, since
+    /// FileManager does not return nil for a real directory.
     init(pathExtension: String, includeHiddenFiles: Bool, include: @escaping (URL) -> Bool,
          coarseMtimeWindow: TimeInterval = 2,
-         listing: ((URL) -> (files: [(url: URL, size: Int64)], complete: Bool))? = nil) {
+         listing: ((URL) -> (files: [(url: URL, size: Int64)], complete: Bool))? = nil,
+         makeEnumerator: EnumeratorFactory? = nil) {
         self.pathExtension = pathExtension
         self.includeHiddenFiles = includeHiddenFiles
         self.include = include
         self.coarseMtimeWindow = coarseMtimeWindow
         self.listing = listing ?? { root in
             JSONLScanner.listFiles(root: root, pathExtension: pathExtension, includeHiddenFiles: includeHiddenFiles)
+        }
+        self.makeEnumerator = makeEnumerator ?? { root, keys, onError in
+            FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [], errorHandler: onError)
         }
     }
 
@@ -80,16 +87,10 @@ final class FileListingCache: @unchecked Sendable {
         }
         dirs.append(DirectorySnapshot(url: root, stat: snapshot(rootStat)))
 
-        let fm = FileManager.default
         let propertyKeys: [URLResourceKey] = includeHiddenFiles
             ? [.fileSizeKey, .isRegularFileKey]
             : [.fileSizeKey, .isRegularFileKey, .isHiddenKey]
-        guard let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: propertyKeys,
-            options: [],
-            errorHandler: { _, _ in complete = false; return true }
-        ) else {
+        guard let enumerator = makeEnumerator(root, propertyKeys, { _, _ in complete = false; return true }) else {
             // Same fallback as the other failure paths. `listing` reports complete == false when its own walk
             // fails, and this path returns before the store below, so nothing partial is ever cached.
             let listing = self.listing(root)
