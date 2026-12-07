@@ -75,7 +75,6 @@ final class FileListingCache: @unchecked Sendable {
         var fileSnapshots: [FileSnapshot] = []
 
         guard let rootStat = lstat(root), isDirectory(rootStat) else {
-            fallback = true
             let listing = self.listing(root)
             return (listing.files.filter { include($0.url) }, listing.complete)
         }
@@ -91,7 +90,10 @@ final class FileListingCache: @unchecked Sendable {
             options: [],
             errorHandler: { _, _ in complete = false; return true }
         ) else {
-            return ([], false)
+            // Same fallback as the other failure paths. `listing` reports complete == false when its own walk
+            // fails, and this path returns before the store below, so nothing partial is ever cached.
+            let listing = self.listing(root)
+            return (listing.files.filter { include($0.url) }, listing.complete)
         }
 
         for case let url as URL in enumerator {
