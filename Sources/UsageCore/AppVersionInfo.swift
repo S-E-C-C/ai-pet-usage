@@ -55,3 +55,16 @@ public struct AppVersionInfo: Sendable, Equatable {
         return nil
     }
 }
+
+public enum GrokKillIdentity {
+    public static func current(info: AppVersionInfo, executableModified: Date?) -> String {
+        if info.releaseVersion != nil { return info.displayVersion ?? "dev" }
+        let base = info.displayVersion ?? "dev"
+        guard let executableModified,
+              executableModified.timeIntervalSince1970.isFinite,
+              executableModified.timeIntervalSince1970 > 0,
+              executableModified.timeIntervalSince1970 < Double(Int.max),
+              executableModified.timeIntervalSince1970 >= Double(Int.min) else { return base }
+        return "\(base)+\(Int(executableModified.timeIntervalSince1970))"
+    }
+}

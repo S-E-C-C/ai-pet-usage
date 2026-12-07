@@ -79,6 +79,7 @@ public final class LimitEngine {
         var percent: Double
         var resetsAt: Date?
         var observedAt: Date
+        var sourceObservedAt: Date? = nil
         var windowMinutes: Int
         var corrected: Bool
         var expiryHandled: Bool
@@ -446,7 +447,8 @@ public final class LimitEngine {
         let rolloverIsFresh = now.timeIntervalSince(observedAt) <= Self.resetRecency
         guard var current = stored else {
             return PersistedWindow(percent: reading.usedPercent, resetsAt: reading.resetsAt,
-                                   observedAt: observedAt, windowMinutes: reading.windowMinutes,
+                                   observedAt: observedAt, sourceObservedAt: reading.sourceObservedAt,
+                                   windowMinutes: reading.windowMinutes,
                                    corrected: false, expiryHandled: false,
                                    history: [PercentSample(at: observedAt, percent: reading.usedPercent)])
         }
@@ -496,6 +498,7 @@ public final class LimitEngine {
                             current.correctedAt = observedAt
                             current.correctedReason = .official
                             current.observedAt = observedAt
+                            current.sourceObservedAt = reading.sourceObservedAt
                             current.pendingDecrease = nil
                             current.history.append(PercentSample(at: observedAt, percent: reading.usedPercent))
                             if current.history.count > 48 { current.history.removeFirst(current.history.count - 48) }
@@ -520,6 +523,7 @@ public final class LimitEngine {
                 }
             }
             current.observedAt = max(current.observedAt, observedAt)
+            current.sourceObservedAt = reading.sourceObservedAt
             if let r = reading.resetsAt { current.resetsAt = r }
             if reading.windowMinutes > 0 { current.windowMinutes = reading.windowMinutes }
             if current.percent > previous {
@@ -550,7 +554,8 @@ public final class LimitEngine {
                 transitions.append(.reset(providerId: providerId, window: windowName, estimated: false))
             }
             return PersistedWindow(percent: reading.usedPercent, resetsAt: reading.resetsAt,
-                                   observedAt: observedAt, windowMinutes: reading.windowMinutes,
+                                   observedAt: observedAt, sourceObservedAt: reading.sourceObservedAt,
+                                   windowMinutes: reading.windowMinutes,
                                    corrected: false, expiryHandled: false,
                                    history: [PercentSample(at: observedAt, percent: reading.usedPercent)])
         }
@@ -578,7 +583,8 @@ public final class LimitEngine {
                 transitions.append(.reset(providerId: providerId, window: windowName, estimated: false))
             }
             return PersistedWindow(percent: reading.usedPercent, resetsAt: reading.resetsAt,
-                                   observedAt: observedAt, windowMinutes: reading.windowMinutes,
+                                   observedAt: observedAt, sourceObservedAt: reading.sourceObservedAt,
+                                   windowMinutes: reading.windowMinutes,
                                    corrected: false, expiryHandled: false,
                                    history: [PercentSample(at: observedAt, percent: reading.usedPercent)])
         }
@@ -606,7 +612,8 @@ public final class LimitEngine {
                     transitions.append(.reset(providerId: providerId, window: windowName, estimated: false))
                 }
                 return PersistedWindow(percent: p.percent, resetsAt: p.resetsAt,
-                                       observedAt: p.observedAt, windowMinutes: p.windowMinutes,
+                                       observedAt: p.observedAt, sourceObservedAt: reading.sourceObservedAt,
+                                       windowMinutes: p.windowMinutes,
                                        corrected: false, expiryHandled: false,
                                        history: [PercentSample(at: p.observedAt, percent: p.percent)])
             }
@@ -880,7 +887,8 @@ public final class LimitEngine {
                 return LimitWindowState(usedPercent: 0, resetAt: nil,
                                         windowMinutes: w.windowMinutes, confidence: .estimated)
             }
-            let age = now.timeIntervalSince(w.observedAt)
+            let shownAt = w.sourceObservedAt ?? w.observedAt
+            let age = now.timeIntervalSince(shownAt)
             let confidence: Confidence = age > 6 * 3600 ? .stale : .high
             // corrected 是一次性事件的標示,不是永久狀態:組裝層統一以 correctedAt 閘 24h,
             // UI/報告/CLI 全部消費點同步治癒;舊 state(corrected=true 但無 correctedAt)不 surface。
@@ -891,7 +899,7 @@ public final class LimitEngine {
                                     corrected: correctionVisible,
                                     correctedAt: correctionVisible ? w.correctedAt : nil,
                                     correctedReason: correctionVisible ? w.correctedReason : nil,
-                                    observedAt: w.observedAt)
+                                    observedAt: shownAt)
         }
 
         let fiveHour = windowState(provider?.primary, defaultMinutes: 300)

@@ -112,11 +112,13 @@ public struct RateLimitWindowReading: Codable, Hashable, Sendable {
     public var usedPercent: Double
     public var windowMinutes: Int
     public var resetsAt: Date?
+    public var sourceObservedAt: Date?
 
-    public init(usedPercent: Double, windowMinutes: Int, resetsAt: Date?) {
+    public init(usedPercent: Double, windowMinutes: Int, resetsAt: Date?, sourceObservedAt: Date? = nil) {
         self.usedPercent = usedPercent
         self.windowMinutes = windowMinutes
         self.resetsAt = resetsAt
+        self.sourceObservedAt = sourceObservedAt
     }
 }
 

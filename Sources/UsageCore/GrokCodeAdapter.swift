@@ -117,16 +117,20 @@ public struct GrokCodeAdapter: ProviderAdapter {
             }
         }
         var readings: [RateLimitReading] = []
-        let observedAt = Date()
         let billing = Self.readBillingTail(from: billingLogFiles)
         let tier = billing.tier
-        let weekly = billing.weekly
-        if tier != nil || weekly != nil {
-            let secondary = weekly.map {
-                RateLimitWindowReading(usedPercent: $0.usedPercent, windowMinutes: 10_080, resetsAt: $0.resetAt)
-            }
-            readings.append(RateLimitReading(providerId: "grok-code", observedAt: observedAt,
-                                             primary: nil, secondary: secondary, planType: tier,
+        if let weekly = billing.weekly {
+            readings.append(RateLimitReading(providerId: "grok-code", observedAt: Date(),
+                                             primary: nil,
+                                             secondary: RateLimitWindowReading(usedPercent: weekly.usedPercent,
+                                                                              windowMinutes: 10_080,
+                                                                              resetsAt: weekly.resetAt,
+                                                                              sourceObservedAt: weekly.sourceObservedAt),
+                                             planType: tier,
+                                             sourcePath: "grok:unified.jsonl"))
+        } else if tier != nil {
+            readings.append(RateLimitReading(providerId: "grok-code", observedAt: Date(),
+                                             primary: nil, secondary: nil, planType: tier,
                                              sourcePath: "grok:unified.jsonl"))
         }
         return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors,
@@ -138,6 +142,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
     public struct GrokWeeklyCreditsUsage: Equatable, Sendable {
         public var usedPercent: Double
         public var resetAt: Date?
+        public var sourceObservedAt: Date?
     }
 
     /// unified.jsonl billing 行窄解碼(僅 tier + weekly % / period end)。
@@ -153,6 +158,13 @@ public struct GrokCodeAdapter: ProviderAdapter {
             let config: Config?
         }
         let ctx: Ctx?
+        let ts: LenientString?
+    }
+
+    /// `ts` decodes as a string or not at all: a number/object `ts` must not reject the whole billing line.
+    struct LenientString: Decodable {
+        let value: String?
+        init(from decoder: Decoder) throws { value = try? decoder.singleValueContainer().decode(String.self) }
     }
 
     static func readBillingTail(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024,
@@ -188,7 +200,10 @@ public struct GrokCodeAdapter: ProviderAdapter {
                    let raw = cfg.creditUsagePercent {
                     let endStr = cfg.billingPeriodEnd ?? cfg.currentPeriod?.end
                     let reset = endStr.flatMap { ISO8601.parse($0) }
-                    latestWeekly = GrokWeeklyCreditsUsage(usedPercent: min(100, max(0, raw)), resetAt: reset)
+                    let now = Date()
+                    let parsedTS = parsed.ts?.value.flatMap { ISO8601.parse($0) }
+                    latestWeekly = GrokWeeklyCreditsUsage(usedPercent: min(100, max(0, raw)), resetAt: reset,
+                                                          sourceObservedAt: parsedTS.map { min($0, now) })
                 }
             }
             if let latestTier { tier = latestTier }
