@@ -11,7 +11,7 @@ final class StructuredLogListingCacheTests: XCTestCase {
         return (dir, log)
     }
 
-    private func makeAdapter(_ root: URL, cache: StructuredLogListingCache = StructuredLogListingCache(coarseMtimeWindow: -1)) -> (CursorIdeAdapter, StructuredLogListingCache) {
+    private func makeAdapter(_ root: URL, cache: FileListingCache = FileListingCache(pathExtension: "log", includeHiddenFiles: false, include: CursorIdeAdapter.isStructuredLog, coarseMtimeWindow: -1)) -> (CursorIdeAdapter, FileListingCache) {
         (CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false, listingCache: cache), cache)
     }
 
@@ -90,7 +90,7 @@ final class StructuredLogListingCacheTests: XCTestCase {
 
     func testNewSessionTreeAndTwoRootsAreIndependent() throws {
         let rootA = makeTempDir(); let rootB = makeTempDir(); _ = try tree(rootA); _ = try tree(rootB)
-        let cache = StructuredLogListingCache(coarseMtimeWindow: -1)
+        let cache = FileListingCache(pathExtension: "log", includeHiddenFiles: false, include: CursorIdeAdapter.isStructuredLog, coarseMtimeWindow: -1)
         let (a, _) = makeAdapter(rootA, cache: cache); let (b, _) = makeAdapter(rootB, cache: cache)
         _ = a.structuredLogFiles(under: rootA); _ = b.structuredLogFiles(under: rootB)
         _ = try tree(rootB, session: "S2")
@@ -107,7 +107,7 @@ final class StructuredLogListingCacheTests: XCTestCase {
         assertFresh(adapter.structuredLogFiles(under: root), root); XCTAssertEqual(cache.fullWalks, 3)
 
         let freshRoot = makeTempDir(); _ = try tree(freshRoot)
-        let (_, defaultCache) = makeAdapter(freshRoot, cache: StructuredLogListingCache())
+        let (_, defaultCache) = makeAdapter(freshRoot, cache: FileListingCache(pathExtension: "log", includeHiddenFiles: false, include: CursorIdeAdapter.isStructuredLog))
         let defaultAdapter = CursorIdeAdapter(logRoots: [freshRoot], includeDefaultAgentHostLog: false, listingCache: defaultCache)
         _ = defaultAdapter.structuredLogFiles(under: freshRoot); _ = defaultAdapter.structuredLogFiles(under: freshRoot)
         XCTAssertEqual(defaultCache.fullWalks, 2)
@@ -165,19 +165,104 @@ final class StructuredLogListingCacheTests: XCTestCase {
         XCTAssertEqual(cache.fullWalks, 2)
     }
 
-    func testFileHiddenBetweenCaptureAndListingIsNeverCached() throws {
-        let root = makeTempDir(); let fixture = try tree(root)
-        let cache = StructuredLogListingCache(coarseMtimeWindow: -1)
-        let first = cache.lookup(root: root) { root in
-            var values = URLResourceValues(); values.isHidden = true
-            var target = fixture.log; try? target.setResourceValues(values)
+    func testListingFallbacksAndUnreadableWalks() throws {
+        let root = makeTempDir(); _ = try tree(root)
+        var successfulListings = 0
+        let successful = FileListingCache(pathExtension: "log", includeHiddenFiles: false,
+                                          include: CursorIdeAdapter.isStructuredLog,
+                                          coarseMtimeWindow: -1) { root in
+            successfulListings += 1
             return JSONLScanner.listFiles(root: root, pathExtension: "log")
         }
-        XCTAssertEqual(first.count, 0, "listing ran after the file was hidden")
-        var values = URLResourceValues(); values.isHidden = false
-        var target = fixture.log; try target.setResourceValues(values)
-        let second = cache.lookup(root: root) { JSONLScanner.listFiles(root: $0, pathExtension: "log") }
-        assertFresh(second, root, "un-hidden file must reappear")
-        XCTAssertEqual(cache.fullWalks, 2, "inconsistent capture must not be cached")
+        _ = successful.lookup(root: root)
+        XCTAssertEqual(successfulListings, 0)
+
+        let hidden = root.appendingPathComponent("visible-hidden.log")
+        try Data("hidden".utf8).write(to: hidden)
+        XCTAssertEqual(chflags(hidden.path, UInt32(UF_HIDDEN)), 0)
+        defer { _ = chflags(hidden.path, 0) }
+        let sentinel = root.appendingPathComponent("sentinel.log")
+        var fallbackListings = 0
+        let fallback = FileListingCache(pathExtension: "log", includeHiddenFiles: false,
+                                        include: { $0 == sentinel }, coarseMtimeWindow: -1) { _ in
+            fallbackListings += 1
+            return ([(url: sentinel, size: 123)], false)
+        }
+        let fallbackResult = fallback.lookup(root: root)
+        XCTAssertEqual(fallbackListings, 1)
+        XCTAssertEqual(fallbackResult.files.map { $0.url.path }, [sentinel.path])
+        XCTAssertEqual(fallbackResult.files.map { $0.size }, [123])
+        XCTAssertFalse(fallbackResult.complete)
+
+        for includeHiddenFiles in [false, true] {
+            let unreadableRoot = makeTempDir(); let fixture = try tree(unreadableRoot)
+            chmod(fixture.dir.path, 0)
+            defer { chmod(fixture.dir.path, 0o755) }
+            var listings = 0
+            let cache = FileListingCache(pathExtension: "log", includeHiddenFiles: includeHiddenFiles,
+                                         include: CursorIdeAdapter.isStructuredLog) { _ in
+                listings += 1
+                return ([], true)
+            }
+            let actual = cache.lookup(root: unreadableRoot)
+            let expected = JSONLScanner.listFiles(root: unreadableRoot, pathExtension: "log",
+                                                  includeHiddenFiles: includeHiddenFiles)
+                .files.filter { CursorIdeAdapter.isStructuredLog($0.url) }
+            XCTAssertEqual(listings, 0)
+            XCTAssertFalse(actual.complete)
+            XCTAssertEqual(actual.files.map { $0.url.path }, expected.map { $0.url.path })
+            XCTAssertEqual(actual.files.map { $0.size }, expected.map { $0.size })
+            _ = cache.lookup(root: unreadableRoot)
+            XCTAssertEqual(cache.fullWalks, 2)
+        }
+    }
+
+    func testFileCreatedDuringWalkIsNeverServedStale() throws {
+        let root = makeTempDir(); let fixture = try tree(root)
+        let created = root.appendingPathComponent("S1/window1/exthost/anysphere.cursor-always-local/Cursor Structured Logs.new.log")
+        var didCreate = false
+        let cache = FileListingCache(pathExtension: "log", includeHiddenFiles: false,
+                                     include: { url in
+            if !didCreate {
+                didCreate = true
+                try? Data("new".utf8).write(to: created)
+            }
+            return CursorIdeAdapter.isStructuredLog(url)
+        }, coarseMtimeWindow: -1)
+        _ = cache.lookup(root: root)
+        let second = cache.lookup(root: root)
+        XCTAssertEqual(cache.fullWalks, 2)
+        assertFresh(second.files, root, "file created during the first walk must appear")
+        XCTAssertEqual(Set(second.files.map { $0.url.lastPathComponent }),
+                       [created.lastPathComponent, fixture.log.lastPathComponent])
+    }
+
+    func testDerivedListingMatchesFreshListingInNonHiddenMode() throws {
+        let root = makeTempDir(); let fixture = try tree(root)
+        let nested = fixture.dir.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data("nested".utf8).write(to: nested.appendingPathComponent("Cursor Structured Logs.n.log"))
+        try Data("decoy".utf8).write(to: root.appendingPathComponent("decoy.txt"))
+        try Data("plain".utf8).write(to: root.appendingPathComponent("x.log"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("dir-link"), withDestinationURL: nested)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("file-link.log"), withDestinationURL: fixture.log)
+        let dot = root.appendingPathComponent(".dot/nested/Cursor Structured Logs.dot.log")
+        try FileManager.default.createDirectory(at: dot.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("dot".utf8).write(to: dot)
+        let cache = makeAdapter(root).1
+        let actual = cache.lookup(root: root)
+        let expected = JSONLScanner.listFiles(root: root, pathExtension: "log", includeHiddenFiles: false).files
+            .filter { CursorIdeAdapter.isStructuredLog($0.url) }
+        XCTAssertEqual(actual.files.map { $0.url.path }, expected.map { $0.url.path })
+        XCTAssertEqual(actual.files.map { $0.size }, expected.map { $0.size })
+        XCTAssertEqual(actual.complete, true)
+        XCTAssertFalse(expected.isEmpty)
+        let all = FileListingCache(pathExtension: "log", includeHiddenFiles: false, include: { _ in true }, coarseMtimeWindow: -1)
+        let allActual = all.lookup(root: root)
+        let allExpected = JSONLScanner.listFiles(root: root, pathExtension: "log", includeHiddenFiles: false)
+        XCTAssertEqual(allActual.files.map { $0.url.path }, allExpected.files.map { $0.url.path })
+        XCTAssertEqual(allActual.files.map { $0.size }, allExpected.files.map { $0.size })
+        XCTAssertEqual(allActual.complete, allExpected.complete)
+        XCTAssertTrue(allExpected.files.count >= 3)
     }
 }
