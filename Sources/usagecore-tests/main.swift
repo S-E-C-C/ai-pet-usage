@@ -168,7 +168,9 @@ runSuite("StructuredLogListingCacheTests", [
     ("testPercentEscapedSiblingNamesUseFileSystemRepresentations", structuredLogCache.testPercentEscapedSiblingNamesUseFileSystemRepresentations),
     ("testFutureMtimeAndUnreadableDirectoryNeverCache", structuredLogCache.testFutureMtimeAndUnreadableDirectoryNeverCache),
     ("testExistingHiddenNonDotDirectoryNeverCaches", structuredLogCache.testExistingHiddenNonDotDirectoryNeverCaches),
-    ("testFileHiddenBetweenCaptureAndListingIsNeverCached", structuredLogCache.testFileHiddenBetweenCaptureAndListingIsNeverCached),
+    ("testListingFallbacksAndUnreadableWalks", structuredLogCache.testListingFallbacksAndUnreadableWalks),
+    ("testFileCreatedDuringWalkIsNeverServedStale", structuredLogCache.testFileCreatedDuringWalkIsNeverServedStale),
+    ("testDerivedListingMatchesFreshListingInNonHiddenMode", structuredLogCache.testDerivedListingMatchesFreshListingInNonHiddenMode),
 ])
 
 let antigravityDisplay = AntigravityQuotaDisplayTests()
@@ -216,6 +218,22 @@ runSuite("AgyAdapterTests", [
     ("testListsTranscriptsUnderHiddenSystemGenerated", agy.testListsTranscriptsUnderHiddenSystemGenerated),
     ("testCacheReadTokensUseDeltasNotCumulativeSum", agy.testCacheReadTokensUseDeltasNotCumulativeSum),
     ("testIgnoresChunkTranscripts", agy.testIgnoresChunkTranscripts),
+])
+
+let agyListingCache = AgyListingCacheTests()
+runSuite("AgyListingCacheTests", [
+    ("testHitMatchesFreshListingAndKeepsWalkCount", agyListingCache.testHitMatchesFreshListingAndKeepsWalkCount),
+    ("testAppendHitReturnsLiveSize", agyListingCache.testAppendHitReturnsLiveSize),
+    ("testNewConversationAndDeletionMiss", agyListingCache.testNewConversationAndDeletionMiss),
+    ("testReplacementRenameAndDeepAdditionMiss", agyListingCache.testReplacementRenameAndDeepAdditionMiss),
+    ("testDotDirectoryAndHiddenFileAreCached", agyListingCache.testDotDirectoryAndHiddenFileAreCached),
+    ("testDerivedListingMatchesFreshListingInHiddenMode", agyListingCache.testDerivedListingMatchesFreshListingInHiddenMode),
+    ("testFreshDirectoryMetadataPreventsStore", agyListingCache.testFreshDirectoryMetadataPreventsStore),
+    ("testFreshCtimePreventsStoreDespiteOldMtime", agyListingCache.testFreshCtimePreventsStoreDespiteOldMtime),
+    ("testUnreadableDirectoryIsIncompleteAndNotStored", agyListingCache.testUnreadableDirectoryIsIncompleteAndNotStored),
+    ("testMissingRootIsEmptyIncompleteAndNotStored", agyListingCache.testMissingRootIsEmptyIncompleteAndNotStored),
+    ("testAgyCopiesShareCacheAndNewAdapterIsCold", agyListingCache.testAgyCopiesShareCacheAndNewAdapterIsCold),
+    ("testRefreshSequenceMatchesFreshListingSequence", agyListingCache.testRefreshSequenceMatchesFreshListingSequence),
 ])
 
 let agyStale = AntigravityStaleQuotaTests()
