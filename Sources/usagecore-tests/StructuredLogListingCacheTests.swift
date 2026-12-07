@@ -217,6 +217,67 @@ final class StructuredLogListingCacheTests: XCTestCase {
         }
     }
 
+    // Failure path 1: the root is not a real directory (a regular file, or a symlink to a directory, which lstat does not
+    // follow). The cache must hand back the injected listing (include-filtered, `complete` passed through) and store nothing.
+    func testNonDirectoryRootUsesListingFallbackAndNeverCaches() throws {
+        let base = makeTempDir()
+        let fileRoot = base.appendingPathComponent("not-a-dir.log")
+        try Data("x".utf8).write(to: fileRoot)
+        let realDir = makeTempDir(); _ = try tree(realDir)
+        let linkRoot = base.appendingPathComponent("link-to-dir")
+        try FileManager.default.createSymbolicLink(at: linkRoot, withDestinationURL: realDir)
+        let sentinel = base.appendingPathComponent("sentinel.log")
+        let other = base.appendingPathComponent("other.log")
+        for root in [fileRoot, linkRoot] {
+            for reported in [false, true] {
+                var listings = 0, enumerators = 0
+                let cache = FileListingCache(pathExtension: "log", includeHiddenFiles: false,
+                                             include: { $0 == sentinel }, coarseMtimeWindow: -1,
+                                             listing: { _ in
+                                                 listings += 1
+                                                 return ([(url: sentinel, size: 7), (url: other, size: 9)], reported)
+                                             },
+                                             makeEnumerator: { _, _, _ in enumerators += 1; return nil })
+                let first = cache.lookup(root: root)
+                XCTAssertEqual(first.files.map { $0.url.path }, [sentinel.path], "\(root.lastPathComponent)")
+                XCTAssertEqual(first.files.map { $0.size }, [7])
+                XCTAssertEqual(first.complete, reported, "complete passes through for \(root.lastPathComponent)")
+                _ = cache.lookup(root: root)
+                XCTAssertEqual(listings, 2, "second lookup must list again (nothing cached)")
+                XCTAssertEqual(cache.fullWalks, 2)
+                XCTAssertEqual(enumerators, 0, "a non-directory root never reaches the enumerator")
+            }
+        }
+    }
+
+    // Failure path 2: the root is a directory but the enumerator cannot be created. Same contract as the other fallbacks:
+    // the injected listing's files (include-filtered) and its own `complete`, and nothing stored.
+    func testEnumeratorFailureUsesListingFallbackAndNeverCaches() throws {
+        let root = makeTempDir(); _ = try tree(root)
+        let sentinel = root.appendingPathComponent("sentinel.log")
+        let other = root.appendingPathComponent("other.log")
+        for reported in [false, true] {
+            var listings = 0, enumerators = 0
+            let cache = FileListingCache(pathExtension: "log", includeHiddenFiles: false,
+                                         include: { $0 == sentinel }, coarseMtimeWindow: -1,
+                                         listing: { _ in
+                                             listings += 1
+                                             return ([(url: sentinel, size: 7), (url: other, size: 9)], reported)
+                                         },
+                                         makeEnumerator: { _, _, _ in enumerators += 1; return nil })
+            let first = cache.lookup(root: root)
+            XCTAssertEqual(enumerators, 1)
+            XCTAssertEqual(listings, 1)
+            XCTAssertEqual(first.files.map { $0.url.path }, [sentinel.path])
+            XCTAssertEqual(first.files.map { $0.size }, [7])
+            XCTAssertEqual(first.complete, reported, "complete passes through from the listing")
+            _ = cache.lookup(root: root)
+            XCTAssertEqual(listings, 2, "second lookup must list again (nothing cached)")
+            XCTAssertEqual(enumerators, 2)
+            XCTAssertEqual(cache.fullWalks, 2)
+        }
+    }
+
     func testFileCreatedDuringWalkIsNeverServedStale() throws {
         let root = makeTempDir(); let fixture = try tree(root)
         let created = root.appendingPathComponent("S1/window1/exthost/anysphere.cursor-always-local/Cursor Structured Logs.new.log")

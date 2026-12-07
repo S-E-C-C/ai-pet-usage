@@ -188,6 +188,8 @@ runSuite("StructuredLogListingCacheTests", [
     ("testFutureMtimeAndUnreadableDirectoryNeverCache", structuredLogCache.testFutureMtimeAndUnreadableDirectoryNeverCache),
     ("testExistingHiddenNonDotDirectoryNeverCaches", structuredLogCache.testExistingHiddenNonDotDirectoryNeverCaches),
     ("testListingFallbacksAndUnreadableWalks", structuredLogCache.testListingFallbacksAndUnreadableWalks),
+    ("testNonDirectoryRootUsesListingFallbackAndNeverCaches", structuredLogCache.testNonDirectoryRootUsesListingFallbackAndNeverCaches),
+    ("testEnumeratorFailureUsesListingFallbackAndNeverCaches", structuredLogCache.testEnumeratorFailureUsesListingFallbackAndNeverCaches),
     ("testFileCreatedDuringWalkIsNeverServedStale", structuredLogCache.testFileCreatedDuringWalkIsNeverServedStale),
     ("testDerivedListingMatchesFreshListingInNonHiddenMode", structuredLogCache.testDerivedListingMatchesFreshListingInNonHiddenMode),
 ])
