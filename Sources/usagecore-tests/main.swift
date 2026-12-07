@@ -1605,4 +1605,18 @@ runSuite("SurfRound7Tests", [
     ("testWidgetRowEncodesWeeklyEstimatedForGrok", surf7.testWidgetRowEncodesWeeklyEstimatedForGrok),
 ])
 
+let projectInspectorSelection = ProjectInspectorSelectionTests()
+runSuite("ProjectInspectorSelectionTests", [
+    ("testNextMovesDownInCurrentOrder", projectInspectorSelection.testNextMovesDownInCurrentOrder),
+    ("testPreviousMovesUpInCurrentOrder", projectInspectorSelection.testPreviousMovesUpInCurrentOrder),
+    ("testBoundariesStopWithoutWrap", projectInspectorSelection.testBoundariesStopWithoutWrap),
+    ("testSingleProjectStaysPut", projectInspectorSelection.testSingleProjectStaysPut),
+    ("testNilSelectionIsInert", projectInspectorSelection.testNilSelectionIsInert),
+    ("testStaleOrMissingSelectionFailsClosed", projectInspectorSelection.testStaleOrMissingSelectionFailsClosed),
+    ("testReorderedListUsesNewOrder", projectInspectorSelection.testReorderedListUsesNewOrder),
+    ("testRetainedKeepsSurvivingSelection", projectInspectorSelection.testRetainedKeepsSurvivingSelection),
+    ("testRetainedClearsRemovedSelection", projectInspectorSelection.testRetainedClearsRemovedSelection),
+    ("testRetainedNeverResurrects", projectInspectorSelection.testRetainedNeverResurrects),
+])
+
 finishTestRun()
