@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "_comment": "Owner pricing dispositions consumed by update-price-list.py (generator) and enforced by validate-price-list.py (validator, base-ref). Stops the evergreen refresh from re-proposing prices the owner already adjudicated. Binding authority for held/retained values is the CURRENT approved main catalog, NOT the audit metadata recorded here (see IMPLEMENTATION-CONTRACT D1). operation: reject-add (do not introduce this generated row) | reject-remove (do not drop this existing row when upstream stops listing it) | hold-modify (hold the listed fields at their current approved main values). Match is exact on (providerId, modelId); no wildcards. See issue #149.",
+  "dispositions": [
+    {
+      "id": "X1",
+      "providerId": "antigravity",
+      "modelId": "gemini-4-neon",
+      "operation": "reject-add",
+      "auditBaseline": null,
+      "rejectedValue": {
+        "inputPerMillion": 3.0,
+        "outputPerMillion": 15.0,
+        "cacheReadPerMillion": 0.15,
+        "cacheWrite5mPerMillion": 0.083333
+      },
+      "evidence": "Owner rejected the generator's proposed addition of this row during pricing-policy review. The row carried a cache-write rate (cacheWrite5mPerMillion) with no corroborating first-party vendor pricing source; the vendor documents implicit caching only.",
+      "rationale": "An unsupported cache-write price would be presented as an authoritatively priced row. Absent a first-party source, the owner declined to add the model rather than ship an unverifiable rate.",
+      "reconsiderOnlyIf": "A first-party vendor pricing source documents this model's cache-write (and base) rates, OR the owner approves the addition through a reviewed change that supersedes this disposition on main.",
+      "provenanceNote": null,
+      "owner": "owner pricing-policy decision (#149)"
+    },
+    {
+      "id": "X2",
+      "providerId": "grok-code",
+      "modelId": "grok-build-0.1",
+      "operation": "reject-remove",
+      "auditBaseline": {
+        "inputPerMillion": 1.0,
+        "outputPerMillion": 2.0,
+        "cacheReadPerMillion": 0.2
+      },
+      "rejectedValue": null,
+      "evidence": "Owner rejected removing this existing approved row when the upstream catalog stopped listing the model. Retained for historical usage/cost attribution of records that reference it.",
+      "rationale": "Disappearance from the upstream catalog is not retirement. Grok generated rows are never auto-priced at runtime (PricingRegistry never applies generated grok-code prices), so this row is runtime-inert; the disposition documents the owner decision and lets the validator enforce retention.",
+      "reconsiderOnlyIf": "Owner approves retiring this model through a separately reviewed change (not the refresh path).",
+      "provenanceNote": null,
+      "owner": "owner pricing-policy decision (#149)"
+    },
+    {
+      "id": "X3",
+      "providerId": "antigravity",
+      "modelId": "gemma-3-27b-it",
+      "operation": "hold-modify",
+      "fields": ["inputPerMillion", "outputPerMillion", "cacheReadPerMillion"],
+      "auditBaseline": {
+        "inputPerMillion": 0.08,
+        "outputPerMillion": 0.35,
+        "cacheReadPerMillion": 0.04
+      },
+      "rejectedValue": null,
+      "evidence": "Owner held this open-weight model's input/output/cache-read pricing at the current approved main values; upstream re-quotes for this row were not corroborated at review time.",
+      "rationale": "Hold the listed fields at the approved main values until a corroborated change is reviewed. Fields outside the listed scope (and the fast-rate sub-object) flow through from upstream as normal changes for review.",
+      "reconsiderOnlyIf": "A corroborated pricing change for these fields is reviewed and merged to main (which supersedes the held values, since binding is to main).",
+      "provenanceNote": null,
+      "owner": "owner pricing-policy decision (#149)"
+    },
+    {
+      "id": "X4",
+      "providerId": "antigravity",
+      "modelId": "gemma-3-4b-it",
+      "operation": "hold-modify",
+      "fields": ["inputPerMillion", "outputPerMillion", "cacheReadPerMillion"],
+      "auditBaseline": {
+        "inputPerMillion": 0.05,
+        "outputPerMillion": 0.1
+      },
+      "rejectedValue": null,
+      "evidence": "Owner held this open-weight model's input/output/cache-read pricing at the current approved main values. The approved main row carries no cache-read field, so the held cache-read state is 'absent'.",
+      "rationale": "Hold the listed fields at the approved main values. Holding cacheReadPerMillion at 'absent' prevents an unverified cache-read rate from being introduced for this row.",
+      "reconsiderOnlyIf": "A corroborated pricing change for these fields is reviewed and merged to main.",
+      "provenanceNote": "Historical evidence for this disposition was PR-level (observed in an evergreen refresh pull request), not individual-row-level. Included per owner decision D4. This is a held modification, not a permanent model blacklist.",
+      "owner": "owner pricing-policy decision (#149, D4)"
+    },
+    {
+      "id": "X5",
+      "providerId": "antigravity",
+      "modelId": "gemma-4-26b-a4b-it",
+      "operation": "hold-modify",
+      "fields": ["inputPerMillion", "outputPerMillion", "cacheReadPerMillion"],
+      "auditBaseline": {
+        "inputPerMillion": 0.0675,
+        "outputPerMillion": 0.225,
+        "cacheReadPerMillion": 0.0375
+      },
+      "rejectedValue": null,
+      "evidence": "Owner held this open-weight model's input/output/cache-read pricing at the current approved main values; upstream re-quotes were not corroborated at review time.",
+      "rationale": "Hold the listed fields at the approved main values until a corroborated change is reviewed.",
+      "reconsiderOnlyIf": "A corroborated pricing change for these fields is reviewed and merged to main.",
+      "provenanceNote": null,
+      "owner": "owner pricing-policy decision (#149)"
+    },
+    {
+      "id": "X6",
+      "providerId": "codex",
+      "modelId": "gpt-oss-120b",
+      "operation": "hold-modify",
+      "fields": ["inputPerMillion", "outputPerMillion", "cacheReadPerMillion"],
+      "auditBaseline": {
+        "inputPerMillion": 0.15,
+        "outputPerMillion": 0.6,
+        "cacheReadPerMillion": 0.075
+      },
+      "rejectedValue": null,
+      "evidence": "Owner held this open-weight model's input/output/cache-read pricing at the current approved main values; upstream re-quotes were not corroborated at review time.",
+      "rationale": "Hold the listed fields at the approved main values until a corroborated change is reviewed.",
+      "reconsiderOnlyIf": "A corroborated pricing change for these fields is reviewed and merged to main.",
+      "provenanceNote": null,
+      "owner": "owner pricing-policy decision (#149)"
+    },
+    {
+      "id": "X7",
+      "providerId": "codex",
+      "modelId": "gpt-oss-20b",
+      "operation": "hold-modify",
+      "fields": ["inputPerMillion", "outputPerMillion", "cacheReadPerMillion"],
+      "auditBaseline": {
+        "inputPerMillion": 0.03,
+        "outputPerMillion": 0.13,
+        "cacheReadPerMillion": 0.03
+      },
+      "rejectedValue": null,
+      "evidence": "Owner held this open-weight model's input/output/cache-read pricing at the current approved main values. This disposition matches modelId 'gpt-oss-20b' exactly and must NOT match the distinct row 'gpt-oss-safeguard-20b', which is governed by no disposition and flows through from upstream normally.",
+      "rationale": "Hold the listed fields at the approved main values until a corroborated change is reviewed. Exact-match only; see the safeguard-20b non-overmatch note above.",
+      "reconsiderOnlyIf": "A corroborated pricing change for these fields is reviewed and merged to main.",
+      "provenanceNote": null,
+      "owner": "owner pricing-policy decision (#149)"
+    }
+  ]
+}

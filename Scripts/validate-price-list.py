@@ -35,13 +35,39 @@ from datetime import date
 CURATED = "Sources/UsageCore/Resources/model-prices.json"
 GENERATED = "Sources/UsageCore/Resources/model-prices-generated.json"
 ALLOWLIST = "Scripts/pricing-drift-allowlist.json"
+DISPOSITIONS = "Scripts/pricing-owner-dispositions.json"
 REQUIRED = ("providerId", "modelId", "inputPerMillion", "outputPerMillion")
 ALLOWLIST_REQUIRED = ("providerId", "modelId", "field", "maxRatio", "expires", "reason")
 DRIFT_FIELDS = ("inputPerMillion", "outputPerMillion")
+PRICE_FIELDS = ("inputPerMillion", "outputPerMillion", "cacheReadPerMillion",
+                "cacheWrite5mPerMillion", "cacheWrite1hPerMillion")
 MAX_COUNT_DELTA = 25
 MAX_PRICE_RATIO = 5.0
 
+# ── owner disposition registry(#149-A)強制常數 ──────────────────────────────
+# 強制一律讀 base ref 的 registry(反繞過),與 drift-allowlist 同哲學:同一 PR 不能
+# 先改政策再夾帶被拒的定價變更。本檔自足、不 import repo 模組 —— CI 以 base ref 的
+# 驗證器副本執行強制閘門,若 import 工作樹模組會被 PR 掉包而失效(gate 設計 rule 4)。
+SUPPORTED_SCHEMA_VERSION = 1
+OPERATIONS = ("reject-add", "reject-remove", "hold-modify")
+HOLD_FIELD_CHOICES = frozenset(PRICE_FIELDS)
+
 failures = []
+
+
+def _sane(e):
+    """結構健全的價目條目(dict 且 providerId/modelId 為字串)。"""
+    return (isinstance(e, dict) and isinstance(e.get("providerId"), str)
+            and isinstance(e.get("modelId"), str))
+
+
+def _held_eq(x, y):
+    """held 欄位相等比較。bool 與數值不得相等(Python 0==False / 1==True 陷阱):held 的
+    數值 0 不得被改成 False 而視為未變。schema 閘門(is_finite_number)已先拒 bool 價格欄,
+    此為跨閘門相依之外的防禦性硬化(審查 grok-3)。"""
+    if isinstance(x, bool) != isinstance(y, bool):
+        return False
+    return x == y
 
 
 def check(cond, msg):
@@ -123,6 +149,36 @@ def parse_entries(raw, label):
 def git_show(ref, path):
     result = subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True)
     return result.stdout if result.returncode == 0 else None
+
+
+def git_ref_readable(ref):
+    """ref 本身是否可解析為 commit(區分「ref 有效但檔缺」vs「ref 不可讀/git 失敗」)。
+    git show 失敗時 return None 兩種成因同形,disposition 強制需把後者 fail-closed、
+    而非誤當 bootstrap 略過(審查 Finding 4)。"""
+    r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                       capture_output=True)
+    return r.returncode == 0
+
+
+def git_path_state(ref, path):
+    """回傳 ref 下某路徑的三態:'present' / 'absent' / 'error'。
+
+    git_show(None) 混淆「valid ref 但路徑不存在」(= bootstrap,可略過)與各種 git 讀取
+    失敗(壞 ref、tree/blob 損壞等,必須 fail-closed)。本函式精確區分(審查 Sol-3/Luna-4):
+      ref 不可解析為 commit → error;
+      ls-tree 失敗(valid commit 但 tree 讀取錯誤)→ error;
+      ls-tree 成功且列出該路徑 → present(注意:tree 列得出不保證 blob 可讀,呼叫端仍須
+        檢查 git_show 是否 None 以抓 present-but-unreadable-blob);
+      ls-tree 成功但未列出 → absent(valid ref 下路徑確實不存在)。"""
+    if not git_ref_readable(ref):
+        return "error"
+    # --full-tree:path 一律自 repo 根解讀,與 git_show(ref:path)的 root-relative 語意一致。
+    # 否則從非 repo-root cwd 執行時,cwd-relative pathspec 會把存在的 blob 誤判為 absent →
+    # 誤入 bootstrap-skip、靜默關閉漂移與 disposition 強制(審查 grok-1)。
+    r = subprocess.run(["git", "ls-tree", "--full-tree", "--name-only", ref, "--", path], capture_output=True)
+    if r.returncode != 0:
+        return "error"
+    return "present" if r.stdout.strip() else "absent"
 
 
 def parse_allowlist_entry(e, i, today, on_problem):
@@ -255,6 +311,195 @@ def drift_gates(old_entries, new_entries, allowlist):
                   f"generated {e.get('modelId')}: {key} {a} → {b}({ratio:.1f}×)超過 {limit}× 上限")
 
 
+def _no_dup_pairs(pairs):
+    """object_pairs_hook:JSON 物件有重複鍵即拋 ValueError(D3「內部矛盾」;json 預設 last-wins
+    會讓重複的 schemaVersion/dispositions/operation 靜默覆蓋 → 必須擋,generator/validator 對稱)。"""
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        d[k] = v
+    return d
+
+
+def _reject_const(tok):
+    """parse_constant:拒絕非標準 JSON 常數 NaN/Infinity/-Infinity(D3;審查 Sol-4;與 generator 對稱)。"""
+    raise ValueError(f"non-standard JSON constant: {tok}")
+
+
+def _bad_schema_version(ver):
+    """合法僅限整數且恰為 SUPPORTED_SCHEMA_VERSION;bool 需排除(Python True == 1,
+    否則 schemaVersion: true 會被當 v1 放行;審查 Finding 4/Sol-4a)。"""
+    return isinstance(ver, bool) or not isinstance(ver, int) or ver != SUPPORTED_SCHEMA_VERSION
+
+
+def _parse_dispositions(raw, label, on_problem):
+    """解析 + 結構驗證 owner disposition registry(自足,維持 base-ref 反繞過)。
+
+    回傳 {"reject_adds":set, "reject_removes":set, "holds":dict[key]->tuple} 或 None
+    (任何結構問題 → 經 on_problem 回報並回 None;load 端據此 fail-closed/跳過強制)。
+    注意:auditBaseline/rejectedValue 等審計欄位刻意不驗、不讀(綁定權威是 main,非 registry)。"""
+    try:
+        data = json.loads(raw, object_pairs_hook=_no_dup_pairs, parse_constant=_reject_const)
+    except ValueError as e:  # 統攝 JSONDecodeError/UnicodeDecodeError/digit-limit/重複鍵/非標準常數
+        on_problem(f"dispositions@{label}: JSON 解析失敗 — {e}")
+        return None
+    if not isinstance(data, dict):
+        on_problem(f"dispositions@{label}: 最上層必須是物件")
+        return None
+    if _bad_schema_version(data.get("schemaVersion")):
+        on_problem(f"dispositions@{label}: 不支援的 schemaVersion {data.get('schemaVersion')!r}"
+                   f"(僅支援整數 {SUPPORTED_SCHEMA_VERSION})")
+        return None
+    disps = data.get("dispositions")
+    if not isinstance(disps, list):
+        on_problem(f"dispositions@{label}: dispositions 必須是陣列")
+        return None
+    reject_adds, reject_removes, holds = set(), set(), {}
+    seen = {}
+    ok = True
+    for i, d in enumerate(disps):
+        if not isinstance(d, dict):
+            on_problem(f"dispositions@{label}[{i}]: 條目必須是物件"); ok = False; continue
+        p, m, op = d.get("providerId"), d.get("modelId"), d.get("operation")
+        if not isinstance(p, str) or not p:
+            on_problem(f"dispositions@{label}[{i}]: providerId 必須為非空字串,得到 {p!r}"); ok = False; continue
+        if not isinstance(m, str) or not m:
+            on_problem(f"dispositions@{label}[{i}]: modelId 必須為非空字串,得到 {m!r}"); ok = False; continue
+        if op not in OPERATIONS:
+            on_problem(f"dispositions@{label}[{i}] ({p}/{m}): operation 必須為 {OPERATIONS},得到 {op!r}"); ok = False; continue
+        key = (p, m)
+        if key in seen:
+            on_problem(f"dispositions@{label}[{i}] ({p}/{m}): 與 operation={seen[key]!r} 衝突/重複"
+                       f"(同 (providerId, modelId) 僅允許一條)"); ok = False; continue
+        seen[key] = op
+        if op == "reject-add":
+            reject_adds.add(key)
+        elif op == "reject-remove":
+            reject_removes.add(key)
+        else:  # hold-modify
+            fields = d.get("fields")
+            if not isinstance(fields, list) or not fields:
+                on_problem(f"dispositions@{label}[{i}] ({p}/{m}): hold-modify 需非空 fields 陣列"); ok = False; continue
+            if not all(isinstance(f, str) for f in fields):
+                on_problem(f"dispositions@{label}[{i}] ({p}/{m}): fields 必須全為字串"); ok = False; continue
+            bad = [f for f in fields if f not in HOLD_FIELD_CHOICES]
+            if bad:
+                on_problem(f"dispositions@{label}[{i}] ({p}/{m}): fields 含不支援欄位 {bad}"
+                           f"(僅允許 {sorted(HOLD_FIELD_CHOICES)})"); ok = False; continue
+            if len(set(fields)) != len(fields):
+                on_problem(f"dispositions@{label}[{i}] ({p}/{m}): fields 含重複欄位 {fields}"
+                           f"(內部矛盾,D3)"); ok = False; continue
+            holds[key] = tuple(fields)
+    if not ok:
+        return None
+    return {"reject_adds": reject_adds, "reject_removes": reject_removes, "holds": holds}
+
+
+def load_dispositions(base_ref):
+    """讀「base ref 的」owner disposition registry → 強制用結構。
+
+    反繞過:永不讀工作樹副本。回傳含 active 旗標的 dict:
+      active=False → base 無 registry(首次引入/bootstrap),呼叫端跳過強制(不失敗);
+      壞檔/壞結構 → check(False)(fail-closed,D3)且 active=False(絕不以壞政策強制);
+      合法(含合法空)→ active=True。"""
+    empty = {"active": False, "reject_adds": set(), "reject_removes": set(), "holds": {}}
+    # 三態判定(Sol-3/Luna-4):精確區分「路徑缺失」(bootstrap)與各種 git 讀取失敗(fail-closed)。
+    state = git_path_state(base_ref, DISPOSITIONS)
+    if state == "error":
+        check(False, f"dispositions: base ref {base_ref} 無法解析,或其 tree 讀取失敗 → fail-closed"
+                     f"(不得把 git 失敗誤當首次引入而略過強制)")
+        return empty
+    if state == "absent":
+        print(f"note: {DISPOSITIONS}@{base_ref} 不存在(ref 可讀),略過 disposition 強制(首次引入/bootstrap)")
+        return empty
+    raw = git_show(base_ref, DISPOSITIONS)
+    if raw is None:
+        # tree 列得出此路徑但 blob 讀取失敗(損壞等)→ 非首次引入,fail-closed。
+        check(False, f"dispositions: {DISPOSITIONS}@{base_ref} 於 tree 存在但 blob 讀取失敗 → fail-closed")
+        return empty
+    disp = _parse_dispositions(raw, base_ref, lambda msg: check(False, msg))
+    if disp is None:
+        return empty  # 壞政策已 fail-closed;不以壞政策強制
+    disp["active"] = True
+    return disp
+
+
+def lint_dispositions_worktree():
+    """對工作樹的 registry 做純語法 lint(絕不作為強制來源)。
+
+    強制只認 base ref;這裡保證「改壞/刪掉 registry 的 PR」當場紅,而非合併後靜默失效。
+    symlink → 拒(git 存連結目標路徑,非內容,合併後 git show 讀不到政策);
+    不存在 → 拒(FAIL):此 validator 一旦生效,registry 即為必備檔案(與腳本同批引入);
+      工作樹缺檔只可能是「刪除 registry」(steady-state deletion)或 registry 已自 main
+      消失(永久停用強制)—— 兩者都須當場紅,不得靜默略過(審查 Finding 1)。bootstrap
+      (base 無、worktree 有)不觸此分支;base 無的略過只發生在 base-ref 強制端
+      (見 load_dispositions),不會把工作樹缺檔正當化。壞檔/壞結構 → check(False)。"""
+    if os.path.islink(DISPOSITIONS):
+        check(False, "dispositions: 不得為 symlink(git 儲存連結目標路徑,非檔案內容)")
+        return
+    if not os.path.exists(DISPOSITIONS):
+        check(False, f"dispositions: 工作樹缺少 {DISPOSITIONS} → fail-closed(此 validator 生效後 "
+                     f"registry 為必備檔;刪除或移除政策須走另行審查的明確變更,不得靜默略過)")
+        return
+    try:
+        with open(DISPOSITIONS, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        check(False, f"dispositions: 讀取失敗 — {e}")
+        return
+    _parse_dispositions(raw, "<worktree>", lambda msg: check(False, msg))
+
+
+def enforce_dispositions(base_entries, candidate_entries, disp):
+    """以 base ref 的 disposition 政策強制候選 generated(active 時)。
+
+    reject-add:候選引入「base 沒有」的被拒新增 → FAIL。
+    hold-modify:範圍內欄位必須 == base(held 欄位不得變動)→ 否則 FAIL。
+    reject-remove / D2:候選必須是 base keys 的超集;任何 base 有而候選無的列 → FAIL
+      (upstream 消失不得自動退役;owner 核可的移除走另行審查,非 refresh 路徑)。
+    D1 不相容:hold/reject-remove 目標不在 base generated → FAIL。"""
+    if not disp.get("active"):
+        return
+    # 註:候選/base generated 的重複 (providerId, modelId) 列由 parse_entries 的「重複條目」檢查
+    # 先於此處攔下(fail-closed),故下方 last-wins 索引的輸入恆無重複鍵 —— grok-2 所慮的「重複列
+    # 經 last-wins 漏驗」不可達(已確認既有 gate 存在,非新增;見 parse_entries）。
+    base_idx = {(e["providerId"], e["modelId"]): e for e in base_entries if _sane(e)}
+    cand_idx = {(e["providerId"], e["modelId"]): e for e in candidate_entries if _sane(e)}
+    base_keys, cand_keys = set(base_idx), set(cand_idx)
+    reject_adds, reject_removes, holds = disp["reject_adds"], disp["reject_removes"], disp["holds"]
+
+    # D1 不相容:hold/reject-remove 目標必須存在於 base generated。
+    for key in sorted(holds) + sorted(reject_removes):
+        if key not in base_idx:
+            check(False, f"disposition {key[0]}/{key[1]}:目標不在 base generated"
+                         f"(與 approved baseline 不相容,D1)")
+
+    # reject-add:候選引入了 base 沒有的被拒新增。
+    for key in sorted(reject_adds):
+        if key in cand_keys and key not in base_keys:
+            check(False, f"disposition reject-add 違規:候選引入被拒的新增 {key[0]}/{key[1]}")
+
+    # hold-modify:範圍內欄位必須 == base,且「存在性」亦須一致 —— absent 與 explicit null
+    # 不得視為相等(X4 要求 cacheRead 維持 absent;僅比 .get() 會讓 null 冒充 absent;Finding 5)。
+    for key in sorted(holds):
+        if key in base_idx and key in cand_idx:
+            b, c = base_idx[key], cand_idx[key]
+            for f in holds[key]:
+                bp, cp_ = (f in b), (f in c)
+                if bp != cp_ or (bp and not _held_eq(b.get(f), c.get(f))):
+                    bshow = repr(b.get(f)) if bp else "(absent)"
+                    cshow = repr(c.get(f)) if cp_ else "(absent)"
+                    check(False, f"disposition hold-modify 違規:{key[0]}/{key[1]} 欄位 {f} "
+                                 f"由 {bshow} 變為 {cshow}(held 欄位不得變動,含存在性)")
+
+    # reject-remove + D2 一般移除:候選必須是 base keys 的超集。
+    for key in sorted(base_keys - cand_keys):
+        tag = ("reject-remove 違規(owner 已拒絕移除)" if key in reject_removes
+               else "未授權的移除(upstream 消失不得自動退役;owner 核可移除走另行審查)")
+        check(False, f"disposition {tag}:{key[0]}/{key[1]} 在 base 存在但候選已移除(D2)")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", help="git ref;提供時對 generated 檔執行漂移閘門")
@@ -265,24 +510,38 @@ def main():
     with open(GENERATED, "rb") as f:
         new_entries = parse_entries(f.read(), "generated")
     lint_allowlist_worktree()
+    lint_dispositions_worktree()
 
     drift_ran = False
+    disp_ran = False
     if args.base and new_entries is not None:
-        old_raw = git_show(args.base, GENERATED)
-        if old_raw is not None:
-            old_entries = parse_entries(old_raw, f"generated@{args.base}")
-            if old_entries is not None:
-                drift_gates(old_entries, new_entries, load_allowlist(args.base))
-                drift_ran = True
-        else:
-            print(f"note: {args.base} 無 {GENERATED},略過漂移閘門(首次引入)")
+        # 三態(Sol-3/Luna-4):error → fail-closed;absent → 真首次引入;present → 讀 blob。
+        gen_state = git_path_state(args.base, GENERATED)
+        if gen_state == "error":
+            check(False, f"base ref {args.base} 無法解析,或其 tree 讀取失敗 → fail-closed"
+                         f"(不得把 git 失敗誤當首次引入而略過漂移/disposition 強制)")
+        elif gen_state == "absent":
+            print(f"note: {args.base} 無 {GENERATED}(ref 可讀),略過漂移閘門(首次引入)")
+        else:  # present
+            old_raw = git_show(args.base, GENERATED)
+            if old_raw is None:
+                check(False, f"{GENERATED}@{args.base} 於 tree 存在但 blob 讀取失敗 → fail-closed(非首次引入)")
+            else:
+                old_entries = parse_entries(old_raw, f"generated@{args.base}")
+                if old_entries is not None:
+                    drift_gates(old_entries, new_entries, load_allowlist(args.base))
+                    drift_ran = True
+                    # owner disposition 強制(base ref 政策;base 無 registry → bootstrap 跳過)。
+                    disp = load_dispositions(args.base)
+                    enforce_dispositions(old_entries, new_entries, disp)
+                    disp_ran = disp.get("active", False)
 
     if failures:
         print(f"FAIL — {len(failures)} 個閘門未通過:")
         for msg in failures:
             print(f"  ✗ {msg}")
         sys.exit(1)
-    scope = "schema+drift" if drift_ran else "schema"
+    scope = "schema" + ("+drift" if drift_ran else "") + ("+dispositions" if disp_ran else "")
     print(f"PASS — 價目表驗證通過({scope};generated {len(new_entries or [])} 條)")
 
 

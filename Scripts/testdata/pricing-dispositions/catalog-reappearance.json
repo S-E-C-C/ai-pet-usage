@@ -1,0 +1,94 @@
+{
+  "_comment": "Synthetic OpenRouter /api/v1/models response that re-proposes every owner disposition, for deterministic replay against main-baseline.json. Exact values (no fabricated prices beyond these fixtures). Upstream vendor prefixes: google=antigravity, openai=codex, x-ai=grok-code. INTENTIONALLY ABSENT (disappeared upstream, exercise D2 preservation): grok-code/grok-build-0.1 (X2 reject-remove) and antigravity/gemini-4-carbon (unregistered). grok-code/grok-stable-1 reappears so grok-code is not a total provider disappearance (the D2 integrity gate's zero-collapse would otherwise fire; here grok-build-0.1 is preserved as owner-kept via X2, grok-stable-1 as a normal reappearance). Re-proposed: gemini-4-neon (X1 reject-add), gemma-3-27b-it/gemma-4-26b-a4b-it/gpt-oss-120b (X3/X5/X6 changed), gpt-oss-120b adds an out-of-scope cache-write, gemma-3-4b-it adds an out-of-scope-for-main cache-read (X4), gpt-oss-safeguard-20b changed (NOT X7 — must flow through), new row gpt-6-new.",
+  "data": [
+    {
+      "id": "google/gemini-4-neon",
+      "name": "Gemini 4 Neon",
+      "pricing": {
+        "prompt": "0.000003",
+        "completion": "0.000015",
+        "input_cache_read": "0.00000015",
+        "input_cache_write": "0.000000083333"
+      }
+    },
+    {
+      "id": "google/gemma-3-27b-it",
+      "name": "Gemma 3 27B",
+      "pricing": {
+        "prompt": "0.0000002",
+        "completion": "0.0000009",
+        "input_cache_read": "0.0000001"
+      }
+    },
+    {
+      "id": "google/gemma-3-4b-it",
+      "name": "Gemma 3 4B",
+      "pricing": {
+        "prompt": "0.00000005",
+        "completion": "0.0000001",
+        "input_cache_read": "0.00000002"
+      }
+    },
+    {
+      "id": "google/gemma-4-26b-a4b-it",
+      "name": "Gemma 4 26B A4B",
+      "pricing": {
+        "prompt": "0.0000003",
+        "completion": "0.000001",
+        "input_cache_read": "0.00000015"
+      }
+    },
+    {
+      "id": "openai/gpt-oss-120b",
+      "name": "GPT-OSS 120B",
+      "pricing": {
+        "prompt": "0.0000005",
+        "completion": "0.000002",
+        "input_cache_read": "0.0000002",
+        "input_cache_write": "0.0000001"
+      }
+    },
+    {
+      "id": "openai/gpt-oss-20b",
+      "name": "GPT-OSS 20B",
+      "pricing": {
+        "prompt": "0.00000003",
+        "completion": "0.00000013",
+        "input_cache_read": "0.00000003"
+      }
+    },
+    {
+      "id": "openai/gpt-oss-safeguard-20b",
+      "name": "GPT-OSS Safeguard 20B",
+      "pricing": {
+        "prompt": "0.0000005",
+        "completion": "0.000001",
+        "input_cache_read": "0.0000001"
+      }
+    },
+    {
+      "id": "openai/gpt-5.6",
+      "name": "GPT-5.6",
+      "pricing": {
+        "prompt": "0.00000125",
+        "completion": "0.00001"
+      }
+    },
+    {
+      "id": "openai/gpt-6-new",
+      "name": "GPT-6 New",
+      "pricing": {
+        "prompt": "0.000002",
+        "completion": "0.000008"
+      }
+    },
+    {
+      "id": "x-ai/grok-stable-1",
+      "name": "Grok Stable 1",
+      "pricing": {
+        "prompt": "0.0000015",
+        "completion": "0.000003"
+      }
+    }
+  ]
+}

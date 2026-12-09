@@ -33,6 +33,7 @@ VENDOR_TO_PROVIDER = {
 }
 
 OUT = Path(__file__).resolve().parent.parent / "Sources/UsageCore/Resources/model-prices-generated.json"
+CURATED = OUT.parent / "model-prices.json"  # 手動維護的 curated 檔;RAW 鏡像亦不得覆蓋(審查 grok-4)
 
 
 def fetch():
@@ -82,6 +83,119 @@ def per_million(pricing, key, slug):
 PRICE_FIELDS = ("inputPerMillion", "outputPerMillion", "cacheReadPerMillion",
                 "cacheWrite5mPerMillion", "cacheWrite1hPerMillion")
 
+# ── owner disposition registry(#149-A)───────────────────────────────────────
+# 版控宣告式政策:讓 generator 產出「POLICY-FILTERED CANDIDATE」——把 owner 已裁定
+# 的定價再提議擋在源頭。綁定權威見 IMPLEMENTATION-CONTRACT D1:held/保留值一律取
+# 「當前 approved main」,registry 內的 auditBaseline/rejectedValue 僅審計用、程式永不讀。
+DISPOSITIONS = Path(__file__).resolve().parent / "pricing-owner-dispositions.json"
+SUPPORTED_SCHEMA_VERSION = 1
+OPERATIONS = ("reject-add", "reject-remove", "hold-modify")
+HOLD_FIELD_CHOICES = frozenset(PRICE_FIELDS)  # hold-modify 的 fields 必為 PRICE_FIELDS 子集
+# D2 完整性閘門:在 approved-main 擁有 ≥ MIN_PROVIDER_ROWS_FOR_GATE 列的供應商,若本次 RAW
+# upstream 對其回傳的列數「少於其 main 列數的一半」(raw*2 < main),視為實質截斷/部分抓取
+# 失敗(含歸零),fail-closed —— 避免保留行為把截斷回應偽裝成正常(審查 Sol-2/Luna-3)。
+# 用「per-provider 保留比值」(非目錄總量 count-delta)以隨目錄規模縮放。已知長程限制:比值
+# 分母含 D2 保留的退役列,長期累積(某供應商退役列 > 存活列)會使其比值自然跌破 1/2 而 fail-
+# closed —— 屆時正是 owner 該走「另行審查的退役清理」的訊號(符合 D2:退役不走 refresh 路徑)。
+# #160 實測各供應商比值 0.86–1.19,離 0.5 門檻有大量餘裕。
+MIN_PROVIDER_ROWS_FOR_GATE = 3
+
+
+def _alias(a: Path, b: Path) -> bool:
+    """a 與 b 是否為同一檔。兩者皆存在 → 比 dev+inode(os.path.samefile)—— 辨 hard link
+    與大小寫不敏感卷(macOS APFS)上的大小寫別名,此二者 resolve() 後路徑比對會漏(審查
+    grok-4/Sol-4)。否則(至少一方不存在,如待寫入的鏡像目標)退回 resolve() 後路徑比對,辨
+    symlink 與 `..`。"""
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return a.resolve() == b.resolve()
+
+
+def _no_dup_pairs(pairs):
+    """object_pairs_hook:JSON 物件有重複鍵即拋 ValueError(D3「內部矛盾」;json 預設 last-wins
+    會讓重複的 schemaVersion/dispositions/operation 靜默覆蓋 → 必須擋)。"""
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        d[k] = v
+    return d
+
+
+def _reject_const(tok):
+    """parse_constant:拒絕非標準 JSON 常數 NaN/Infinity/-Infinity(Python json 預設接受;
+    D3「結構無效」;審查 Sol-4)。"""
+    raise ValueError(f"non-standard JSON constant: {tok}")
+
+
+def _bad_schema_version(ver):
+    """合法僅限整數且恰為 SUPPORTED_SCHEMA_VERSION;bool 需排除(Python True == 1,
+    否則 'schemaVersion': true 會被當 v1 放行)。"""
+    return isinstance(ver, bool) or not isinstance(ver, int) or ver != SUPPORTED_SCHEMA_VERSION
+
+
+def load_dispositions():
+    """載入並驗證 owner disposition registry(fail-closed,D3)。
+
+    缺失 / 壞 JSON / 重複鍵 / 非物件 / 壞 schemaVersion / 壞條目 / 同 key 衝突 → sys.exit。
+    合法空 registry(dispositions: [])→ 三者皆空(與「缺失檔案」不同,後者 fail-closed)。
+    回傳 (reject_adds:set, reject_removes:set, holds:dict[key]->tuple(fields))。"""
+    if not DISPOSITIONS.exists():
+        sys.exit(f"pricing-owner-dispositions: 找不到 {DISPOSITIONS} —— 政策缺失一律 fail-closed"
+                 f"(合法空政策請明寫 {{'schemaVersion': {SUPPORTED_SCHEMA_VERSION}, 'dispositions': []}})")
+    try:
+        data = json.loads(DISPOSITIONS.read_text(), object_pairs_hook=_no_dup_pairs,
+                           parse_constant=_reject_const)
+    except (OSError, ValueError) as e:
+        sys.exit(f"pricing-owner-dispositions: 讀取/解析失敗 — {e}")
+    if not isinstance(data, dict):
+        sys.exit("pricing-owner-dispositions: 最上層必須是物件")
+    if _bad_schema_version(data.get("schemaVersion")):
+        sys.exit(f"pricing-owner-dispositions: 不支援的 schemaVersion {data.get('schemaVersion')!r}"
+                 f"(僅支援整數 {SUPPORTED_SCHEMA_VERSION})")
+    disps = data.get("dispositions")
+    if not isinstance(disps, list):
+        sys.exit("pricing-owner-dispositions: dispositions 必須是陣列")
+    reject_adds, reject_removes, holds = set(), set(), {}
+    seen = {}
+    for i, d in enumerate(disps):
+        if not isinstance(d, dict):
+            sys.exit(f"pricing-owner-dispositions[{i}]: 條目必須是物件")
+        p, m, op = d.get("providerId"), d.get("modelId"), d.get("operation")
+        if not isinstance(p, str) or not p:
+            sys.exit(f"pricing-owner-dispositions[{i}]: providerId 必須為非空字串,得到 {p!r}")
+        if not isinstance(m, str) or not m:
+            sys.exit(f"pricing-owner-dispositions[{i}]: modelId 必須為非空字串,得到 {m!r}")
+        if op not in OPERATIONS:
+            sys.exit(f"pricing-owner-dispositions[{i}] ({p}/{m}): operation 必須為 {OPERATIONS},得到 {op!r}")
+        key = (p, m)
+        if key in seen:
+            sys.exit(f"pricing-owner-dispositions[{i}] ({p}/{m}): 與 operation={seen[key]!r} 衝突/重複"
+                     f"(同 (providerId, modelId) 僅允許一條 disposition)")
+        seen[key] = op
+        if op == "reject-add":
+            reject_adds.add(key)
+        elif op == "reject-remove":
+            reject_removes.add(key)
+        else:  # hold-modify
+            fields = d.get("fields")
+            if not isinstance(fields, list) or not fields:
+                sys.exit(f"pricing-owner-dispositions[{i}] ({p}/{m}): hold-modify 需非空 fields 陣列")
+            if not all(isinstance(f, str) for f in fields):
+                sys.exit(f"pricing-owner-dispositions[{i}] ({p}/{m}): fields 必須全為字串")
+            bad = [f for f in fields if f not in HOLD_FIELD_CHOICES]
+            if bad:
+                sys.exit(f"pricing-owner-dispositions[{i}] ({p}/{m}): fields 含不支援欄位 {bad}"
+                         f"(僅允許 {sorted(HOLD_FIELD_CHOICES)})")
+            if len(set(fields)) != len(fields):
+                sys.exit(f"pricing-owner-dispositions[{i}] ({p}/{m}): fields 含重複欄位 {fields}"
+                         f"(內部矛盾,D3)")
+            holds[key] = tuple(fields)
+    return reject_adds, reject_removes, holds
+
 
 def load_price_map(path):
     """價目 JSON → {(providerId, modelId): entry};讀不到/形狀不對就當空。
@@ -119,7 +233,57 @@ def main():
     today = date.today().isoformat()
     previous = load_previous()
     main_map = load_main_snapshot()
-    entries = []
+    reject_adds, reject_removes, holds = load_dispositions()
+    # D1:held/保留值的綁定權威 = 當前 approved main。daily workflow 的 seed step 必定在
+    # 「還原 evergreen 分支內容」之前就設好 PRICING_MAIN_SNAPSHOT(= main)→ main_map 即 main,
+    # 因此 seed 自分支的 OUT/previous 永不會成為 disposition 的保留權威(Gate 3 要求)。
+    # 綁定權威一律是「經 PRICING_MAIN_SNAPSHOT 驗證的 current approved main」,絕不隱性退回
+    # previous(evergreen 分支/本機舊檔;可能 stale)—— 否則 held/保留值會綁到舊分支輸出(違反 D1)。
+    # 已「設定」PRICING_MAIN_SNAPSHOT 卻載入為空/壞/缺(load_price_map 一律回 {})→ fail-closed。
+    # 「設定」用 in os.environ 判定:空字串也算設定(grok 審查)—— 否則 export X="" 這類 CI
+    # misconfig 會讓 truthiness 檢查被繞過、靜默走無 baseline 路徑。另外:CI(GITHUB_ACTIONS)
+    # 下 snapshot 必備,變數缺失亦 fail-closed(CI 絕不應在無 approved-main 快照下產出)。
+    snapshot_env = os.environ.get("PRICING_MAIN_SNAPSHOT")
+    snapshot_present = "PRICING_MAIN_SNAPSHOT" in os.environ
+    in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+    # snapshot 別名 OUT:快照是 approved-main baseline 的來源,若其路徑別名到 OUT(待產出的
+    # generated 檔,workflow 中由 evergreen 分支內容 seed),baseline 會綁到分支舊檔而非 main
+    # → stale 綁定(D1 違反)。fail-closed(審查 Sol-1)。curated 同理不得充當 main 快照。
+    if snapshot_env and (_alias(Path(snapshot_env), OUT) or _alias(Path(snapshot_env), CURATED)):
+        sys.exit(f"pricing-owner-dispositions: PRICING_MAIN_SNAPSHOT={snapshot_env!r} 別名到 generated/"
+                 f"curated 輸出檔 → fail-closed:approved-main baseline 不得來自待產出/分支 seed 檔(D1)")
+    if (snapshot_present or in_ci) and not main_map:
+        sys.exit(f"pricing-owner-dispositions: PRICING_MAIN_SNAPSHOT 已設定(值={snapshot_env!r})"
+                 f"或 CI 環境(GITHUB_ACTIONS={in_ci}),但 approved-main 快照載入為空/缺/解析失敗 → "
+                 f"fail-closed(不得退回 stale previous 當 approved-main baseline;D1)")
+    main_baseline = main_map  # 僅取驗證過的 main 快照;previous 只用於 provenance(見下方),不綁 disposition。
+    if (reject_adds or reject_removes or holds) and not main_baseline:
+        sys.exit("pricing-owner-dispositions: registry 有 disposition 但無 approved-main baseline 可綁定 "
+                 "(PRICING_MAIN_SNAPSHOT 未設或載入為空)→ fail-closed,不得以 stale previous 替代(D1)")
+
+    # PRICING_RAW_MIRROR 別名防護:raw 鏡像是「未過濾」的 RAW CANDIDATE,若其路徑解析到 OUT
+    # (或 registry/輸入快照),寫鏡像會覆蓋已過濾的 generated 檔 → 被拒定價回流,擊穿 #149-A。
+    # fail-fast(寫入前)拒絕任何別名到受保護檔的鏡像路徑(審查 Sol-5)。
+    raw_mirror_env = os.environ.get("PRICING_RAW_MIRROR")
+    if raw_mirror_env:
+        rm = Path(raw_mirror_env)
+        protected = [OUT, CURATED, DISPOSITIONS]  # curated 亦受保護(審查 grok-4)
+        if snapshot_env:
+            protected.append(Path(snapshot_env))
+        if any(_alias(rm, q) for q in protected):
+            sys.exit(f"PRICING_RAW_MIRROR={raw_mirror_env!r} 別名到受保護檔(generated/curated/registry/"
+                     f"snapshot;含 hard link 與大小寫別名)→ fail-closed:未過濾的 RAW 鏡像不得覆蓋已過濾"
+                     f"輸出或 curated/政策/輸入(Sol-5/grok-4)")
+    # D1 不相容:hold-modify / reject-remove 的目標必須存在於 approved-main baseline,
+    # 否則 disposition 與 baseline 矛盾(例:保留一個 main 已無的列)→ fail-closed 並指明。
+    for key in sorted(holds) + sorted(reject_removes):
+        if key not in main_baseline:
+            sys.exit(f"pricing-owner-dispositions: 目標 {key[0]}/{key[1]} 不在 approved-main baseline "
+                     f"→ 與 baseline 不相容,fail-closed(D1);請由 owner 更新 registry 或 baseline")
+
+    raw_entries = []   # RAW CANDIDATE:純 upstream 鏡像(pre-provenance、pre-disposition)
+    entries = []       # POLICY-FILTERED CANDIDATE
+    skipped_add, applied_hold = [], []
     for model in fetch():
         slug = model.get("id", "")
         vendor, _, model_slug = slug.partition("/")
@@ -162,12 +326,33 @@ def main():
             entry["cacheWrite5mPerMillion"] = write_5m
         if write_1h is not None:
             entry["cacheWrite1hPerMillion"] = write_1h
-        # provenance 沿用優先序(缺鍵雙邊皆為 None 視為相等):
-        #   1. 價格 == main 快照 → 取 main 的 effectiveFrom/source(徹回歸零 diff,
-        #      見 load_main_snapshot 說明);
+
+        # RAW CANDIDATE 快照:純 upstream 值(未套任何 disposition、未正規化 provenance)。
+        # 讓「upstream 實際提議了什麼」與最終 FILTERED 結果永遠可區分(Gate 3 不變式)。
+        raw_entries.append(dict(entry))
+
+        key_id = (entry["providerId"], entry["modelId"])
+        # reject-add:僅在「尚未出現於 approved main」時跳過發出;若已在 main(owner 後續核可)
+        # → 照常發出 upstream 值(D1:不得因舊 reject-add 刪掉已核可的列)。
+        if key_id in reject_adds and key_id not in main_baseline:
+            skipped_add.append(key_id)
+            continue
+        # hold-modify:範圍內欄位以 approved-main 值覆蓋(main 無該欄 → 刪該欄,即 hold「不存在」)。
+        # 範圍外欄位(含 fast 子物件、cacheWrite*)照 upstream 流過,作為一般變更供審查。
+        if key_id in holds:
+            m_e = main_baseline[key_id]  # 上方 D1 檢查已保證存在
+            for f in holds[key_id]:
+                if f in m_e:
+                    entry[f] = m_e[f]
+                else:
+                    entry.pop(f, None)
+            applied_hold.append(key_id)
+
+        # provenance 沿用優先序(缺鍵雙邊皆為 None 視為相等);在 hold 之後執行,使被 hold 回
+        # main 值的列正規化為 main 的 effectiveFrom/source → 零 diff:
+        #   1. 價格 == main 快照 → 取 main 的 effectiveFrom/source(徹回歸零 diff);
         #   2. 價格 == previous(evergreen 分支/本機舊檔)→ 保留首見日;
         #   3. 皆不合 → 今天(真變價)。
-        key_id = (entry["providerId"], entry["modelId"])
         main_e = main_map.get(key_id)
         old = previous.get(key_id)
         if main_e and all(main_e.get(f) == entry.get(f) for f in PRICE_FIELDS):
@@ -178,8 +363,81 @@ def main():
             entry["source"] = old.get("source", entry["source"])
         entries.append(entry)
 
+    # D2 安全閥:upstream 空 / 無任何支援供應商的定價列 → fail-closed。保留行為(下方)會把
+    # 缺少的 main 列補回,若不先擋空 upstream,candidate 會等於 main(零 diff、看似 no-op)而
+    # 掩蓋 upstream 失效 —— 既有「schema 非空陣列」防線會被保留行為破壞,故在此補回(D2 安全閥)。
+    if not raw_entries:
+        sys.exit("pricing-owner-dispositions: upstream 未回傳任何支援供應商的定價列 → "
+                 "拒絕以保留行為掩蓋空/異常 upstream 回應(D2 安全閥)")
+
+    # D2 完整性閘門:per-provider 保留比值。在 approved-main 擁有 ≥ 門檻列的供應商,若本次 RAW
+    # upstream 對其回傳列數 < main 列數一半(raw*2 < main;含歸零)→ 視為實質截斷/部分抓取失敗,
+    # fail-closed。擋住「少數列存活、其餘全保留」這類截斷被保留行為偽裝成 no-op 的情形。
+    # 小供應商(< 門檻列)其自然消失不觸發,交由保留 + 回報(可審查的部分消失政策)。
+    # 分子 = 本次 raw 中「重現的 approved 列」數 = main∩raw 的 (providerId, modelId) 交集,
+    #   NOT raw 總列數 —— 否則 upstream 用新 id 填補、同時丟失 approved 列的情形會被灌水偽裝,
+    #   且 raw 重複列不會灌水(集合交集本質 unique)。此一併涵蓋審查 grok #3(交集)與 Sol·Luna #3c。
+    # owner 明示保留的 main 列(reject-remove / hold):owner 已裁定「即使 upstream 消失也保留」,
+    # 屬預期保留,不得計為截斷訊號 —— 否則「某供應商唯一列被 reject-remove 且上游消失」會誤殺整次
+    # refresh,反使該列無法被保留(自我否定 owner 的 reject-remove)。reject-add 不是「保留」故不列入。
+    owner_kept = set(reject_removes) | set(holds)
+    main_keys_by_provider = {}
+    for (p, m) in main_baseline:
+        main_keys_by_provider.setdefault(p, set()).add((p, m))
+    raw_keys = {(e["providerId"], e["modelId"]) for e in raw_entries}
+    # 歸零:某供應商「有效在場」列為 0 → fail-closed(不分供應商大小;一次性全消失更可能是抓取失效
+    #   而非同時退役,應擋而非讓保留偽裝成 no-op diff;審查 #3a)。
+    # 實質截斷:main ≥ 門檻列且有效在場數不足其半(2*effective < n)→ fail。邊界維持嚴格 <:grok 本輪
+    #   明確建議不改此常數(真實截斷多為 parse 失敗或近乎全失,非乾淨半數;#160 0.86–1.19 遠高於
+    #   0.5,邊界不敏感)。「有效在場 = main∩raw 重現 ∪ owner 明示保留」—— 交集(非 raw 總列)分子
+    #   實質強化偵測:上游用新 id 填補、同時丟 approved 列的情形不再被灌水偽裝(審查 grok #3 / Sol·Luna #3c)。
+    truncated = []
+    for p, mk in main_keys_by_provider.items():
+        n = len(mk)
+        effective = len((mk & raw_keys) | (mk & owner_kept))
+        if effective == 0 or (n >= MIN_PROVIDER_ROWS_FOR_GATE and 2 * effective < n):
+            truncated.append((p, effective, n))
+    truncated.sort()
+    if truncated:
+        detail = ", ".join(f"{p}:{r}/{n}" for p, r, n in truncated)
+        sys.exit(f"pricing-owner-dispositions: 供應商 {detail}(有效在場/main;有效在場=重現∪owner保留)"
+                 f"不足其 approved-main 之半(實質截斷/部分抓取失敗,含歸零)→ 拒絕以保留行為掩蓋不完整/"
+                 f"異常 upstream 回應(D2 完整性閘門;如為真實退役請走另行審查的變更)")
+
+    # D2:把 POLICY-FILTERED CANDIDATE 缺少的每個 approved-main 列逐字補回(保留 + 回報)。
+    # 涵蓋 X2(reject-remove)與所有未註冊的 upstream 消失;逐字複製 main 列 → 保有其
+    # effectiveFrom/source → 對該列零 diff。owner 核可的退役走另行審查,非此路徑(D2)。
+    present = {(e["providerId"], e["modelId"]) for e in entries}
+    preserved_reject_remove, preserved_proposed = [], []
+    for key, m_e in main_baseline.items():
+        if key not in present:
+            entries.append(dict(m_e))
+            (preserved_reject_remove if key in reject_removes else preserved_proposed).append(key)
+
     entries.sort(key=lambda e: (e["providerId"], e["modelId"]))
     OUT.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n")
+
+    # 可選 RAW 鏡像(env PRICING_RAW_MIRROR 指路徑):供審計/replay,保 RAW 與 FILTERED 可區分。
+    raw_path = os.environ.get("PRICING_RAW_MIRROR")
+    if raw_path:
+        raw_entries.sort(key=lambda e: (e["providerId"], e["modelId"]))
+        Path(raw_path).write_text(json.dumps(raw_entries, indent=2, ensure_ascii=False) + "\n")
+
+    # held-change 證據(Actions log 可見):逐列列出 disposition 作用與保留。
+    print(f"-- owner dispositions: {len(reject_adds)} reject-add / {len(reject_removes)} reject-remove "
+          f"/ {len(holds)} hold-modify (registry schemaVersion={SUPPORTED_SCHEMA_VERSION})")
+    for k in sorted(skipped_add):
+        print(f"   reject-add   SKIPPED  {k[0]}/{k[1]}")
+    for k in sorted(applied_hold):
+        print(f"   hold-modify  APPLIED  {k[0]}/{k[1]} (held to approved-main values)")
+    for k in sorted(preserved_reject_remove):
+        print(f"   reject-remove KEPT    {k[0]}/{k[1]} (owner-rejected removal)")
+    for k in sorted(preserved_proposed):
+        print(f"   PRESERVED    {k[0]}/{k[1]} (proposed removal — owner review, not auto-retired)")
+    if preserved_proposed:
+        print(f"   NOTE: {len(preserved_proposed)} 列因 upstream 不再列出而被保留(D2:不自動退役;"
+              f"若要移除請走另行審查的變更)")
+
     by_provider = {}
     for e in entries:
         by_provider[e["providerId"]] = by_provider.get(e["providerId"], 0) + 1
