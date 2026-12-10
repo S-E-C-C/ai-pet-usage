@@ -373,11 +373,13 @@ def _parse_dispositions(raw, label, on_problem):
             on_problem(f"dispositions@{label}[{i}] ({p}/{m}): 與 operation={seen[key]!r} 衝突/重複"
                        f"(同 (providerId, modelId) 僅允許一條)"); ok = False; continue
         seen[key] = op
-        if op == "reject-add":
-            reject_adds.add(key)
-        elif op == "reject-remove":
-            reject_removes.add(key)
-        else:  # hold-modify
+        # superseded(optional bool,預設 absent=active):owner 顯式解除。true ⇒ inactive,排除於強制集合
+        # (仍做結構驗證與 dup-key 檢查,保留審計)。非 bool ⇒ fail-closed。
+        sup = d.get("superseded", False)
+        if not isinstance(sup, bool):
+            on_problem(f"dispositions@{label}[{i}] ({p}/{m}): superseded 必須為 bool,得到 {sup!r}"); ok = False; continue
+        fields = None
+        if op == "hold-modify":
             fields = d.get("fields")
             if not isinstance(fields, list) or not fields:
                 on_problem(f"dispositions@{label}[{i}] ({p}/{m}): hold-modify 需非空 fields 陣列"); ok = False; continue
@@ -390,6 +392,13 @@ def _parse_dispositions(raw, label, on_problem):
             if len(set(fields)) != len(fields):
                 on_problem(f"dispositions@{label}[{i}] ({p}/{m}): fields 含重複欄位 {fields}"
                            f"(內部矛盾,D3)"); ok = False; continue
+        if sup:
+            continue  # superseded:inactive(顯式 owner 解除;不進強制集合)
+        if op == "reject-add":
+            reject_adds.add(key)
+        elif op == "reject-remove":
+            reject_removes.add(key)
+        else:  # hold-modify
             holds[key] = tuple(fields)
     if not ok:
         return None
@@ -451,13 +460,56 @@ def lint_dispositions_worktree():
     _parse_dispositions(raw, "<worktree>", lambda msg: check(False, msg))
 
 
-def enforce_dispositions(base_entries, candidate_entries, disp):
-    """以 base ref 的 disposition 政策強制候選 generated(active 時)。
+def load_worktree_dispositions():
+    """讀「工作樹」registry 的語意政策(僅供 B1 separation 的 policy-change 偵測比較;強制來源仍是
+    base ref,反 bypass 不變)。symlink/缺檔/壞檔 ⇒ None —— 這些情形 lint_dispositions_worktree 已
+    各自 fail-closed 回報,本函式回 None 僅讓 separation 比較優雅跳過(整體仍為紅)。"""
+    if os.path.islink(DISPOSITIONS) or not os.path.exists(DISPOSITIONS):
+        return None
+    try:
+        with open(DISPOSITIONS, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    return _parse_dispositions(raw, "<worktree>", lambda msg: None)  # 錯誤已由 lint 回報
 
-    reject-add:候選引入「base 沒有」的被拒新增 → FAIL。
-    hold-modify:範圍內欄位必須 == base(held 欄位不得變動)→ 否則 FAIL。
-    reject-remove / D2:候選必須是 base keys 的超集;任何 base 有而候選無的列 → FAIL
-      (upstream 消失不得自動退役;owner 核可的移除走另行審查,非 refresh 路徑)。
+
+def _policy_sig(disp):
+    """語意政策簽章(供 separation 比較):僅 active 強制語意(reject_adds / reject_removes / holds);
+    審計欄(id / evidence / approvedBaseline …)與 _comment 不計 —— 故純文件/註解變更不算 policy change。
+    superseded 透過「排除於 active 集合」自然反映為簽章差異。disp=None(壞/缺,lint 已 fail)⇒ None。"""
+    if disp is None:
+        return None
+    # hold 的 fields 以 frozenset 正規化:held 欄位語意為「集合」(enforce 以集合迭代),故欄位「順序」
+    # 變動不是 policy change —— 否則純重排會誤判 policy_changed=True,夾帶 catalog 變更時 false bundling。
+    return (frozenset(disp.get("reject_adds", ())),
+            frozenset(disp.get("reject_removes", ())),
+            frozenset((k, frozenset(disp["holds"][k])) for k in disp.get("holds", {})))
+
+
+def enforce_d2_removal(base_entries, candidate_entries, reject_removes):
+    """D2 no-unauthorized-removal:候選 generated 必須是 base generated keys 的超集 —— 任何 base 有而
+    候選無的列即 FAIL(upstream 消失不得自動退役;owner 核可的移除走另行審查,非 refresh 路徑)。
+    **獨立於 registry 是否 active(B2):只要 base generated 存在即強制,bootstrap 窗口亦不例外。**
+    reject_removes(來自 base 政策;bootstrap/空 ⇒ 空集)僅用於區分訊息 tag,兩種情形皆 FAIL。
+    已知限制:base-ref 讀取無法技術性保證「bootstrap 僅一次」—— 僅為 fail-closed 的移除防護,非一次性擔保。"""
+    base_idx = {(e["providerId"], e["modelId"]): e for e in base_entries if _sane(e)}
+    cand_idx = {(e["providerId"], e["modelId"]): e for e in candidate_entries if _sane(e)}
+    for key in sorted(set(base_idx) - set(cand_idx)):
+        tag = ("reject-remove 違規(owner 已拒絕移除)" if key in reject_removes
+               else "未授權的移除(upstream 消失不得自動退役;owner 核可移除走另行審查)")
+        check(False, f"disposition {tag}:{key[0]}/{key[1]} 在 base 存在但候選已移除(D2)")
+
+
+def enforce_dispositions(base_entries, candidate_entries, disp):
+    """以 disposition 政策強制候選 generated(active 時)。D2 no-unauthorized-removal 已獨立為
+    enforce_d2_removal(B2:不耦合 registry active)。本函式:D1-incompat / reject-add conflict /
+    reject-add introduced / hold-modify。
+
+    reject-add conflict:active reject-add 目標存在於 base(approved main)→ policy/baseline conflict,
+      fail-closed(不得從「main 出現該列」推斷 supersession;Gate 2)。
+    reject-add introduced:候選引入「base 沒有」的被拒新增 → FAIL。
+    hold-modify:範圍內欄位必須 == base(held 欄位不得變動,含存在性)→ 否則 FAIL。
     D1 不相容:hold/reject-remove 目標不在 base generated → FAIL。"""
     if not disp.get("active"):
         return
@@ -475,7 +527,16 @@ def enforce_dispositions(base_entries, candidate_entries, disp):
             check(False, f"disposition {key[0]}/{key[1]}:目標不在 base generated"
                          f"(與 approved baseline 不相容,D1)")
 
-    # reject-add:候選引入了 base 沒有的被拒新增。
+    # D1 conflict:active reject-add 目標若存在於 base(approved main)⇒ policy/baseline conflict。
+    # 不得從「base 出現該列」推斷 owner supersession(Gate 2):fail-closed,直到 owner 以 superseded
+    # 標記或 policy 變更顯式解除。superseded 的 reject-add 已排除於 reject_adds,不在此觸發(正常流經)。
+    for key in sorted(reject_adds):
+        if key in base_keys:
+            check(False, f"disposition reject-add conflict:{key[0]}/{key[1]} 為 active reject-add,但其目標"
+                         f"存在於 base(approved main)→ policy/baseline conflict,fail-closed"
+                         f"(不得從 main 出現推斷 supersession;請以 superseded 標記或 owner policy 變更解除)")
+
+    # reject-add introduced:候選引入了 base 沒有的被拒新增。
     for key in sorted(reject_adds):
         if key in cand_keys and key not in base_keys:
             check(False, f"disposition reject-add 違規:候選引入被拒的新增 {key[0]}/{key[1]}")
@@ -493,12 +554,6 @@ def enforce_dispositions(base_entries, candidate_entries, disp):
                     check(False, f"disposition hold-modify 違規:{key[0]}/{key[1]} 欄位 {f} "
                                  f"由 {bshow} 變為 {cshow}(held 欄位不得變動,含存在性)")
 
-    # reject-remove + D2 一般移除:候選必須是 base keys 的超集。
-    for key in sorted(base_keys - cand_keys):
-        tag = ("reject-remove 違規(owner 已拒絕移除)" if key in reject_removes
-               else "未授權的移除(upstream 消失不得自動退役;owner 核可移除走另行審查)")
-        check(False, f"disposition {tag}:{key[0]}/{key[1]} 在 base 存在但候選已移除(D2)")
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -506,7 +561,7 @@ def main():
     args = parser.parse_args()
 
     with open(CURATED, "rb") as f:
-        parse_entries(f.read(), "curated")
+        cur_entries = parse_entries(f.read(), "curated")
     with open(GENERATED, "rb") as f:
         new_entries = parse_entries(f.read(), "generated")
     lint_allowlist_worktree()
@@ -514,6 +569,7 @@ def main():
 
     drift_ran = False
     disp_ran = False
+    policy_validated = False
     if args.base and new_entries is not None:
         # 三態(Sol-3/Luna-4):error → fail-closed;absent → 真首次引入;present → 讀 blob。
         gen_state = git_path_state(args.base, GENERATED)
@@ -522,6 +578,15 @@ def main():
                          f"(不得把 git 失敗誤當首次引入而略過漂移/disposition 強制)")
         elif gen_state == "absent":
             print(f"note: {args.base} 無 {GENERATED}(ref 可讀),略過漂移閘門(首次引入)")
+            # 首次 catalog 引入(base 無 generated):無 base 目錄可比,略過漂移/分離/D2(無 base 列可保護,
+            # D2 移除對空 base 恆真;首次引入必然「變更」catalog,bundling 無從分離)。但若此 PR 同時引入
+            # worktree registry,仍對「本次候選 catalog」驗證其相容性(fail-closed;B2「missing base catalog」案):
+            # 擋住與自身 catalog 矛盾的 disposition(hold/reject-remove 目標缺、reject-add 目標在自身 catalog)。
+            disp_wt0 = load_worktree_dispositions()
+            if disp_wt0 is not None and new_entries is not None and (
+                    disp_wt0["reject_adds"] or disp_wt0["reject_removes"] or disp_wt0["holds"]):
+                enforce_dispositions(new_entries, new_entries, dict(disp_wt0, active=True))
+                policy_validated = True
         else:  # present
             old_raw = git_show(args.base, GENERATED)
             if old_raw is None:
@@ -531,17 +596,39 @@ def main():
                 if old_entries is not None:
                     drift_gates(old_entries, new_entries, load_allowlist(args.base))
                     drift_ran = True
-                    # owner disposition 強制(base ref 政策;base 無 registry → bootstrap 跳過)。
-                    disp = load_dispositions(args.base)
-                    enforce_dispositions(old_entries, new_entries, disp)
-                    disp_ran = disp.get("active", False)
+                    # ── owner disposition 強制:base-ref 政策 + B1 分離 + D1 conflict + B2 獨立 D2 ──
+                    disp_base = load_dispositions(args.base)   # 強制權威 = base ref(反 bypass)
+                    disp_wt = load_worktree_dispositions()      # 工作樹政策(僅供 separation 偵測)
+                    # policy_changed:語意政策簽章差異(active 強制語意;_comment/審計欄不計;superseded 自然反映)
+                    policy_changed = _policy_sig(disp_base) != _policy_sig(disp_wt)
+                    # catalog_changed:generated 或 curated 的解析內容相對 base 變動(語意,非 byte)
+                    try:
+                        base_cur = json.loads(git_show(args.base, CURATED) or b"null")
+                    except ValueError:
+                        base_cur = None
+                    catalog_changed = (old_entries != new_entries) or (base_cur != cur_entries)
+                    # B1 分離:policy 與 catalog 變更不得同 PR(擋「新增 disposition + 相矛盾 catalog」同 commit)。
+                    if policy_changed and catalog_changed:
+                        check(False, "B1 分離違規:同一 PR 同時變更 owner policy(registry)與 pricing catalog "
+                                     "(generated/curated)→ 請拆成獨立的 policy PR 與 catalog PR"
+                                     "(policy 變更不得夾帶 catalog 變更,反之亦然)")
+                    # base-ref 政策一律強制(catches weaken+smuggle;inactive/bootstrap ⇒ noop)。
+                    enforce_dispositions(old_entries, new_entries, disp_base)
+                    disp_ran = disp_base.get("active", False)
+                    # policy PR(policy 變更且 catalog 不變,含 bootstrap registry 引入):對不變 catalog 驗證新政策相容性。
+                    if policy_changed and not catalog_changed and disp_wt is not None:
+                        enforce_dispositions(new_entries, new_entries, dict(disp_wt, active=True))
+                        policy_validated = True
+                    # B2:D2 no-unauthorized-removal 獨立於 registry active(只要 base generated 存在即強制)。
+                    enforce_d2_removal(old_entries, new_entries, disp_base.get("reject_removes", set()))
 
     if failures:
         print(f"FAIL — {len(failures)} 個閘門未通過:")
         for msg in failures:
             print(f"  ✗ {msg}")
         sys.exit(1)
-    scope = "schema" + ("+drift" if drift_ran else "") + ("+dispositions" if disp_ran else "")
+    scope = ("schema" + ("+drift" if drift_ran else "") + ("+dispositions" if disp_ran else "")
+             + ("+policy" if policy_validated else ""))
     print(f"PASS — 價目表驗證通過({scope};generated {len(new_entries or [])} 條)")
 
 

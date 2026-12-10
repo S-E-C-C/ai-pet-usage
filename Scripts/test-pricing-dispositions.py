@@ -68,16 +68,22 @@ def reg(*disps):
     return {"schemaVersion": 1, "dispositions": list(disps)}
 
 
-def d_add(p, m, i="X"):
-    return {"id": i, "providerId": p, "modelId": m, "operation": "reject-add"}
+def _sup(d, sup):
+    if sup:
+        d["superseded"] = True
+    return d
 
 
-def d_rm(p, m, i="X"):
-    return {"id": i, "providerId": p, "modelId": m, "operation": "reject-remove"}
+def d_add(p, m, i="X", sup=False):
+    return _sup({"id": i, "providerId": p, "modelId": m, "operation": "reject-add"}, sup)
 
 
-def d_hold(p, m, fields, i="X"):
-    return {"id": i, "providerId": p, "modelId": m, "operation": "hold-modify", "fields": fields}
+def d_rm(p, m, i="X", sup=False):
+    return _sup({"id": i, "providerId": p, "modelId": m, "operation": "reject-remove"}, sup)
+
+
+def d_hold(p, m, fields, i="X", sup=False):
+    return _sup({"id": i, "providerId": p, "modelId": m, "operation": "hold-modify", "fields": fields}, sup)
 
 
 def idx(entries):
@@ -176,7 +182,8 @@ def run_validator(base_generated, base_registry, cand_generated, cand_registry,
         shutil.copy(VAL_SRC, tmp / "Scripts/validate-price-list.py")
         # base 狀態
         _write(tmp, CURATED_REL, curated)
-        _write(tmp, GENERATED_REL, base_generated)
+        if base_generated is not None:
+            _write(tmp, GENERATED_REL, base_generated)  # None → base 無 generated(測「首次 catalog 引入」absent 分支)
         if base_registry is not None:
             _write(tmp, REGISTRY_REL, base_registry)
         if base_allowlist is not None:
@@ -264,14 +271,25 @@ def gen_tests():
         for label, ok in checks:
             record(f"G-INT {label}", ok)
 
-    # G-ADD-SUPERSEDED:reject-add 但 main 已有該列(owner 後續核可)→ 照常發出(D1)。
-    # 用完整 cat(含 neon 且覆蓋 antigravity+codex)而非單列 catalog,否則 main 的 codex(≥3 列)
-    # 會被 D2 provider-collapse 完整性閘門判為結構異常;main2 已含 neon → D1 supersession。
+    # ── D1 reject-add 語意矩陣(Gate 2;取代舊 supersede-by-main-presence 設計)──────────────
+    # G-ADD-CONFLICT:active reject-add 且目標「存在於」approved main → policy/baseline conflict,fail-closed。
+    #   (不得從「main 出現該列」推斷 owner supersession —— 這正是本次合約相對舊設計的反轉。)
+    #   main2 = main + neon(含 neon 的完整 provider 覆蓋,truncation 不誤觸);conflict 在處理 catalog 前即 exit。
     main2 = main + [row("antigravity", "gemini-4-neon", 3.0, 15.0)]
     rc, out, entries, _ = run_generator(cat, main2, reg(d_add("antigravity", "gemini-4-neon")))
-    ix = idx(entries or [])
-    record("G-ADD-SUPERSEDED reject-add emitted when already in main (D1)",
-           rc == 0 and ("antigravity", "gemini-4-neon") in ix)
+    record("G-ADD-CONFLICT active reject-add present-in-main → fail-closed conflict (Gate 2)",
+           rc != 0 and "conflict" in out)
+
+    # G-ADD-SUPERSEDED-NEW:reject-add 標記 superseded → inactive → 目標即使在 catalog 亦正常流經(顯式解除)。
+    #   main 無 neon;catalog 有 neon;superseded 的 reject-add 不阻擋 → neon 發出。
+    rc, out, entries, _ = run_generator(cat, main, reg(d_add("antigravity", "gemini-4-neon", sup=True)))
+    record("G-ADD-SUPERSEDED-NEW superseded reject-add → target flows through (explicit release)",
+           rc == 0 and ("antigravity", "gemini-4-neon") in idx(entries or []))
+
+    # G-ADD-NORMAL:active reject-add 且目標「不在」main(尚未核可)→ skip 不發出(正常拒絕路徑)。
+    rc, out, entries, _ = run_generator(cat, main, reg(d_add("antigravity", "gemini-4-neon")))
+    record("G-ADD-NORMAL active reject-add absent-from-main → held out (not emitted)",
+           rc == 0 and ("antigravity", "gemini-4-neon") not in idx(entries or []))
 
     # G-RAW:RAW 鏡像與 FILTERED 可區分(raw 含 neon,filtered 不含)
     rc, out, entries, raw = run_generator(cat, main, registry, raw_mirror=True)
@@ -375,6 +393,47 @@ def gen_tests():
     rc, out, entries, _ = run_generator(two_goog, four_main, reg())
     record("G-RETAIN exactly-half retained (2/4) → PASS (Finding 3 ratio boundary)",
            rc == 0 and len(entries or []) == 4)
+
+    # ── Gate 4:收窄 owner-kept 豁免,held 列不得遮蔽 observable active collapse ───────────────
+    # G-MASK-HELD:3 held(h1-h3)+ 3 observable(a1-a3);upstream 完全不含 antigravity。held 維持 provider
+    #   在場(effective≠0 → 非 zero-collapse),但 observable 3 列全消 → ratio gate FAIL。
+    #   舊 round-3b 設計(owner_kept 計入比值分子)會算成 effective=3/n=6 → 2*3==6 不 <6 → PASS(masking bug)。
+    mask_held_main = [row("antigravity", "h1", 1, 2), row("antigravity", "h2", 1, 2), row("antigravity", "h3", 1, 2),
+                      row("antigravity", "a1", 1, 2), row("antigravity", "a2", 1, 2), row("antigravity", "a3", 1, 2),
+                      row("codex", "gpt-5.6", 1.25, 10.0)]
+    mask_held_reg = reg(d_hold("antigravity", "h1", ["inputPerMillion"], i="H1"),
+                        d_hold("antigravity", "h2", ["inputPerMillion"], i="H2"),
+                        d_hold("antigravity", "h3", ["inputPerMillion"], i="H3"))
+    codex_only = catalog(orm("openai/gpt-5.6", "x", "0.00000125", "0.00001"))
+    rc, out, _, _ = run_generator(codex_only, mask_held_main, mask_held_reg)
+    record("G-MASK-HELD held rows do NOT mask observable active collapse → fail-closed (Gate 4 C-5)",
+           rc != 0 and "截斷" in out)
+
+    # G-DUP-RAW:observable 4 列,upstream 僅重現 a1 但重複 4 次 → set 交集 reappeared=1,2*1<4 → FAIL
+    #   (若用 raw 列數=4 會偽裝成 PASS;確認比值分子為集合交集而非 raw 總列)。
+    dup_main = [row("antigravity", "a1", 1, 2), row("antigravity", "a2", 1, 2),
+                row("antigravity", "a3", 1, 2), row("antigravity", "a4", 1, 2),
+                row("codex", "gpt-5.6", 1.25, 10.0)]
+    dup_cat = catalog(orm("google/a1", "x", "0.000001", "0.000002"),
+                      orm("google/a1", "x", "0.000001", "0.000002"),
+                      orm("google/a1", "x", "0.000001", "0.000002"),
+                      orm("google/a1", "x", "0.000001", "0.000002"),
+                      orm("openai/gpt-5.6", "x", "0.00000125", "0.00001"))
+    rc, out, _, _ = run_generator(dup_cat, dup_main, reg())
+    record("G-DUP-RAW duplicate raw rows do NOT inflate ratio numerator → fail-closed (Gate 4)",
+           rc != 0 and "截斷" in out)
+
+    # G-HELD-NOMASK-OK(對照):1 held + 3 observable 全重現 → PASS(held 不致誤殺健康 observable;held 仍保留)。
+    nomask_main = [row("antigravity", "h1", 1, 2),
+                   row("antigravity", "a1", 1, 2), row("antigravity", "a2", 1, 2), row("antigravity", "a3", 1, 2),
+                   row("codex", "gpt-5.6", 1.25, 10.0)]
+    nomask_cat = catalog(orm("google/a1", "x", "0.000001", "0.000002"),
+                         orm("google/a2", "x", "0.000001", "0.000002"),
+                         orm("google/a3", "x", "0.000001", "0.000002"),
+                         orm("openai/gpt-5.6", "x", "0.00000125", "0.00001"))
+    rc, out, entries, _ = run_generator(nomask_cat, nomask_main, reg(d_hold("antigravity", "h1", ["inputPerMillion"])))
+    record("G-HELD-NOMASK-OK held row + healthy observable → PASS + held preserved",
+           rc == 0 and ("antigravity", "h1") in idx(entries or []))
 
     # Sol-4a:schemaVersion: true(Python True == 1)→ reject(嚴格整數)。
     rc, out, _, _ = run_generator(ok_cat, small_main, '{"schemaVersion": true, "dispositions": []}')
@@ -491,10 +550,11 @@ def val_tests():
     rc, out = run_validator(base_gen, registry, cand, registry)
     record("V5 unregistered row dropped (D2) → FAIL", rc != 0 and "未授權的移除" in out)
 
-    # V6:bootstrap — base 無 registry → 強制跳過,lint 新工作樹 registry,PASS
+    # V6:bootstrap — base 無 registry。base 強制跳過(inactive),但「新引入的工作樹政策」會對不變 catalog
+    #   驗證相容性(Gate 3:registry 引入須與既有 approved catalog 相容)→ PASS,scope "+policy"(非 "+dispositions")。
     rc, out = run_validator(base_gen, None, base_gen, registry)
-    record("V6 bootstrap (base has no registry) → enforcement skipped, PASS",
-           rc == 0 and "bootstrap" in out and "+dispositions" not in out)
+    record("V6 bootstrap (base no registry) → base skipped, worktree policy validated → PASS (+policy)",
+           rc == 0 and "bootstrap" in out and "+policy" in out and "+dispositions" not in out)
 
     # V7:繞過 — 候選把工作樹 registry 的 X1 移除 + 加 neon;base registry 仍擋 → FAIL
     reg_no_x1 = {"schemaVersion": 1, "dispositions": [d for d in registry["dispositions"] if d["id"] != "X1"]}
@@ -596,6 +656,99 @@ def val_tests():
             e["inputPerMillion"] = True  # bool 冒充 held 值 0.08(Python True == 1)
     rc, out = run_validator(base_gen, registry, cand, registry)
     record("V-HOLD-BOOL bool in held price field → fail-closed (grok-3; schema gate defends)", rc != 0)
+
+    # ── remediation:D1 reject-add conflict / supersession(validator 側;Gate 2)──────────────
+    # V-ADD-CONFLICT:base registry 的 active reject-add 目標存在於 base generated → conflict,fail-closed。
+    reg_conflict = reg(d_add("codex", "gpt-oss-20b"))  # gpt-oss-20b 在 base_gen
+    rc, out = run_validator(base_gen, reg_conflict, base_gen, reg_conflict)
+    record("V-ADD-CONFLICT active reject-add present-in-base → fail-closed conflict (Gate 2)",
+           rc != 0 and "conflict" in out)
+    # V-ADD-SUPERSEDED:同上但標記 superseded → inactive → 不觸發 conflict → PASS(顯式解除)。
+    reg_sup = reg(d_add("codex", "gpt-oss-20b", sup=True))
+    rc, out = run_validator(base_gen, reg_sup, base_gen, reg_sup)
+    record("V-ADD-SUPERSEDED superseded reject-add present-in-base → PASS (explicit release)", rc == 0)
+
+    # ── remediation:B2 — D2 no-unauthorized-removal 獨立於 registry active ─────────────────
+    # V-BOOT-D2-REMOVE:base 無 registry(bootstrap)+ 工作樹空 registry(政策語意不變,非 bundling)+ 候選移除
+    #   一列。base 強制 inactive,但 D2 移除檢查獨立執行 → FAIL(B2 核心:bootstrap 窗口不得略過 D2)。
+    cand = [e for e in base_gen if e["modelId"] != "gpt-5.6"]
+    rc, out = run_validator(base_gen, None, cand, reg())
+    record("V-BOOT-D2-REMOVE base registry absent → D2 removal still enforced → FAIL (B2 decoupled)",
+           rc != 0 and "未授權的移除" in out)
+    # V-BOOT-BUNDLE:bootstrap 引入 registry 同時變更 catalog(加一列)→ B1 分離違規(policy+catalog 同 PR)。
+    cand = base_gen + [row("codex", "gpt-6-fresh", 2.0, 8.0)]
+    rc, out = run_validator(base_gen, None, cand, registry)
+    record("V-BOOT-BUNDLE bootstrap registry intro + catalog change → bundling FAIL (B1)",
+           rc != 0 and "分離" in out)
+
+    # ── remediation:B1 separation(policy vs catalog 不得同 PR;Gate 1)─────────────────────
+    # V-SEP-B1-REPRO:重現 B1 —— 工作樹「新增」一條 reject-add(base 無)+ 同 PR 於 catalog 引入該列。
+    #   base-ref 政策看不到此新 disposition(base 無 → 舊設計 PASS = B1 漏洞);分離閘門以 policy+catalog
+    #   同時變更 → bundling FAIL(重現案現在以正確理由失敗)。
+    reg_evil = {"schemaVersion": 1, "dispositions": registry["dispositions"] +
+                [d_add("antigravity", "evil-model", i="XEVIL")]}
+    cand = base_gen + [row("antigravity", "evil-model", 9.0, 9.0)]
+    rc, out = run_validator(base_gen, registry, cand, reg_evil)
+    record("V-SEP-B1-REPRO new worktree disposition + contradicting catalog (one PR) → bundling FAIL (Gate 1)",
+           rc != 0 and "分離" in out)
+    # V-SEP-BUNDLE:policy 變更(新增相容 disposition)+ catalog 變更(加一列)同 PR → bundling FAIL。
+    reg_plus = {"schemaVersion": 1, "dispositions": registry["dispositions"] +
+                [d_hold("codex", "gpt-5.6", ["inputPerMillion"], i="XNEW")]}
+    cand = base_gen + [row("codex", "gpt-6-fresh", 2.0, 8.0)]
+    rc, out = run_validator(base_gen, registry, cand, reg_plus)
+    record("V-SEP-BUNDLE policy change + catalog change in one PR → bundling FAIL (B1)",
+           rc != 0 and "分離" in out)
+    # V-SEP-POLICY-ONLY:純 policy PR(新增相容 disposition,catalog 不變)→ PASS(對不變 catalog 驗證新政策)。
+    reg_plus_ok = {"schemaVersion": 1, "dispositions": registry["dispositions"] +
+                   [d_hold("codex", "gpt-5.6", ["inputPerMillion"], i="XOK")]}
+    rc, out = run_validator(base_gen, registry, base_gen, reg_plus_ok)
+    record("V-SEP-POLICY-ONLY compatible policy-only PR (catalog unchanged) → PASS (+policy)",
+           rc == 0 and "+policy" in out)
+    # V-SEP-POLICY-INCOMPAT:純 policy PR 但新 disposition 不相容(hold 目標不在 catalog)→ FAIL(D1)。
+    reg_bad = {"schemaVersion": 1, "dispositions": registry["dispositions"] +
+               [d_hold("codex", "ghost-model", ["inputPerMillion"], i="XGHOST")]}
+    rc, out = run_validator(base_gen, registry, base_gen, reg_bad)
+    record("V-SEP-POLICY-INCOMPAT policy-only PR with incompatible disposition (target absent) → FAIL (D1)",
+           rc != 0 and "不相容" in out)
+    # V-SEP-CATALOG-ONLY:純 catalog PR(policy 不變,加一條未受規範新列)→ PASS。
+    cand = base_gen + [row("codex", "gpt-6-fresh", 2.0, 8.0)]
+    rc, out = run_validator(base_gen, registry, cand, registry)
+    record("V-SEP-CATALOG-ONLY catalog-only PR (new unregulated row, policy unchanged) → PASS", rc == 0)
+
+    # ── remediation round-2(cross-model review):policy 簽章不變性(Sol#2/#3)──────────────
+    # V-SIG-HOLD-ORDER:僅「重排」hold 欄位(語意集合不變)+ catalog 變更 → 非 policy change → catalog-PR → PASS。
+    #   (簽章若用有序 tuple 會誤判成 policy change → false bundling;此測鎖定 frozenset 正規化。)
+    reg_reorder = json.loads(json.dumps(registry))
+    for d in reg_reorder["dispositions"]:
+        if d.get("operation") == "hold-modify":
+            d["fields"] = list(reversed(d["fields"]))
+    cand = base_gen + [row("codex", "gpt-6-fresh", 2.0, 8.0)]
+    rc, out = run_validator(base_gen, registry, cand, reg_reorder)
+    record("V-SIG-HOLD-ORDER hold-field reorder is not a policy change (+catalog) → PASS not bundling", rc == 0)
+    # V-SIG-DISP-ORDER:重排 disposition 順序 → 非 policy change(frozenset)→ PASS。
+    reg_disp_reorder = {"schemaVersion": 1, "dispositions": list(reversed(registry["dispositions"]))}
+    cand = base_gen + [row("codex", "gpt-6-fresh2", 2.0, 8.0)]
+    rc, out = run_validator(base_gen, registry, cand, reg_disp_reorder)
+    record("V-SIG-DISP-ORDER disposition reorder is not a policy change (+catalog) → PASS", rc == 0)
+    # V-SIG-AUDIT-INVARIANT:僅變更審計欄(_comment / evidence)+ catalog 變更 → 非 policy change → PASS。
+    reg_audit = json.loads(json.dumps(registry))
+    reg_audit["_comment"] = "CHANGED COMMENT (audit only)"
+    for d in reg_audit["dispositions"]:
+        if d["id"] == "X3":
+            d["evidence"] = "CHANGED EVIDENCE TEXT (audit only)"
+    cand = base_gen + [row("codex", "gpt-6-fresh3", 2.0, 8.0)]
+    rc, out = run_validator(base_gen, registry, cand, reg_audit)
+    record("V-SIG-AUDIT-INVARIANT _comment/evidence change is not a policy change (+catalog) → PASS", rc == 0)
+
+    # ── remediation round-2:base generated absent(「首次 catalog 引入」)仍驗證 worktree 政策相容性(Luna#2)──
+    # V-ABSENT-GEN-INCOMPAT:base 無 generated + worktree registry 的 hold 目標不在候選 catalog → FAIL(相容性)。
+    rc, out = run_validator(None, None, base_gen, reg(d_hold("codex", "ghost-model", ["inputPerMillion"])))
+    record("V-ABSENT-GEN-INCOMPAT base generated absent + registry incompatible with candidate catalog → FAIL",
+           rc != 0 and "不相容" in out)
+    # V-ABSENT-GEN-OK(控制):base 無 generated + 與候選 catalog 相容的 registry → PASS。
+    rc, out = run_validator(None, None, base_gen, registry)
+    record("V-ABSENT-GEN-OK base generated absent + registry compatible with candidate catalog → PASS",
+           rc == 0 and "首次引入" in out)
 
 
 def main():
