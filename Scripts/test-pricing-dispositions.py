@@ -395,9 +395,10 @@ def gen_tests():
            rc == 0 and len(entries or []) == 4)
 
     # ── Gate 4:收窄 owner-kept 豁免,held 列不得遮蔽 observable active collapse ───────────────
-    # G-MASK-HELD:3 held(h1-h3)+ 3 observable(a1-a3);upstream 完全不含 antigravity。held 維持 provider
-    #   在場(effective≠0 → 非 zero-collapse),但 observable 3 列全消 → ratio gate FAIL。
+    # G-MASK-HELD:3 held(h1-h3)+ 3 observable(a1-a3);upstream 完全不含 antigravity。
     #   舊 round-3b 設計(owner_kept 計入比值分子)會算成 effective=3/n=6 → 2*3==6 不 <6 → PASS(masking bug)。
+    #   【Gate 2A closure 修正後】antigravity 完全消失 ⇒ reappeared_all 為空 ⇒ 改由 gate (a) zero-collapse 捕捉
+    #   (held/保留列不再算在場);斷言(fail-closed + 截斷)不變。gate (b) 的 held-非遮蔽專測見 G-MASK-HELD-RATIO。
     mask_held_main = [row("antigravity", "h1", 1, 2), row("antigravity", "h2", 1, 2), row("antigravity", "h3", 1, 2),
                       row("antigravity", "a1", 1, 2), row("antigravity", "a2", 1, 2), row("antigravity", "a3", 1, 2),
                       row("codex", "gpt-5.6", 1.25, 10.0)]
@@ -434,6 +435,98 @@ def gen_tests():
     rc, out, entries, _ = run_generator(nomask_cat, nomask_main, reg(d_hold("antigravity", "h1", ["inputPerMillion"])))
     record("G-HELD-NOMASK-OK held row + healthy observable → PASS + held preserved",
            rc == 0 and ("antigravity", "h1") in idx(entries or []))
+
+    # ── Gate 2A closure:保留列(held / D2)不得被當成「在場」訊號;整體消失須 fail-closed ──────────────
+    #   在所有 provider-level 消失案例中保留 codex(另一有效 provider)在場,避免全域「空 upstream」安全閥
+    #   先行觸發而遮蔽受測行為。codex_present = 僅 codex 在場的 upstream。
+    codex_present = catalog(orm("openai/gpt-5.6", "x", "0.00000125", "0.00001"))
+    # G-TRUNC-HELD-1ORD:antigravity = 3 held + 1 ordinary,provider 在 upstream 完全消失。observable=1 < 門檻
+    #   ⇒ gate (b) 無法捕捉;held 若算在場則 gate (a) 誤放 → 這正是 #149-A closure 的 Gate 2A 缺陷。修正後
+    #   reappeared_all 為空 ⇒ gate (a) zero-collapse FAIL。
+    g2a_main = [row("antigravity", "h1", 1, 2), row("antigravity", "h2", 1, 2), row("antigravity", "h3", 1, 2),
+                row("antigravity", "a1", 1, 2), row("codex", "gpt-5.6", 1.25, 10.0)]
+    g2a_reg = reg(d_hold("antigravity", "h1", ["inputPerMillion"], i="H1"),
+                  d_hold("antigravity", "h2", ["inputPerMillion"], i="H2"),
+                  d_hold("antigravity", "h3", ["inputPerMillion"], i="H3"))
+    rc, out, _, _ = run_generator(codex_present, g2a_main, g2a_reg)
+    record("G-TRUNC-HELD-1ORD 3 held + 1 ordinary, provider fully gone → fail-closed (Gate 2A)",
+           rc != 0 and "截斷" in out)
+    # G-TRUNC-HELD-4:antigravity = 4 held(observable=0),provider 完全消失 → gate (a) FAIL(held 不算在場)。
+    g2a4_main = [row("antigravity", "h1", 1, 2), row("antigravity", "h2", 1, 2),
+                 row("antigravity", "h3", 1, 2), row("antigravity", "h4", 1, 2),
+                 row("codex", "gpt-5.6", 1.25, 10.0)]
+    g2a4_reg = reg(d_hold("antigravity", "h1", ["inputPerMillion"], i="H1"),
+                   d_hold("antigravity", "h2", ["inputPerMillion"], i="H2"),
+                   d_hold("antigravity", "h3", ["inputPerMillion"], i="H3"),
+                   d_hold("antigravity", "h4", ["inputPerMillion"], i="H4"))
+    rc, out, _, _ = run_generator(codex_present, g2a4_main, g2a4_reg)
+    record("G-TRUNC-HELD-4 4 held (observable=0), provider fully gone → fail-closed (Gate 2A)",
+           rc != 0 and "截斷" in out)
+    # G-RM1-ORD1-FAIL:1 reject-remove + 1 ordinary,兩列皆消失。單一 reject-remove 不得豁免「混合」整體消失
+    #   (mk ⊄ reject_removes)→ gate (a) FAIL。
+    rm1_main = [row("antigravity", "rr1", 1, 2), row("antigravity", "a1", 1, 2),
+                row("codex", "gpt-5.6", 1.25, 10.0)]
+    rc, out, _, _ = run_generator(codex_present, rm1_main, reg(d_rm("antigravity", "rr1", i="RR1")))
+    record("G-RM1-ORD1-FAIL 1 reject-remove + 1 ordinary, both gone → fail-closed (single rr no exempt)",
+           rc != 0 and "截斷" in out)
+    # G-RM1-HOLD1-FAIL:1 reject-remove + 1 hold,兩列皆消失。mk ⊄ reject_removes(hold 不算)→ gate (a) FAIL。
+    rmh_main = [row("antigravity", "rr1", 1, 2), row("antigravity", "h1", 1, 2),
+                row("codex", "gpt-5.6", 1.25, 10.0)]
+    rmh_reg = reg(d_rm("antigravity", "rr1", i="RR1"), d_hold("antigravity", "h1", ["inputPerMillion"], i="H1"))
+    rc, out, _, _ = run_generator(codex_present, rmh_main, rmh_reg)
+    record("G-RM1-HOLD1-FAIL 1 reject-remove + 1 hold, both gone → fail-closed (mixed collapse no exempt)",
+           rc != 0 and "截斷" in out)
+    # G-ALL-RM-EXEMPT:antigravity 的 baseline 全數(3 列)皆 active reject-remove,全部消失 → owner 明示授權整體
+    #   退役 ⇒ PASS + 回報 owner-policy exception + D2 逐列保留(回報為政策例外,非驗證過的 provider 健康)。
+    allrm_main = [row("antigravity", "rr1", 1, 2), row("antigravity", "rr2", 1, 2),
+                  row("antigravity", "rr3", 1, 2), row("codex", "gpt-5.6", 1.25, 10.0)]
+    allrm_reg = reg(d_rm("antigravity", "rr1", i="RR1"), d_rm("antigravity", "rr2", i="RR2"),
+                    d_rm("antigravity", "rr3", i="RR3"))
+    rc, out, entries, _ = run_generator(codex_present, allrm_main, allrm_reg)
+    record("G-ALL-RM-EXEMPT whole baseline all reject-remove, all gone → PASS + policy exception + preserved",
+           rc == 0 and "owner-policy exception" in out
+           and ("antigravity", "rr1") in idx(entries or []) and ("antigravity", "rr3") in idx(entries or []))
+    # G-MASK-HELD-RATIO:3 held + 3 observable;upstream 僅重現 1 observable(a1)⇒ provider 在場(gate (a) 不短路),
+    #   但 observable 比值 1/3 < half ⇒ gate (b) FAIL。held 不進比值分子分母(C-5),否則會被遮蔽成 PASS。
+    #   此為 gate (b) 的 held-非遮蔽專測,與 G-MASK-HELD 的整體消失(gate (a))互補。
+    ratio_main = [row("antigravity", "h1", 1, 2), row("antigravity", "h2", 1, 2), row("antigravity", "h3", 1, 2),
+                  row("antigravity", "a1", 1, 2), row("antigravity", "a2", 1, 2), row("antigravity", "a3", 1, 2),
+                  row("codex", "gpt-5.6", 1.25, 10.0)]
+    ratio_reg = reg(d_hold("antigravity", "h1", ["inputPerMillion"], i="H1"),
+                    d_hold("antigravity", "h2", ["inputPerMillion"], i="H2"),
+                    d_hold("antigravity", "h3", ["inputPerMillion"], i="H3"))
+    ratio_cat = catalog(orm("google/a1", "x", "0.000001", "0.000002"),
+                        orm("openai/gpt-5.6", "x", "0.00000125", "0.00001"))
+    rc, out, _, _ = run_generator(ratio_cat, ratio_main, ratio_reg)
+    record("G-MASK-HELD-RATIO held rows do NOT mask observable ratio collapse (1/3) → fail-closed (C-5)",
+           rc != 0 and "截斷" in out)
+    # G-HELD-REAPPEAR:held 列在 upstream 真正重現 → 認列為實際在場(進 reappeared_all),其值仍 hold 到 main
+    #   (非 catalog 再提議值);同 provider 的未註冊列自然消失交由 D2 保留。
+    hr_main = [row("antigravity", "h1", 1, 2), row("antigravity", "a1", 1, 2),
+               row("codex", "gpt-5.6", 1.25, 10.0)]
+    hr_cat = catalog(orm("google/h1", "x", "0.000009", "0.000002"),   # held 列真正重現(再提議 input=9,應 hold 回 1)
+                     orm("openai/gpt-5.6", "x", "0.00000125", "0.00001"))
+    rc, out, entries, _ = run_generator(hr_cat, hr_main, reg(d_hold("antigravity", "h1", ["inputPerMillion"], i="H1")))
+    hr_ix = idx(entries or [])
+    hr_h1 = hr_ix.get(("antigravity", "h1"))
+    record("G-HELD-REAPPEAR held row genuinely reappears → recognized present + value held to main + sibling preserved",
+           rc == 0 and hr_h1 is not None and hr_h1["inputPerMillion"] == 1.0 and ("antigravity", "a1") in hr_ix)
+    # G-SUP-RM-NOEXEMPT:antigravity 唯一列為 SUPERSEDED reject-remove,在 upstream 消失。superseded 已排除於
+    #   active 集合 ⇒ 不具整體消失豁免資格 → gate (a) FAIL(對照 active reject-remove 的 G-KEPT-EXEMPT)。
+    sup_main = [row("antigravity", "rr1", 1, 2), row("codex", "gpt-5.6", 1.25, 10.0)]
+    rc, out, _, _ = run_generator(codex_present, sup_main, reg(d_rm("antigravity", "rr1", i="RR1", sup=True)))
+    record("G-SUP-RM-NOEXEMPT sole superseded reject-remove, gone → fail-closed (superseded no exempt)",
+           rc != 0 and "截斷" in out)
+    # G-NEWIDS-FAIL:antigravity approved 列全被「新 id」取代(upstream 的 antigravity model id 不在 baseline)→
+    #   reappeared_all = mk ∩ raw = 空(新 id 不灌水),且無 reject-remove 覆蓋 → gate (a) FAIL。
+    newid_main = [row("antigravity", "a1", 1, 2), row("antigravity", "a2", 1, 2),
+                  row("codex", "gpt-5.6", 1.25, 10.0)]
+    newid_cat = catalog(orm("google/z9", "x", "0.000001", "0.000002"),
+                        orm("google/z8", "x", "0.000001", "0.000002"),
+                        orm("openai/gpt-5.6", "x", "0.00000125", "0.00001"))
+    rc, out, _, _ = run_generator(newid_cat, newid_main, reg())
+    record("G-NEWIDS-FAIL new upstream ids replace all approved ids → fail-closed (no reappearance inflation)",
+           rc != 0 and "截斷" in out)
 
     # Sol-4a:schemaVersion: true(Python True == 1)→ reject(嚴格整數)。
     rc, out, _, _ = run_generator(ok_cat, small_main, '{"schemaVersion": true, "dispositions": []}')
@@ -749,6 +842,26 @@ def val_tests():
     rc, out = run_validator(None, None, base_gen, registry)
     record("V-ABSENT-GEN-OK base generated absent + registry compatible with candidate catalog → PASS",
            rc == 0 and "首次引入" in out)
+
+    # ── Gate 3 B-A:不一致 base —— base 有 owner registry 但缺 generated catalog ───────────────────────
+    # V-INCOHERENT-BASE:base registry 存在卻無 base generated ⇒ 政策宣告無可綁定基準 → fail-closed,
+    #   不得當「首次引入」靜默略過強制(對照 V-ABSENT-GEN-OK:registry 亦缺席才是真正首次引入 → PASS)。
+    rc, out = run_validator(None, registry, base_gen, registry)
+    record("V-INCOHERENT-BASE base registry present + base generated absent → fail-closed (incoherent, not first-intro)",
+           rc != 0 and "不一致" in out)
+
+    # ── Gate 3 B-B2:bootstrap registry 檔案引入(即使語意空)須與 catalog 變更分離 ──────────────────
+    # V-BOOT-EMPTY-OK(控制=B-B1):base 無 registry + 候選引入「空」registry + catalog 不變 → PASS
+    #   (存在性變更但無 catalog 變更 ⇒ 非 bundling;空簽章 ⇒ 不觸發 active 強制)。
+    rc, out = run_validator(base_gen, None, base_gen, reg())
+    record("V-BOOT-EMPTY-OK empty registry intro + catalog unchanged → PASS (presence alone, no bundling)",
+           rc == 0)
+    # V-BOOT-EMPTY-BUNDLE(B-B2):base 無 registry + 候選引入「空」registry + 同 PR 變更 catalog(加一列)→
+    #   FAIL(B1 分離:registry 檔案存在性為獨立於 active-policy 簽章的政策面變更,不得與 catalog 同 PR)。
+    cand_changed = base_gen + [row("codex", "gpt-6-new", 2.0, 8.0)]
+    rc, out = run_validator(base_gen, None, cand_changed, reg())
+    record("V-BOOT-EMPTY-BUNDLE empty registry intro + catalog change → bundling FAIL (B1 presence-sensitive)",
+           rc != 0 and "分離" in out)
 
 
 def main():

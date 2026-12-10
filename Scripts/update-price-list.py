@@ -92,13 +92,18 @@ SUPPORTED_SCHEMA_VERSION = 1
 OPERATIONS = ("reject-add", "reject-remove", "hold-modify")
 HOLD_FIELD_CHOICES = frozenset(PRICE_FIELDS)  # hold-modify 的 fields 必為 PRICE_FIELDS 子集
 # D2 完整性閘門(per-provider,兩段式)。owner_kept = active reject-remove ∪ active hold。
-#   effective    = (main ∩ RAW) ∪ (main ∩ owner_kept)  —— provider「在場」訊號(含 held)。
-#   observable   = main − owner_kept                     —— 預期 upstream 仍列出的「active」列(排除 held)。
-#   reappeared   = observable ∩ RAW                      —— observable 中實際重現者(交集 ⇒ 新 id/重複不灌水)。
-# (a) zero-collapse:effective 為空(整個 provider 無重現且無 owner-kept)→ fail,不分大小(#3a)。held 列
-#     維持 provider 在場,故「單一未註冊列自然消失」(carbon)不誤觸 —— 交由 D2 保留 + 回報(這才是 D2 核心)。
-# (b) observable 截斷:n_obs ≥ MIN_PROVIDER_ROWS_FOR_GATE 且 2*reappeared < n_obs → fail(低於半數;strict <)。
-# 收窄(C-5):owner_kept 僅進 (a) 的在場判定,不進 (b) 的比值分子分母 —— 原 round-3b 設計把 owner_kept 加入
+#   reappeared_all = main ∩ RAW       —— provider「實際在場」訊號:真正在本次 RAW upstream 重現的 main 列
+#                                        (含真正重現的 held;交集 ⇒ 新 id/重複不灌水)。
+#   observable     = main − owner_kept —— 預期 upstream 仍列出的「active」列(排除 held + reject-remove)。
+#   reappeared_obs = observable ∩ RAW  —— observable 中實際重現者。
+# (a) zero-collapse:provider 無任何「實際重現」(reappeared_all 為空)→ fail,不分大小(#3a)。修正(#149-A
+#     closure Gate 2A):保留列(held / D2)一律「不」算在場訊號,否則一個以 held 為主的 provider 可在 upstream
+#     完全消失、卻被消失的 held 列遮蔽成「在場」而靜默通過(concealment)。唯一例外:該 provider 的 baseline
+#     全數由 ACTIVE reject-remove 覆蓋(main ⊆ reject_removes)⇒ owner 已明示授權其整體退役 → 回報為「政策
+#     例外」而非驗證過的 provider 健康;單一 reject-remove、hold、或 superseded(已排除於集合)皆不得豁免整體
+#     消失。健康 provider 的單列自然消失不誤觸(其餘列仍重現 ⇒ reappeared_all 非空),該列交由 D2 保留 + 回報。
+# (b) observable 截斷:n_obs ≥ MIN_PROVIDER_ROWS_FOR_GATE 且 2*reappeared_obs < n_obs → fail(低於半數;strict <)。
+# 收窄(C-5):owner_kept 僅排除於 (b) 的比值分子分母(亦不算 (a) 的在場)—— 原 round-3b 設計把 owner_kept 加入
 #   比值分子,令「多個 held 列」把 active 列的 unexplained collapse 遮蔽成 no-op(masking bug)。排除後,
 #   held 列既不助長也不遮蔽 (b)。min-provider-size 豁免保留:observable 不足門檻的小量 churn 交由保留 + 回報。
 # grok 本輪明確建議不改 strict < 常數(真實截斷多為近乎全失;#160 各 provider observable 重現率遠高於 0.5)。
@@ -399,17 +404,21 @@ def main():
         main_keys_by_provider.setdefault(p, set()).add((p, m))
     raw_keys = {(e["providerId"], e["modelId"]) for e in raw_entries}   # set ⇒ 重複 raw 列不灌水
     truncated = []
+    exempted_collapse = []        # baseline 全數由 active reject-remove 覆蓋而整體消失 ⇒ owner 政策例外(非健康)
     for p, mk in main_keys_by_provider.items():
-        reappeared_all = mk & raw_keys                    # 任何重現的 main 列(含 held)
-        kept_p = mk & owner_kept                          # 本 provider 被 owner 明示保留者
-        effective = reappeared_all | kept_p               # provider「在場」訊號(presence)
-        observable = mk - owner_kept                      # 預期 upstream 仍列出的「active」列(排除 held)
+        reappeared_all = mk & raw_keys                    # 實際在 RAW upstream 重現的 main 列(含真正重現的 held)
+        observable = mk - owner_kept                      # 預期 upstream 仍列出的「active」列(排除 held + reject-remove)
         reappeared_obs = observable & raw_keys             # observable 中實際重現者(交集 ⇒ 新 id/重複不灌水)
         n_obs = len(observable)
-        # (a) zero-collapse:整個 provider 無任何在場訊號(無重現且無 owner-kept)→ fail(不分大小,#3a)。
-        #     held 列維持 provider 在場 ⇒ 單一未註冊列的自然消失(如 carbon)不誤觸,交由 D2 保留 + 回報。
-        if not effective:
-            truncated.append((p, 0, len(mk)))
+        # (a) zero-collapse:provider 無任何「實際重現」→ fail(不分大小,#3a)。held/D2 保留列不算在場(Gate 2A
+        #     修正:否則整體消失會被消失的 held 列遮蔽)。唯一例外:baseline 全數由 active reject-remove 覆蓋 ⇒
+        #     owner 明示授權整體退役(政策例外,非 provider 健康);單一 reject-remove/hold/superseded 皆不豁免。
+        explicit_removal_exception = bool(mk) and mk <= reject_removes
+        if not reappeared_all:
+            if explicit_removal_exception:
+                exempted_collapse.append((p, len(mk)))
+            else:
+                truncated.append((p, 0, len(mk)))
             continue
         # (b) observable active 列截斷:owner-kept 從分子分母「同時排除」⇒ held 列無法遮蔽 active collapse
         #     (審查收窄 C-5)。保留 min-provider-size 豁免(n_obs ≥ 門檻才套比值),strict < 邊界不變。
@@ -419,8 +428,11 @@ def main():
     if truncated:
         detail = ", ".join(f"{p}:{r}/{n}" for p, r, n in truncated)
         sys.exit(f"pricing-owner-dispositions: 供應商 {detail}(observable 重現/observable;zero=整個 provider "
-                 f"無在場訊號)歸零或不足其半(實質截斷/部分抓取失敗)→ 拒絕以保留行為掩蓋不完整/異常 upstream "
-                 f"回應(D2 完整性閘門;owner-kept 不計入 observable 比值以免遮蔽 active collapse;真實退役走另行審查)")
+                 f"無任何實際重現)歸零或不足其半(實質截斷/部分抓取失敗)→ 拒絕以保留行為掩蓋不完整/異常 upstream "
+                 f"回應(D2 完整性閘門;owner-kept 不計入 observable 比值亦不算在場訊號,以免遮蔽 active collapse;真實退役走另行審查)")
+    for p, n in sorted(exempted_collapse):
+        print(f"-- owner-policy exception: 供應商 {p} 全部 {n} 列(皆 active reject-remove)在 upstream 消失 "
+              f"→ owner 明示授權整體退役(政策例外,非驗證過的 provider 健康);D2 逐列保留")
 
     # D2:把 POLICY-FILTERED CANDIDATE 缺少的每個 approved-main 列逐字補回(保留 + 回報)。
     # 涵蓋 X2(reject-remove)與所有未註冊的 upstream 消失;逐字複製 main 列 → 保有其

@@ -577,16 +577,27 @@ def main():
             check(False, f"base ref {args.base} 無法解析,或其 tree 讀取失敗 → fail-closed"
                          f"(不得把 git 失敗誤當首次引入而略過漂移/disposition 強制)")
         elif gen_state == "absent":
-            print(f"note: {args.base} 無 {GENERATED}(ref 可讀),略過漂移閘門(首次引入)")
-            # 首次 catalog 引入(base 無 generated):無 base 目錄可比,略過漂移/分離/D2(無 base 列可保護,
-            # D2 移除對空 base 恆真;首次引入必然「變更」catalog,bundling 無從分離)。但若此 PR 同時引入
-            # worktree registry,仍對「本次候選 catalog」驗證其相容性(fail-closed;B2「missing base catalog」案):
-            # 擋住與自身 catalog 矛盾的 disposition(hold/reject-remove 目標缺、reject-add 目標在自身 catalog)。
-            disp_wt0 = load_worktree_dispositions()
-            if disp_wt0 is not None and new_entries is not None and (
-                    disp_wt0["reject_adds"] or disp_wt0["reject_removes"] or disp_wt0["holds"]):
-                enforce_dispositions(new_entries, new_entries, dict(disp_wt0, active=True))
-                policy_validated = True
+            # Gate 3 B-A:base 宣告了 owner registry 卻缺少 approved generated catalog ⇒ 不一致 base;不得當
+            #   「首次引入」略過強制(否則政策存在卻全無可綁定基準而靜默放行)。真正的首次引入時 registry
+            #   亦應缺席(owner 裁定:base catalog 與 registry「兩者皆缺」可保留既有行為)。
+            reg_state = git_path_state(args.base, DISPOSITIONS)
+            if reg_state == "error":
+                check(False, f"base ref {args.base} 的 {DISPOSITIONS} tree 讀取失敗 → fail-closed"
+                             f"(不得把 git 失敗誤當首次引入)")
+            elif reg_state == "present":
+                check(False, f"base 不一致:{args.base} 存在 owner registry({DISPOSITIONS})卻缺少 {GENERATED} "
+                             f"(政策宣告無可綁定的 approved catalog)→ fail-closed(非首次引入)")
+            else:
+                print(f"note: {args.base} 無 {GENERATED}(ref 可讀),略過漂移閘門(首次引入)")
+                # 首次 catalog 引入(base 無 generated 亦無 registry):無 base 目錄可比,略過漂移/分離/D2(無 base
+                # 列可保護,D2 移除對空 base 恆真;首次引入必然「變更」catalog,bundling 無從分離)。但若此 PR
+                # 同時引入 worktree registry,仍對「本次候選 catalog」驗證其相容性(fail-closed;B2「missing
+                # base catalog」案):擋住與自身 catalog 矛盾的 disposition。
+                disp_wt0 = load_worktree_dispositions()
+                if disp_wt0 is not None and new_entries is not None and (
+                        disp_wt0["reject_adds"] or disp_wt0["reject_removes"] or disp_wt0["holds"]):
+                    enforce_dispositions(new_entries, new_entries, dict(disp_wt0, active=True))
+                    policy_validated = True
         else:  # present
             old_raw = git_show(args.base, GENERATED)
             if old_raw is None:
@@ -601,16 +612,23 @@ def main():
                     disp_wt = load_worktree_dispositions()      # 工作樹政策(僅供 separation 偵測)
                     # policy_changed:語意政策簽章差異(active 強制語意;_comment/審計欄不計;superseded 自然反映)
                     policy_changed = _policy_sig(disp_base) != _policy_sig(disp_wt)
+                    # Gate 3 B-B2:registry 檔案「存在性」是與 active-policy 簽章相異的分離訊號(owner:presence
+                    #   must remain distinct from signature equality)。引入 registry 檔(即使語意為空、簽章等同
+                    #   bootstrap ⇒ 不觸發 active 強制)本身即「政策面」變更,不得與 catalog 變更同 PR;簽章僅驅動
+                    #   強制,存在性僅驅動分離,兩者相異。
+                    registry_introduced = (git_path_state(args.base, DISPOSITIONS) == "absent") and disp_wt is not None
+                    policy_surface_changed = policy_changed or registry_introduced
                     # catalog_changed:generated 或 curated 的解析內容相對 base 變動(語意,非 byte)
                     try:
                         base_cur = json.loads(git_show(args.base, CURATED) or b"null")
                     except ValueError:
                         base_cur = None
                     catalog_changed = (old_entries != new_entries) or (base_cur != cur_entries)
-                    # B1 分離:policy 與 catalog 變更不得同 PR(擋「新增 disposition + 相矛盾 catalog」同 commit)。
-                    if policy_changed and catalog_changed:
-                        check(False, "B1 分離違規:同一 PR 同時變更 owner policy(registry)與 pricing catalog "
-                                     "(generated/curated)→ 請拆成獨立的 policy PR 與 catalog PR"
+                    # B1 分離:policy 面(簽章變更 或 registry 檔首次引入)與 catalog 變更不得同 PR
+                    #   (擋「新增/引入 disposition 檔 + 相矛盾 catalog」同 commit)。
+                    if policy_surface_changed and catalog_changed:
+                        check(False, "B1 分離違規:同一 PR 同時變更 owner policy(registry 內容變更或檔案引入)與 "
+                                     "pricing catalog(generated/curated)→ 請拆成獨立的 policy PR 與 catalog PR"
                                      "(policy 變更不得夾帶 catalog 變更,反之亦然)")
                     # base-ref 政策一律強制(catches weaken+smuggle;inactive/bootstrap ⇒ noop)。
                     enforce_dispositions(old_entries, new_entries, disp_base)
