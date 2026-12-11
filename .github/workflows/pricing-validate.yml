@@ -21,6 +21,7 @@ on:
       - 'Sources/UsageCore/Resources/model-prices*.json'
       - 'Scripts/validate-price-list.py'
       - 'Scripts/pricing-drift-allowlist.json'
+      - 'Scripts/pricing-owner-dispositions.json'
       - '.github/workflows/pricing-validate.yml'
   push:
     branches: [main]
@@ -28,6 +29,7 @@ on:
       - 'Sources/UsageCore/Resources/model-prices*.json'
       - 'Scripts/validate-price-list.py'
       - 'Scripts/pricing-drift-allowlist.json'
+      - 'Scripts/pricing-owner-dispositions.json'
       - '.github/workflows/pricing-validate.yml'
 
 jobs:

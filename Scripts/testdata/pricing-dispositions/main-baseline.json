@@ -1,0 +1,118 @@
+[
+  {
+    "providerId": "antigravity",
+    "modelId": "gemini-4-carbon",
+    "displayName": "Gemini 4 Carbon",
+    "inputPerMillion": 0.5,
+    "outputPerMillion": 1.5,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "antigravity",
+    "modelId": "gemma-3-27b-it",
+    "displayName": "Gemma 3 27B",
+    "inputPerMillion": 0.08,
+    "outputPerMillion": 0.35,
+    "cacheReadPerMillion": 0.04,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "antigravity",
+    "modelId": "gemma-3-4b-it",
+    "displayName": "Gemma 3 4B",
+    "inputPerMillion": 0.05,
+    "outputPerMillion": 0.1,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "antigravity",
+    "modelId": "gemma-4-26b-a4b-it",
+    "displayName": "Gemma 4 26B A4B",
+    "inputPerMillion": 0.0675,
+    "outputPerMillion": 0.225,
+    "cacheReadPerMillion": 0.0375,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "codex",
+    "modelId": "gpt-5.6",
+    "displayName": "GPT-5.6",
+    "inputPerMillion": 1.25,
+    "outputPerMillion": 10.0,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "codex",
+    "modelId": "gpt-oss-120b",
+    "displayName": "GPT-OSS 120B",
+    "inputPerMillion": 0.15,
+    "outputPerMillion": 0.6,
+    "cacheReadPerMillion": 0.075,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "codex",
+    "modelId": "gpt-oss-20b",
+    "displayName": "GPT-OSS 20B",
+    "inputPerMillion": 0.03,
+    "outputPerMillion": 0.13,
+    "cacheReadPerMillion": 0.03,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "codex",
+    "modelId": "gpt-oss-safeguard-20b",
+    "displayName": "GPT-OSS Safeguard 20B",
+    "inputPerMillion": 0.075,
+    "outputPerMillion": 0.3,
+    "cacheReadPerMillion": 0.0375,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "grok-code",
+    "modelId": "grok-build-0.1",
+    "displayName": "Grok Build 0.1",
+    "inputPerMillion": 1.0,
+    "outputPerMillion": 2.0,
+    "cacheReadPerMillion": 0.2,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  },
+  {
+    "providerId": "grok-code",
+    "modelId": "grok-stable-1",
+    "displayName": "Grok Stable 1",
+    "inputPerMillion": 1.5,
+    "outputPerMillion": 3.0,
+    "currency": "USD",
+    "effectiveFrom": "2026-01-01",
+    "source": "test-baseline",
+    "userOverride": false
+  }
+]
