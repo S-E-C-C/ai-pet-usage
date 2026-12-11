@@ -133,7 +133,8 @@ final class GrokQuotaChecker {
         // app 版本變更後自動 probe 一次,或 toggle off→on 的手動 re-enable[policy 已重置])。
         // 版本身分用 AppVersionInfo.displayVersion(release build = 完整 canonical 顯示版號,每個 prerelease
         // 迭代都不同;純數字的 CFBundleShortVersionString 在 beta.1 → beta.2 間不變,會讓「版本變了」偵測失效)。
-        let currentVersion = AppVersionInfo.current.displayVersion ?? "dev"
+        let currentVersion = GrokKillIdentity.current(info: AppVersionInfo.current,
+                                                      executableModified: Self.executableModifiedDate())
         var reactivationProbe = false
         // 重啟 hydrate(r2 P7):persisted kill + in-memory 未 killed(新 policy)——
         // 手動 re-enable(off→on)→ probe 一次;同版本且非手動 → 恢復凍結零外呼;
@@ -268,6 +269,15 @@ final class GrokQuotaChecker {
         } catch {
             return Task.isCancelled ? nil : .networkError   // 錯誤內文刻意不保留(封閉詞彙)
         }
+    }
+
+    private static func executableModifiedDate() -> Date? {
+        guard let url = Bundle.main.executableURL?.resolvingSymlinksInPath(),
+              let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+              let date = values.contentModificationDate,
+              date.timeIntervalSince1970.isFinite,
+              date.timeIntervalSince1970 > 0 else { return nil }
+        return date
     }
 
     // MARK: - auth 檔(每次抓取時 stat/讀;不監看、不快取、永不寫)

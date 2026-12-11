@@ -64,14 +64,17 @@ public enum JSONLScanner {
     /// 列出目錄底下(遞迴)符合副檔名的檔案與其大小。
     /// 列出目錄底下(遞迴)符合副檔名的檔案與其大小,並回報**列舉是否完整**(契約 E / codex C8:
     /// 列舉失敗回 `complete:false`,呼叫端據此標記掃描不完整,避免把「暫時讀不到子樹」當成「無資料」而刪歷史)。
-    public static func listFiles(root: URL, pathExtension: String) -> (files: [(url: URL, size: Int64)], complete: Bool) {
+    public static func listFiles(root: URL, pathExtension: String,
+                                 includeHiddenFiles: Bool = false) -> (files: [(url: URL, size: Int64)], complete: Bool) {
         let fm = FileManager.default
         var complete = true
+        var opts: FileManager.DirectoryEnumerationOptions = []
+        if !includeHiddenFiles { opts.insert(.skipsHiddenFiles) }
         // errorHandler:列舉中途任一 entry 失敗(權限/TCC/斷掉的 symlink 目標…)→ 標記不完整並繼續。
         // 沒有 errorHandler 的變體會**靜默跳過**失敗項 → 部分清單被當成完整 → reindex 誤刪「從未被列舉」
         // 的子樹歷史(契約 E / codex C8:內容掃描失敗有標,但「從未列到」原本沒標——grok 實作審查 MUST-FIX)。
         guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-                                     options: [.skipsHiddenFiles],
+                                     options: opts,
                                      errorHandler: { _, _ in complete = false; return true }) else {
             return ([], false)
         }
@@ -86,5 +89,32 @@ public enum JSONLScanner {
             out.append((url, Int64(values.fileSize ?? 0)))
         }
         return (out, complete)
+    }
+
+    /// Returns whether the listFiles filters find a matching regular file, stopping at the first match.
+    static func containsFile(root: URL, pathExtension: String,
+                                    includeHiddenFiles: Bool = false,
+                                    where match: (URL) -> Bool) -> Bool {
+        let fm = FileManager.default
+        var found = false
+        autoreleasepool {
+            var opts: FileManager.DirectoryEnumerationOptions = []
+            if !includeHiddenFiles { opts.insert(.skipsHiddenFiles) }
+            guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+                                         options: opts,
+                                         errorHandler: { _, _ in true }) else {
+                return
+            }
+            for case let url as URL in en {
+                guard url.pathExtension == pathExtension else { continue }
+                guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]) else { continue }
+                guard values.isRegularFile == true else { continue }
+                if match(url) {
+                    found = true
+                    break
+                }
+            }
+        }
+        return found
     }
 }

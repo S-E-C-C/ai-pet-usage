@@ -131,7 +131,7 @@ final class VersionIdentityWiringGuardTests: XCTestCase {
     /// The Grok kill marker compares AppVersionInfo.displayVersion (changes per prerelease iteration).
     func testGrokKillMarkerUsesDisplayVersion() throws {
         let text = try source("Sources/AIPetUsage/GrokQuotaChecker.swift")
-        XCTAssertTrue(text.contains("let currentVersion = AppVersionInfo.current.displayVersion ?? \"dev\""))
+        XCTAssertTrue(text.contains("GrokKillIdentity.current"))
         XCTAssertTrue(text.contains("killedAtVersion.set(currentVersion)"))
     }
 

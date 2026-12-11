@@ -74,7 +74,7 @@ public final class UsageLedger {
     /// 事件欄位駐留(低基數欄位共用緩衝;id/timestamp/tokens 原樣)。
     private func interned(_ e: UsageEvent) -> UsageEvent {
         var e = e
-        e.providerId = intern(e.providerId) ?? e.providerId
+        e.providerId = intern(UsageEvent.canonicalProviderId(e.providerId)) ?? e.providerId
         e.accountId = intern(e.accountId)
         e.projectId = intern(e.projectId)
         e.projectName = intern(e.projectName)
@@ -141,6 +141,32 @@ public final class UsageLedger {
         return d
     }
 
+    /// Contract: returned ranges produce exactly the non-empty LF-delimited slices of `data`.
+    static func lineRanges(in data: Data) -> [Range<Data.Index>] {
+        guard !data.isEmpty else { return [] }
+        let start = data.startIndex
+        let count = data.count
+        return data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return [] }
+            var ranges: [Range<Data.Index>] = []
+            var pos = 0
+            while pos < count {
+                let searchStart = baseAddress.advanced(by: pos)
+                if let newline = memchr(searchStart, 0x0A, count - pos) {
+                    let newlineOffset = baseAddress.distance(to: newline)
+                    if pos < newlineOffset {
+                        ranges.append((start + pos)..<(start + newlineOffset))
+                    }
+                    pos = newlineOffset + 1
+                } else {
+                    ranges.append((start + pos)..<(start + count))
+                    break
+                }
+            }
+            return ranges
+        }
+    }
+
     /// 讀入帳本。三態:不存在(空帳本合法)、存在但 I/O 失敗(unreadable→poisoned)、
     /// 內容已收尾/中段行損壞(malformed→poisoned)。尾端未收尾片段(部分 append)可容忍。
     private func load() {
@@ -184,19 +210,20 @@ public final class UsageLedger {
         let decoder = Self.ledgerLineDecoder()   // v3.3:typed membership ≡ removal classifier
         var loaded: [UsageEvent] = []
         var firstDecodeError: Error?
-        let lines = data.split(separator: 0x0A, omittingEmptySubsequences: true)
-        loaded.reserveCapacity(lines.count)
-        ids.reserveCapacity(lines.count)
-        for line in lines {
+        let ranges = Self.lineRanges(in: data)
+        loaded.reserveCapacity(ranges.count)
+        ids.reserveCapacity(ranges.count)
+        for r in ranges {
+            let line = data.subdata(in: r)
             do {
-                let e = try decoder.decode(UsageEvent.self, from: Data(line))
+                let e = try decoder.decode(UsageEvent.self, from: line)
                 if ids.insert(e.id).inserted { loaded.append(interned(e)) }
             } catch {
                 // 零星無法解碼行(部分 append 的斷尾/斷頭)容忍——維持既有「斷尾→續寫復原」;僅記首錯。
                 if firstDecodeError == nil { firstDecodeError = error }
                 // #48 MF3 clearing twin:decoder 拒收但仍是完整 JSON 且能抽出 stable id 的行 ⇒ 保留
                 // 為 collision-reserved(斷尾片段抽不出 id ⇒ 自然不納入,維持既有 torn-tail 容忍)。
-                if let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                if let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                    let rid = obj["id"] as? String {
                     reservedRawIDs.insert(rid)
                     // v3.3 §1b O4 arm:同一 raw-only 界定(有 stable id)之下提取 providerId
