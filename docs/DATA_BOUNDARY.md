@@ -18,8 +18,8 @@ Columns:
 | opencode `auth.json` → the `openrouter` API key (only while the **opt-in** credits monitor is on) | Narrow ‡ | No | No | No | **Only** as the `Authorization` header to `openrouter.ai` (HTTPS, redirects refused) |
 | OpenRouter credit totals (purchased / used / derived remaining) | Received from openrouter.ai (opt-in) | No — memory only | No | No | Received only; never re-sent |
 | Grok CLI `auth.json` → the session token (only while the **opt-in** Grok quota card is on; *Phase 1, shipped* §) | Narrow § | No | No | No | **Only** as auth headers to `cli-chat-proxy.grok.com` (HTTPS, redirects refused) |
-| Codex `auth.json` → the access token + account id (only while the **opt-in** Codex usage card is on; *Phase 1, approved ahead of implementation* §) | Narrow § | No | No | No | **Only** as the `Authorization` header to `chatgpt.com` (HTTPS, redirects refused) |
-| Grok / Codex quota, credits & plan responses (received) | Received (opt-in) | No — memory only; **exception:** Codex official rate-limit readings fold into the existing "Limit percentages" row (`limits-state.json`) above | No | No | Received only; never re-sent |
+| Grok quota response (received) | Received (opt-in); only its HTTP status and format are checked, nothing extracted | No | No | No | Received only; never re-sent |
+| Codex limit replies from the local `codex app-server` helper | Received over local stdio when Codex is enabled (default) and the Codex CLI is installed | Only percentages, window lengths, reset times and the sanitized plan, as the "Limit percentages" and "Plan" rows | As those rows | As those rows | Not sent by the app (received from the helper over local stdio; this inventory does not describe the helper's own traffic — see "Local helper") |
 | Per-event **token counts** (usage) | Yes | `ledger.jsonl` | Yes | Yes | **No** |
 | **Full local paths** — cwd/`projectId`, `sourcePath`, scan-state keys, export folder | Yes | `ledger.jsonl`, `scan-state.json`, `settings.json` (export folder), LaunchAgent | **No** (basename only) | **No** | **No** |
 | Project **names** (basename, redacted) | Derived | `ledger.jsonl` (shown redacted) | Yes | No | **No** |
@@ -50,29 +50,25 @@ environment variable is deliberately ignored by the app (it could silently selec
 the opencode login being monitored). Disabling the toggle cancels in-flight work and clears the in-memory
 credit snapshot. Errors render from a fixed closed vocabulary — never raw error/response text.
 
-§ **The Grok/Codex token reads, precisely (Phase 1 amendment — approved ahead of
-implementation; each lands only behind its own default-off toggle).** Same reviewed pattern as
+§ **The Grok token read, precisely (shipped behind its own default-off toggle).** Same reviewed pattern as
 the opencode key (‡): read only while that provider's opt-in card is enabled, only at request
 time; the file is refused above 1 MB; only the single documented field(s) are **decoded**
 (Grok: the nested `key` session token — plus `expires_at`, used only to deterministically pick the
-active account — from the `issuer::account` entries of `~/.grok/auth.json`, honoring `GROK_HOME`; Codex:
-`tokens.access_token` + `account_id` from `~/.codex/auth.json`, honoring `CODEX_HOME`) — no
+active account — from the `issuer::account` entries of `~/.grok/auth.json`, honoring `GROK_HOME`) — no
 other entry is ever materialized. The token lives only inside the single fetch, goes out only
 as auth headers to the one hardcoded HTTPS host per provider (all redirects refused), and is
 never persisted, logged, exported, displayed, or placed in a URL/process argument. The app
 performs **zero token lifecycle management**: it never refreshes or writes back a token (Grok's
 refresh rotates the refresh token and would log the user's CLI out); a 401 only renders a fixed
 "run `<cli>` once to re-log in" prompt. After a 401, no further network call is made until the
-credential file's mtime/size changes or the user manually refreshes. `account_id` exists only
-in the memory of a single request — never persisted, shown, or exported. Provider env vars
+credential file's mtime/size changes or the user manually refreshes. Provider env vars
 (e.g. `XAI_API_KEY`) are deliberately ignored, same rationale as `OPENROUTER_API_KEY`.
 Disabling a toggle cancels in-flight work and clears that provider's in-memory snapshot.
 Errors render from the fixed closed vocabulary — never raw error/response text.
 
-### Network egress (four opt-in calls, all off by default; two shipped + two approved for Phase 1)
+### Network egress (three app-direct calls, each optional; none sends usage data)
 
-1. The **opt-in** GitHub Releases update check (Settings → General; a manual "Check for Updates…" makes the
-   same request). Its request body/query carries **no usage data**; the headers the app sets are
+1. The GitHub Releases update check (Settings → General): **automatic** checking is off by default; a manual "Check for Updates…" is always available and makes the same request. Its request body/query carries **no usage data**; the headers the app sets are
    `User-Agent: AIPetUsage/<app-version>` and `Accept: application/vnd.github+json` (the GitHub API media
    type) — no OS, no usage.
 2. The **opt-in** OpenRouter credits check (Settings → Providers): `GET https://openrouter.ai/api/v1/credits`
@@ -80,20 +76,17 @@ Errors render from the fixed closed vocabulary — never raw error/response text
    `Accept: application/json`, and `User-Agent: AIPetUsage/<app-version>` — no usage data, no OS string. The
    response (credit totals) stays in memory and is never re-sent, persisted, or exported. Hardcoded HTTPS
    host, system TLS trust; no certificate pinning.
-3. *(Phase 1, shipped)* The **opt-in** Grok quota check:
+3. The **opt-in** Grok quota check:
    `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits` on the same ~15-minute/manual cadence,
-   auth headers from the Grok CLI login (§ above) — no usage data sent. Response (usage %, period, plan)
-   is memory-only.
-4. *(Phase 1, approved ahead of implementation)* The **opt-in** Codex usage check:
-   `GET https://chatgpt.com/backend-api/wham/usage` on the same cadence, `Authorization` from the Codex
-   CLI login (§ above) — no usage data sent. Credits/plan stay memory-only; official rate-limit readings
-   feed the existing LimitEngine and its persisted `limits-state.json` (an already-allowed class). The
-   read-only reset-credits display may share this call's auth; a credit-**consuming** endpoint is never
-   called.
+   auth headers from the Grok CLI login (§ above) — no usage data sent. Only the reply's HTTP status and format are checked. Today no percentage, period, or plan is extracted or shown — a recognized reply shows "no usage data", and other results show a fixed status line (for example, login expired or rate limited) — and nothing from the reply is saved.
 
 As with any HTTPS request over the system's standard networking, the contacted host also sees ordinary
-connection metadata (e.g. IP) and any system-managed headers. Beyond the four opt-in calls listed above, the app contacts
-no other host; the bundled price list is generated offline — the pricing pipeline never runs at runtime.
+connection metadata (e.g. IP) and any system-managed headers. Beyond the three calls listed above, the app itself contacts
+no other host; the bundled price list is generated offline — the pricing pipeline never runs at runtime. The Codex helper is a separate program from your installed Codex CLI and is outside this list.
+
+### Local helper (Codex official limits — not a network call by the app)
+
+When the Codex provider is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local helper (`codex app-server`) at most about once a minute to read your official Codex rate limits. From its reply the app keeps only the 5-hour and weekly limit percentages, the window lengths that tell those two apart, their reset times, and a sanitized plan label, stored with your other limit readings. The helper is a program from your installed Codex CLI, not part of this app; this document does not describe the helper's own behavior. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes.
 
 ### Not share-hardened
 
@@ -110,7 +103,7 @@ default HTML report — those are the paste-hardened artifacts.
 A change may not move a **No** to **Yes** in the *HTML report*, *`aipet diag`*, or *Network* columns without
 review — that is the boundary this file exists to protect. Message content must stay **No** everywhere, and
 auth material stays **No** everywhere except the reviewed credential rows above (the opencode key ‡ and the
-Phase-1 Grok/Codex tokens §): each may appear **only** as auth headers of its own opt-in request to its one
+Grok token §): each may appear **only** as auth headers of its own opt-in request to its one
 hardcoded host, never in storage, reports, diagnostics, or any other host. "Usage token counts" (allowed in ledger/report/diag) are **not** the same as
 "auth tokens / keys". See [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
 [`ADAPTER_CONTRACT.md`](ADAPTER_CONTRACT.md).

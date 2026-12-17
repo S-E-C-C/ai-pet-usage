@@ -165,9 +165,9 @@ This machine's CommandLineTools installation has two version-mismatch defects (a
 ## 🛡️ Privacy — local-first by default
 
 - ✅ Reads only known local usage files or user-configured paths.
-- 🚫 Does not upload usage data. Two optional network calls exist, each opt-in and off by default: the update check (Settings → General) asks GitHub for the latest version, and the OpenRouter credits check (Settings → Providers) asks openrouter.ai for your prepaid balance — neither sends usage data.
+- 🚫 Does not upload usage data. The app itself makes three kinds of optional network check, and none sends usage data: the GitHub update check (automatic checking is off by default; you can also check manually at any time — Settings → General), and the OpenRouter credits and Grok quota checks (opt-in, off by default — Settings → Providers). Separately, when Codex is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local `codex app-server` helper to read your Codex limits. The full per-integration boundary is in `docs/DATA_BOUNDARY.md`.
 - 🚫 Does not require account credentials — no app account, no login. (The optional OpenRouter credits monitor reuses the key opencode already stored, only as a request header; the app never asks you for a credential.)
-- 💬 Every permission prompt explains why it is needed.
+- 💬 macOS may ask for notification permission when the app starts (notifications are on by default); you can turn notifications off in Settings → General.
 - 🧩 Provider adapters stay isolated, so data-source changes do not affect the pet engine.
 
 See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA_BOUNDARY.md`](docs/DATA_BOUNDARY.md) for the per-data-class checklist of where each thing can (and can't) go.

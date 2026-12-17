@@ -243,7 +243,7 @@ struct DataHealthSettings: View {
             } header: {
                 Text("Where every number comes from")
             } footer: {
-                Text("Each dashboard number is traceable to one of these sources. Local logs are read on this Mac only. Network sources are the opt-in OpenRouter credits and Grok quota checks (Providers tab, both off by default). A degraded source never blanks the rest of the dashboard.")
+                Text("Each dashboard number is traceable to one of these sources. Local logs are read on this Mac only. Network sources are the opt-in OpenRouter credits and Grok quota checks (Providers tab, both off by default); Codex official limits come from the Codex CLI's local helper when Codex is enabled and the Codex CLI is installed. A degraded source never blanks the rest of the dashboard.")
                     .font(Theme.FontScale.note)
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -396,7 +396,7 @@ struct ProviderSettings: View {
 
             // Grok 官方額度(F3;opt-in;boundary #73 —— 揭露文案說清楚讀什麼、送哪裡)。
             Section("Grok quota (official)") {
-                Toggle("Show Grok credit usage (grok CLI)", isOn: Binding(
+                Toggle("Show Grok quota (grok CLI)", isOn: Binding(
                     get: { model.settings.grokQuotaEnabled },
                     set: { v in model.updateSettings { $0.grokQuotaEnabled = v } }
                 ))
@@ -405,13 +405,13 @@ struct ProviderSettings: View {
                 ~/.grok/auth.json (or $GROK_HOME/auth.json; an issuer→account store read as bytes, from \
                 which only the nested "key" field — plus its expiry, to pick the active account — is \
                 decoded, never the refresh token or profile fields) and asks \
-                https://cli-chat-proxy.grok.com for your credit usage and reset time — about every \
+                https://cli-chat-proxy.grok.com/v1/billing?format=credits — about every \
                 15 minutes and on manual Refresh. The token is sent only to that host as auth \
                 headers over HTTPS (system TLS, redirects refused) and is never stored, logged, \
                 exported, displayed, or refreshed — if it expires (401), the app only shows a \
                 "run grok once to re-log in" hint and stops calling until the credential file \
-                changes or you press Refresh. Quota responses stay in memory (only this toggle and a \
-                format-protection marker are saved in settings — never the token or quota). Source health appears under Data Health as its \
+                changes or you press Refresh. Only the reply's HTTP status and format are checked: today no \
+                percentage, period, or plan is extracted or shown (a recognized reply shows \"no usage data\"), and nothing from the reply is saved (only this toggle and a format-protection marker are saved in settings — never the token). Source health appears under Data Health as its \
                 own row, separate from Grok local logs.
                 """)
                     .font(.caption).foregroundStyle(.secondary)
@@ -657,8 +657,8 @@ struct DataPrivacySettings: View {
             }
             Section("Privacy") {
                 Text("""
-                • Usage data is parsed and stored only on this Mac and is never uploaded — no telemetry, no account login. Up to four optional network integrations exist, each opt-in and off by default: a GitHub version check for updates (Settings → General), an OpenRouter credit-balance check and a Grok quota check (Settings → Providers), and an upcoming Codex usage check. None of them sends usage data.
-                • Only token counts, model IDs, project paths, timestamps, and rate-limit numbers are read — never prompts or message contents. Each enabled monitor additionally reads one credential narrowly — the OpenRouter key from opencode's auth.json, or the Grok session token from ~/.grok/auth.json — used only as its request's auth headers and never stored or shown.
+                • Usage data is parsed and stored only on this Mac and is never uploaded — no telemetry, no account login. The app itself makes three kinds of optional network check: a GitHub version check for updates (automatic checking is off by default; you can also check manually — Settings → General), and an OpenRouter credit-balance check and a Grok quota check (opt-in, off by default — Settings → Providers). None of them sends usage data. When Codex is enabled (the default) and the Codex CLI is installed, the app also starts the Codex CLI's local helper to read your Codex limits; the helper is part of the Codex CLI, and this list does not describe its own behavior.
+                • Only usage metadata is read — token counts, model IDs, project paths, timestamps, rate-limit numbers, plan/tier labels, and costs a tool records itself — never prompts or message contents. Each enabled monitor additionally reads one credential narrowly — the OpenRouter key from opencode's auth.json, or the Grok session token from ~/.grok/auth.json — used only as its request's auth headers and never stored or shown.
                 • HTML reports are local files and redact full project paths by default.
                 """)
                 .font(.caption)

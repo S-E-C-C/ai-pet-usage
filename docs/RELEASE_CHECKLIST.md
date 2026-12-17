@@ -97,7 +97,7 @@ hard blocker:
 - `Scripts/swiftpm.sh run usagecore-tests` red, or `build-app.sh` / `codesign --verify` fails → blocker.
 - The pet is unusable in the default mode (can't be dragged, can't be interacted with) → blocker.
 - The signed artifact can't be opened on a clean, **unmanaged** supported Mac via the documented
-  first-launch step (xattr → Open Anyway). *Managed Macs may block Gatekeeper overrides by policy — that is
+  first-launch step (try to open the app, then System Settings → Privacy & Security → **Open Anyway**, as in the README). *Managed Macs may block Gatekeeper overrides by policy — that is
   not a beta blocker; test on an unmanaged machine.*
 
 Anything tracked with the `beta-blocker` GitHub label must be closed (or explicitly waived by the owner with
