@@ -11,6 +11,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
     public let displayName = "Claude Code"
 
     private let candidateRoots: [URL]
+    /// Shared by copies of this adapter, so the app-lifetime production adapter skips re-walking unchanged trees.
+    private let listingCache: FileListingCache
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -30,6 +32,14 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
     public let planConfigFiles: [URL]
 
     public init(roots: [URL]? = nil, statuslineFiles: [URL]? = nil, planConfigFiles: [URL]? = nil) {
+        self.init(roots: roots, statuslineFiles: statuslineFiles, planConfigFiles: planConfigFiles,
+                  listingCache: FileListingCache(pathExtension: "jsonl", includeHiddenFiles: false,
+                                                 include: { _ in true }))
+    }
+
+    init(roots: [URL]? = nil, statuslineFiles: [URL]? = nil, planConfigFiles: [URL]? = nil,
+         listingCache: FileListingCache) {
+        self.listingCache = listingCache
         self.planConfigFiles = planConfigFiles ?? Self.defaultConfigFiles()
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let roots {
@@ -102,7 +112,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         var complete = true   // 契約 E:列舉或任一檔內容讀取失敗 → 不完整(不得取代切片)
 
         for root in roots {
-            let listing = JSONLScanner.listFiles(root: root, pathExtension: "jsonl")
+            let listing = listingCache.lookup(root: root)
             if !listing.complete { complete = false }
             for (url, size) in listing.files {
                 let key = url.path

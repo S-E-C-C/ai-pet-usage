@@ -26,6 +26,8 @@ public struct GrokCodeAdapter: ProviderAdapter {
     public let displayName = "Grok Code"
 
     private let candidateRoots: [URL]
+    /// Shared by copies of this adapter, so the app-lifetime production adapter skips re-walking unchanged trees.
+    private let listingCache: FileListingCache
     /// 訂閱方案標籤來源:`<grokHome>/logs/unified.jsonl` 尾端的 billing 行(可注入供測試)。
     private let billingLogFiles: [URL]
     public var roots: [URL] {
@@ -33,6 +35,13 @@ public struct GrokCodeAdapter: ProviderAdapter {
     }
 
     public init(roots: [URL]? = nil, billingLogFiles: [URL]? = nil) {
+        self.init(roots: roots, billingLogFiles: billingLogFiles,
+                  listingCache: FileListingCache(pathExtension: "jsonl", includeHiddenFiles: false,
+                                                 include: GrokCodeAdapter.isUpdatesLog))
+    }
+
+    init(roots: [URL]? = nil, billingLogFiles: [URL]? = nil, listingCache: FileListingCache) {
+        self.listingCache = listingCache
         // GROK_HOME 存在時「取代」整個 ~/.grok 根目錄(工作階段在 $GROK_HOME/sessions)。
         let home = FileManager.default.homeDirectoryForCurrentUser
         let grokHome = ProcessInfo.processInfo.environment["GROK_HOME"]
@@ -40,6 +49,8 @@ public struct GrokCodeAdapter: ProviderAdapter {
         self.candidateRoots = roots ?? [grokHome.appendingPathComponent("sessions")]
         self.billingLogFiles = billingLogFiles ?? [grokHome.appendingPathComponent("logs/unified.jsonl")]
     }
+
+    static func isUpdatesLog(_ url: URL) -> Bool { url.lastPathComponent == "updates.jsonl" }
 
     /// 內建預設候選(**真實 home**,與 GROK_HOME 無關)。
     static func builtinRoots() -> [(url: URL, label: String)] {
@@ -79,11 +90,11 @@ public struct GrokCodeAdapter: ProviderAdapter {
         let decoder = JSONDecoder()
 
         for root in roots {
-            let listing = JSONLScanner.listFiles(root: root, pathExtension: "jsonl")
+            let listing = listingCache.lookup(root: root)
             if !listing.complete { complete = false }
             for (url, size) in listing.files {
                 // 只掃 updates.jsonl;events.jsonl(生命週期)等其餘 JSONL 一律略過。
-                guard url.lastPathComponent == "updates.jsonl" else { continue }
+                guard Self.isUpdatesLog(url) else { continue }
                 let key = url.path
                 let mark = state.files[key]
                 if let mark, mark.size == size, mark.offset == size { continue } // 無新內容

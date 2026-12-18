@@ -265,6 +265,14 @@ runSuite("CodexListingCacheTests", [
     ("testCachedRefreshSequenceMatchesScannerListing", codexListingCache.testCachedRefreshSequenceMatchesScannerListing),
 ])
 
+let claudeGrokListingCache = ClaudeGrokListingCacheTests()
+runSuite("ClaudeGrokListingCacheTests", [
+    ("testClaudeQuietSecondRefreshSkipsWalk", claudeGrokListingCache.testClaudeQuietSecondRefreshSkipsWalk),
+    ("testGrokQuietSecondRefreshSkipsWalk", claudeGrokListingCache.testGrokQuietSecondRefreshSkipsWalk),
+    ("testClaudeRefreshSequenceMatchesScannerListing", claudeGrokListingCache.testClaudeRefreshSequenceMatchesScannerListing),
+    ("testGrokRefreshSequenceMatchesScannerListing", claudeGrokListingCache.testGrokRefreshSequenceMatchesScannerListing),
+])
+
 let agyStale = AntigravityStaleQuotaTests()
 runSuite("AntigravityStaleQuotaTests", [
     ("testPersistedSnapshotHiddenWhenOfficialFetchDisabled", agyStale.testPersistedSnapshotHiddenWhenOfficialFetchDisabled),
