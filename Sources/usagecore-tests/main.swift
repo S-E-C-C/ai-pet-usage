@@ -257,6 +257,14 @@ runSuite("AgyListingCacheTests", [
     ("testRefreshSequenceMatchesFreshListingSequence", agyListingCache.testRefreshSequenceMatchesFreshListingSequence),
 ])
 
+let codexListingCache = CodexListingCacheTests()
+runSuite("CodexListingCacheTests", [
+    ("testQuietSecondRefreshSkipsWalkAndIngestsNothing", codexListingCache.testQuietSecondRefreshSkipsWalkAndIngestsNothing),
+    ("testAppendIsIngestedWithoutRewalk", codexListingCache.testAppendIsIngestedWithoutRewalk),
+    ("testNewSessionDayMissesAndIsIngested", codexListingCache.testNewSessionDayMissesAndIsIngested),
+    ("testCachedRefreshSequenceMatchesScannerListing", codexListingCache.testCachedRefreshSequenceMatchesScannerListing),
+])
+
 let agyStale = AntigravityStaleQuotaTests()
 runSuite("AntigravityStaleQuotaTests", [
     ("testPersistedSnapshotHiddenWhenOfficialFetchDisabled", agyStale.testPersistedSnapshotHiddenWhenOfficialFetchDisabled),

@@ -30,8 +30,15 @@ enum S1FootprintReporter {
             try? await Task.sleep(nanoseconds: ns)
             let bytes = physFootprintBytes()
             let mb = Double(bytes) / 1_048_576.0
+            #if DEBUG
+            let buildConfig = "debug"
+            #else
+            let buildConfig = "release"
+            #endif
             let payload: [String: Any] = [
                 "scenario": "S1",
+                "build_config": buildConfig,
+                "binary_path": Bundle.main.executablePath ?? "",
                 "phys_footprint_bytes": bytes,
                 "phys_footprint_mb": mb,
                 "app_mode": "see settings.json",

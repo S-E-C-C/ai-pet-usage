@@ -28,10 +28,20 @@ Accuracy means: same events ingested as today, same totals for Today/Limits/Proj
 - **S1 RSS (local/CI):**
   ```bash
   bash Scripts/measure-s1-footprint.sh
-  S1_BUDGET_MB=100 bash Scripts/measure-s1-footprint.sh   # exit 1 if over budget
+  S1_BUDGET_MB=100 bash Scripts/measure-s1-footprint.sh   # release only: exit 1 if over, 2 if build/ledger metadata is missing
   ```
-  Requires a built `dist/AI Pet Usage.app` or SwiftPM `AIPetUsage`. Sets `AIPET_DATA_DIR` to a temp tree (monitor-only settings), writes JSON with `phys_footprint_mb`.
+  Uses `dist/AI Pet Usage.app` (release; `SKIP_APP_BUILD=0` rebuilds it) or falls back to a debug SwiftPM `AIPetUsage`. Sets `AIPET_DATA_DIR` to a temp tree (monitor-only settings); the ledger is filled from this machine's real provider logs. The JSON is kept in `checks/.artifacts/s1-footprint-<UTC>.json` (override with `S1_OUT_JSON`) and records `phys_footprint_mb`, `build_config` (the authority, not the binary's location), `binary_path`, `binary_sha256`, `binary_mtime`, `checkout_git_rev`, `checkout_git_dirty` (the checkout, not the binary's source), `ledger_event_lines` (`null` = no ledger file), `providers` (enabled, not necessarily contributing) and `fixture_seed` (`null` until a seeded fixture exists). With `SKIP_APP_BUILD=1` (default) an existing `dist/` bundle is measured as-is: compare `binary_mtime` with your last change, or pass `SKIP_APP_BUILD=0`. `S1_OUT_JSON` relative paths are taken from the repo root.
 - Pre-commit: `PRE_COMMIT_REVIEW=1 bash checks/precommit-review-gate.sh` — **gpt-6.1-sol** + **grok-4.7** authority.
+
+### Debug vs release targets
+
+| Build | What the number means | Budget |
+|-------|-----------------------|--------|
+| `build_config=debug` | Not authoritative (trend only) | `S1_BUDGET_MB` is **never enforced** (prints "not enforced", exit 0) |
+| `build_config=release` | The number the S1 target applies to | `S1_BUDGET_MB` enforced: exit 1 if over |
+| missing / unknown, or empty ledger | Measurement error (e.g. a bundle built before `build_config` existed) | exit 2 |
+
+Baseline (2026-12-18, release bundle, 12,150 ledger lines, four providers): **483 MB**, one run each on two builds (482 and 483 MB). Caveat: each run starts from an empty data dir, ingests every log and samples 10 s later, so this is cold ingest, not a steady-state "typical 30-day ledger", and may include ingest high-water memory. Even so, the gap to 100 MB is real on release, not a debug artifact. Earlier runs always fell back to debug because the script looked for the wrong binary name. CI must not set `S1_BUDGET_MB=100` until Track 3 lands (see `IMPROVEMENT_PLAN.md`).
 
 **Track 2 backlog:** `docs/TRACK-2-ingest.md`
 
