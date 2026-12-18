@@ -471,6 +471,20 @@ public final class LimitEngine {
                 //(與 testOldObservationsAreFullyInert 同向;fullReindex 為重建授權,不受此 gate)。
                 return current
             }
+            // Refresh-stamped re-read of the committed source line (only Grok sets sourceObservedAt: it re-reads
+            // its billing tail with observedAt = refresh time): only the stamp would move, so stay inert — an
+            // idle refresh must not rewrite limits-state, bump reconcileGeneration, or force a scan-state
+            // rewrite. Not while a candidate is pending (a later refresh must still confirm or cancel it), and
+            // not without a source time (display age then falls back to observedAt). Times compare as stored:
+            // limits-state.json keeps whole seconds and is reloaded every refresh, while billing ts carry ms.
+            if !fullReindex, stored?.pending == nil, current.pendingDecrease == nil,
+               let source = reading.sourceObservedAt,
+               Self.samePersistedInstant(source, current.sourceObservedAt),
+               reading.usedPercent == current.percent,
+               Self.samePersistedInstant(reading.resetsAt, current.resetsAt),
+               reading.windowMinutes <= 0 || reading.windowMinutes == current.windowMinutes {
+                return current
+            }
             if fullReindex {
                 current.corrected = reading.usedPercent < previous - 0.5
                 if current.corrected {
@@ -627,6 +641,16 @@ public final class LimitEngine {
                                         observedAt: observedAt, windowMinutes: reading.windowMinutes,
                                         count: 1)
         return current
+    }
+
+    /// Equal as persisted: `AtomicJSON` encodes `.iso8601`, which truncates to the whole second, so a fresh
+    /// sub-second time and its reloaded copy share the same floored second (and different seconds never match).
+    static func samePersistedInstant(_ a: Date?, _ b: Date?) -> Bool {
+        switch (a, b) {
+        case let (a?, b?): return a.timeIntervalSince1970.rounded(.down) == b.timeIntervalSince1970.rounded(.down)
+        case (nil, nil): return true
+        default: return false
+        }
     }
 
     private func isSameWindow(_ a: Date?, _ b: Date?) -> Bool {

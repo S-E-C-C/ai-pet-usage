@@ -1666,4 +1666,20 @@ runSuite("ProjectInspectorSelectionTests", [
     ("testRetainedNeverResurrects", projectInspectorSelection.testRetainedNeverResurrects),
 ])
 
+let grokIdle = GrokIdleRefreshTests()
+runSuite("GrokIdleRefreshTests", [
+    ("testIdenticalReReadIsUnchangedAndWritesNothing", grokIdle.testIdenticalReReadIsUnchangedAndWritesNothing),
+    ("testIncumbentReReadStillCancelsPendingWindow", grokIdle.testIncumbentReReadStillCancelsPendingWindow),
+    ("testIncumbentReReadStillCancelsPendingDecrease", grokIdle.testIncumbentReReadStillCancelsPendingDecrease),
+    ("testReadingStampedBeforeSkippedRefreshNowApplies", grokIdle.testReadingStampedBeforeSkippedRefreshNowApplies),
+    ("testIdleReReadKeepsWarningOkWhileGrokIsInUse", grokIdle.testIdleReReadKeepsWarningOkWhileGrokIsInUse),
+    ("testReReadWithoutSourceTimeStillAdvances", grokIdle.testReReadWithoutSourceTimeStillAdvances),
+    ("testSameSourceDifferentValueStillFolds", grokIdle.testSameSourceDifferentValueStillFolds),
+    ("testCrossSecondSourceOrResetStillFolds", grokIdle.testCrossSecondSourceOrResetStillFolds),
+    ("testResetDriftAndWindowLengthStillFold", grokIdle.testResetDriftAndWindowLengthStillFold),
+    ("testFullReindexOfIdenticalLineStillFolds", grokIdle.testFullReindexOfIdenticalLineStillFolds),
+    ("testReReadAcrossExpiryThenNewWindow", grokIdle.testReReadAcrossExpiryThenNewWindow),
+    ("testIdleCoordinatorRefreshRewritesNoStateFiles", grokIdle.testIdleCoordinatorRefreshRewritesNoStateFiles),
+])
+
 finishTestRun()
