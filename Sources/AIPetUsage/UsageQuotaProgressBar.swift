@@ -1,0 +1,65 @@
+import SwiftUI
+import PetCore
+
+/// Compact horizontal quota meter (OpenBot rail style): used % with warn/danger fill.
+struct UsageQuotaProgressBar: View {
+    var percent: Double?
+    var warn: Double = 80
+    var danger: Double = 99.5
+    var width: CGFloat? = 72
+    var height: CGFloat = 5
+
+    var body: some View {
+        Group {
+            if let percent {
+                GaugeBar(percent: percent, warn: warn, danger: danger)
+            } else {
+                Capsule().fill(.quaternary)
+            }
+        }
+        .frame(maxWidth: width == nil ? .infinity : nil)
+        .frame(width: width, height: height)
+        .opacity(percent == nil ? 0.35 : 1)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One labeled quota row: short label + bar + % (menu panel / Today compact cards).
+struct UsageQuotaMeterRow: View {
+    let label: String
+    var percent: Double?
+    var valueText: String?
+    var warn: Double = 80
+    var danger: Double = 99.5
+    var barWidth: CGFloat = 72
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(width: 28, alignment: .leading)
+                .lineLimit(1)
+            UsageQuotaProgressBar(percent: percent, warn: warn, danger: danger, width: barWidth)
+            Text(displayValue)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(valueColor)
+                .frame(width: 38, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+    }
+
+    private var displayValue: String {
+        if let valueText { return valueText }
+        guard let percent else { return "—" }
+        return "\(Int(percent.rounded()))%"
+    }
+
+    private var valueColor: Color {
+        guard let percent else { return .secondary }
+        let severity = UsageSeverity.of(percent: percent, warn: warn, danger: danger)
+        return severityColor(severity) ?? .primary
+    }
+}

@@ -53,8 +53,12 @@ struct DashboardRoot: View {
             TrendsView().tabItem { Label("Trends", systemImage: "chart.xyaxis.line") }.tag(DashboardTab.trends)
         }
         .frame(minWidth: 860, minHeight: 600)
-        .onAppear { model.dashboardOpened() }
+        .onAppear {
+            model.noteDashboardTab(tab, reload: false)
+            model.dashboardOpened()
+        }
         .onDisappear { model.dashboardClosed() }
+        .onChange(of: tab) { _, newTab in model.noteDashboardTab(newTab) }
         .toolbar {
             // macOS 26 玻璃工具列會把同一 ToolbarItemGroup 的項目合進一顆共用膠囊:
             // 「Refreshed just now」溢出膠囊寬、刷新中 spinner 與分享鈕黏成一團、
@@ -810,11 +814,16 @@ struct AntigravityQuotaGroupsView: View {
     }
 
     private func compactBucketRow(_ bucket: AntigravityQuotaBucket) -> some View {
-        HStack(spacing: 6) {
-            Text(bucket.windowMinutes == 300 ? "5h" : "weekly")
-                .frame(width: 46, alignment: .leading)
-                .foregroundStyle(Theme.textMuted)
-            Text(AntigravityQuotaDisplay.bucketSummary(bucket, fetchedAt: quota.fetchedAt, now: now))
+        let expired = AntigravityQuotaDisplay.isExpired(bucket, fetchedAt: quota.fetchedAt, now: now)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(bucket.windowMinutes == 300 ? "5h" : "weekly")
+                    .frame(width: 46, alignment: .leading)
+                    .foregroundStyle(Theme.textMuted)
+                Text(AntigravityQuotaDisplay.bucketSummary(bucket, fetchedAt: quota.fetchedAt, now: now))
+            }
+            UsageQuotaProgressBar(percent: expired ? nil : bucket.usedPercent, warn: warn, danger: danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -931,11 +940,16 @@ struct ClaudeProviderReportedLimitsView: View {
     }
 
     private func compactReportedRow(_ label: String, _ field: ReportedLimitField) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
-                .frame(width: 46, alignment: .leading)
-                .foregroundStyle(Theme.textMuted)
-            Text(ReportedLimitText.inline(field: field, cue: cue, now: now))
+        let r = ReportedLimitText.render(field: field, cue: cue, now: now)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .frame(width: 46, alignment: .leading)
+                    .foregroundStyle(Theme.textMuted)
+                Text(r.main)
+            }
+            UsageQuotaProgressBar(percent: r.gaugePercent, warn: warn, danger: danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -996,11 +1010,17 @@ struct CursorQuotaMetersView: View {
     }
 
     private func meterRow(_ label: String, _ used: Double, indented: Bool = false) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
+        let expired = quota.isPastBillingEnd(now: now)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .padding(.leading, indented ? 8 : 0)
+                    .frame(width: 46, alignment: .leading).foregroundStyle(Theme.textMuted)
+                Text(CursorQuotaDisplay.meterSummary(used, quota: quota, now: now))
+            }
+            UsageQuotaProgressBar(percent: expired ? nil : used, warn: warn, danger: danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, indented ? 8 : 0)
-                .frame(width: 46, alignment: .leading).foregroundStyle(Theme.textMuted)
-            Text(CursorQuotaDisplay.meterSummary(used, quota: quota, now: now))
         }
     }
 
@@ -1018,6 +1038,7 @@ struct CursorQuotaMetersView: View {
 }
 
 struct AgentCard: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     let snapshot: UsageSnapshot
     let limit: ProviderLimitState?
@@ -1106,12 +1127,12 @@ struct AgentCard: View {
                 }
                 .font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textMuted)
             } else {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 6) {
                     if LimitMeterChrome.showsFiveHourLimitUI(providerId: snapshot.providerId, reported: reported) {
-                        limitRow("5h", reportedInline(\.fiveHour))
+                        limitRow("5h", reported.fiveHour)
                     }
                     limitRow(LimitMeterChrome.periodLimitLabel(providerId: snapshot.providerId),
-                             reportedInline(\.weekly))
+                             reported.weekly)
                 }
                 .font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textSecondary)
             }
@@ -1121,11 +1142,19 @@ struct AgentCard: View {
         }
     }
 
-    /// 一列限額:固定寬度標籤欄(5h / weekly 對齊)+ 值。
-    private func limitRow(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 6) {
-            Text(label).frame(width: 46, alignment: .leading).foregroundStyle(Theme.textMuted)
-            Text(value)
+    /// 一列限額:標籤 + OpenBot-style bar + 值。
+    private func limitRow(_ label: String, _ field: ReportedLimitField) -> some View {
+        let cue = reported?.cue ?? .none
+        let r = ReportedLimitText.render(field: field, cue: cue, now: now)
+        let warn = model.settings.core.warnThresholdPercent
+        let danger = model.settings.core.dangerThresholdPercent
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(label).frame(width: 46, alignment: .leading).foregroundStyle(Theme.textMuted)
+                Text(r.main)
+            }
+            UsageQuotaProgressBar(percent: r.gaugePercent, warn: warn, danger: danger)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

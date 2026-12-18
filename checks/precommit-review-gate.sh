@@ -23,7 +23,7 @@ bash checks/run-all.sh
 echo "== Phase 2: findings packet =="
 # Prefer branch delta vs main (clean tree still produces a packet); fall back to index + worktree.
 BASE_REF="${PRE_COMMIT_BASE_REF:-origin/main}"
-DIFF_MAX_LINES="${PRE_COMMIT_DIFF_LINES:-200}"
+DIFF_MAX_LINES="${PRE_COMMIT_DIFF_LINES:-400}"
 SECURITY_PATHS=(
   Sources/UsageCore/SharedMirrorGate.swift
   Sources/UsageCore/WidgetSnapshot.swift
@@ -128,7 +128,7 @@ ${WORKTREE_PATCH:-"(no uncommitted diff)"}
 ${SUPPLEMENT:-"(included in diffs above)"}
 
 ## Review contract
-Respond with exactly one line first: \`PROCEED\` or \`FIX\`.
+First standalone line must be exactly \`PROCEED\` or \`FIX\` (gate scans body; preamble above that line is OK).
 Then list findings as \`(reviewer, F#): claim — evidence — severity\`.
 
 ### Static findings (machine)
@@ -136,6 +136,7 @@ Then list findings as \`(reviewer, F#): claim — evidence — severity\`.
 - F2: Sandboxed widget reads App Group when signed with a team; ad-hoc uses per-UID \`/Users/Shared/AIPetUsage/<uid>/\` mirror (see docs/macOS_WIDGET.md).
 - F3: Nim and TypeSafe AI are **not** wired as providers; widget order documents Codex/AG/Grok/OC only.
 - F4: Widget extension builds via \`macOS/AIPetUsageWidget.xcodeproj\` and \`Scripts/build-widget-extension.sh\` (embedded in \`Scripts/build-app.sh\` unless SKIP_WIDGET=1).
+- F5: Efficiency path — \`refresh(todayChrome:)\` must keep limits/today totals accurate; \`preservingTodayAnalytics\` only carries chart slices; lazy dashboard tabs must not skip visible tab refresh (\`docs/EFFICIENCY_PROGRAM.md\`).
 
 ## Gate reviewers (authority)
 - **gpt-6.1-sol** (codex family)

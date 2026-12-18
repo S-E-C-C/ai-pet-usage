@@ -14,7 +14,11 @@ run_gate() {
     pass=$((pass + 1))
   else
     printf '  FAIL  %s\n' "$name"
+    mkdir -p .artifacts
+    printf '%s\n' "$out" >".artifacts/gate-fail-$name.log"
+    printf '%s\n' "$out" | grep -E '✗' | head -n 20 | sed 's/^/        /'
     printf '%s\n' "$out" | tail -n 25 | sed 's/^/        /'
+    printf '        (full output: checks/.artifacts/gate-fail-%s.log)\n' "$name"
     fail=$((fail + 1))
   fi
 }

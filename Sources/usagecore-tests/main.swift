@@ -615,6 +615,13 @@ runSuite("RetentionObservabilityCharacterizationTests", [
      retentionCharacterization.testPostCutoffExpiryKeepsHeavyCompactionEligibleEveryMinute),
 ])
 
+let dashboardTodayChrome = DashboardTodayChromeTests()
+runSuite("DashboardTodayChromeTests", [
+    ("testTodayChromeFalseSkipsThreeLedgerWalks", dashboardTodayChrome.testTodayChromeFalseSkipsThreeLedgerWalks),
+    ("testPreservingTodayAnalyticsCarriesCharts", dashboardTodayChrome.testPreservingTodayAnalyticsCarriesCharts),
+    ("testMonotonicAppendSkipsFullSort", dashboardTodayChrome.testMonotonicAppendSkipsFullSort),
+])
+
 let refreshLock = RefreshLockTests()
 runSuite("RefreshLockTests", [
     ("testRefreshSkipsWhenLockHeldByAnotherProcess", refreshLock.testRefreshSkipsWhenLockHeldByAnotherProcess),
@@ -1521,6 +1528,9 @@ runSuite("WidgetSnapshotTests", [
     ("testReadNewestEmptySnapshotClearsStaleData", widgetSnapshot.testReadNewestEmptySnapshotClearsStaleData),
     ("testWidgetExtensionReadPrefersSupportBeforeShared", widgetSnapshot.testWidgetExtensionReadPrefersSupportBeforeShared),
     ("testStoreRoundTripInSupportPath", widgetSnapshot.testStoreRoundTripInSupportPath),
+    ("testDataDirOnlyReadSkipsProductionSharedMirror", widgetSnapshot.testDataDirOnlyReadSkipsProductionSharedMirror),
+    ("testEmptyMirrorOverrideKeepsDataDirIsolation", widgetSnapshot.testEmptyMirrorOverrideKeepsDataDirIsolation),
+    ("testMirrorOverrideAloneSkipsAppGroupReadsAndWrites", widgetSnapshot.testMirrorOverrideAloneSkipsAppGroupReadsAndWrites),
     ("testWeeklyStaleLabelNilWhenNoAsOf", widgetSnapshot.testWeeklyStaleLabelNilWhenNoAsOf),
     ("testWeeklyStaleWhenResetPassedAndNoAsOf", widgetSnapshot.testWeeklyStaleWhenResetPassedAndNoAsOf),
     ("testFiveHourStaleAtResetBoundary", widgetSnapshot.testFiveHourStaleAtResetBoundary),

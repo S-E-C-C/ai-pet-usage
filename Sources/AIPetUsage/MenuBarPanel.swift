@@ -192,81 +192,87 @@ private struct ProviderStatusRow: View {
             ?? AntigravityQuotaDisplay.meterLabel(forGroupId: state.providerId)
             ?? CursorQuotaDisplay.meterLabel(forChromeId: state.providerId)
             ?? brand.shortName
-        // 固定欄寬 HStack:name 彈性佔剩餘寬(左、truncate),5h/wk/reset 各自固定寬右對齊 →
-        // 每列相同固定寬 ⇒ 跨列對齊成表格,且 reset 有專屬寬度不被鄰欄擠掉(取代原 Spacer 大空隙 +
-        // reset 截字)。欄寬 = MenuPanelMetrics **實測** worst-case("wk 100%" 在本機 51.45pt,
-        // 舊寫死 50pt → 三位數截字,2026-07-16 使用者回報);macOS 無使用者可調 Dynamic Type,
-        // 固定密度可接受,minimumScaleFactor 為溢位保險(window cell 也要有,不只 reset)。
-        HStack(spacing: 8) {
-            if !nestedUnderCategory {
-                ProviderDot(brand: brand, size: 8)
-            } else {
-                Color.clear.frame(width: 8, height: 8)
+        // OpenBot-style: provider name + stacked 5h/weekly progress bars + reset hint.
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if !nestedUnderCategory {
+                    ProviderDot(brand: brand, size: 8)
+                } else {
+                    Color.clear.frame(width: 8, height: 8)
+                }
+                Text(rowTitle)
+                    .font(.callout.weight(nestedUnderCategory ? .regular : .medium))
+                    .padding(.leading, nestedUnderCategory ? 10 : 0)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(resetLabel)
+                    .font(.caption).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .frame(width: MenuPanelMetrics.resetColumnWidth, alignment: .trailing)
             }
-            Text(rowTitle)   // A2:面板用中短名;類別子列用 meterLabel。
-                .font(.callout.weight(nestedUnderCategory ? .regular : .medium))
-                .padding(.leading, nestedUnderCategory ? 10 : 0)
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !LimitMeterChrome.skipsFiveHourMeter(state.providerId) {
-                windowText("5h", state.fiveHour, activityPercent: state.todayActivityPercent)
-                    .frame(width: MenuPanelMetrics.windowColumnWidth, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 3) {
+                if !LimitMeterChrome.skipsFiveHourMeter(state.providerId) {
+                    fiveHourMeterRow()
+                }
+                weeklyMeterRow()
             }
-            grokWeeklyCell(state)
-            Text(resetLabel)
-                .font(.caption).monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.85)
-                .frame(width: MenuPanelMetrics.resetColumnWidth, alignment: .trailing)
+            .padding(.leading, nestedUnderCategory ? 26 : 16)
         }
         .help("\(brand.displayName) (\(brand.code)) — official/estimated 5h & weekly usage")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(a11yLabel(brand: brand))
     }
 
-  @ViewBuilder
-  private func grokWeeklyCell(_ state: ProviderLimitState) -> some View {
-      HStack(spacing: 2) {
-          if state.providerId == "grok-code",
-             model.settings.grokQuotaEnabled,
-             model.grokQuota.status.snapshot?.reportedPercentOverflow == true {
-              Image(systemName: "exclamationmark.triangle")
-                  .font(.caption2).foregroundStyle(.orange)
-                  .help("Provider reported a value above 100% — shown clamped")
-          }
-          let lbl = CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "mo" : "wk"
-          if let asOf = StatuslineAge.weeklyAsOfLabel(for: state, now: now) {
-              // 舊讀數:保留數值但淡化,年齡見 tooltip / a11y(欄寬已實測,不在格內加字)
-              windowText(lbl, state.weekly)
-                  .opacity(0.55)
-                  .help(AntigravityQuotaDisplay.isQuotaChromeId(state.providerId)
-                        ? "Weekly \(asOf) — agy /usage has not refreshed since"
-                        : CursorQuotaDisplay.isQuotaChromeId(state.providerId)
-                        ? "Monthly \(asOf) — Cursor dashboard has not refreshed since"
-                        : "Weekly \(asOf) — Claude Code statusline has not refreshed since")
-          } else {
-              windowText(lbl, state.weekly)
-          }
-      }
-      .frame(width: MenuPanelMetrics.windowColumnWidth, alignment: .trailing)
-  }
+    private func fiveHourMeterRow() -> some View {
+        let w = state.fiveHour
+        let activityOnly = w.usedPercent == nil && state.todayActivityPercent != nil
+        let percent = w.usedPercent ?? state.todayActivityPercent
+        let label = activityOnly ? "today" : "5h"
+        let value = w.idle ? "idle" : nil
+        return UsageQuotaMeterRow(
+            label: label,
+            percent: w.idle ? nil : percent,
+            valueText: value,
+            warn: model.settings.core.warnThresholdPercent,
+            danger: model.settings.core.dangerThresholdPercent,
+            barWidth: MenuPanelMetrics.quotaBarWidth)
+    }
 
-    private func windowText(_ label: String, _ window: LimitWindowState, activityPercent: Double? = nil) -> some View {
-        let percent = window.usedPercent ?? activityPercent
-        let activityOnly = window.usedPercent == nil && activityPercent != nil
-        let severity = UsageSeverity.of(percent: window.usedPercent,
-                                        warn: model.settings.core.warnThresholdPercent,
-                                        danger: model.settings.core.dangerThresholdPercent)
-        // 字體規格與 MenuPanelMetrics.measuredWindowCellWidth 一一對應(改這裡要同步那裡)。
-        // lineLimit(1)+minScale:欄寬已按 worst-case 實測,此為最後保險 —— 寧可微縮不可折行/截字。
-        return HStack(spacing: 2) {
-            Text(activityOnly ? "today" : label).font(.caption2).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.85)
-            Text(window.idle ? "idle" : (percent.map { "\(Int($0.rounded()))%" } ?? "—"))
-                .font(.callout.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(window.idle ? Color.secondary : (severityColor(severity) ?? .primary))
-                .lineLimit(1).minimumScaleFactor(0.85)
+    @ViewBuilder
+    private func weeklyMeterRow() -> some View {
+        let lbl = CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "mo" : "wk"
+        let w = state.weekly
+        let overflow = state.providerId == "grok-code"
+            && model.settings.grokQuotaEnabled
+            && model.grokQuota.status.snapshot?.reportedPercentOverflow == true
+        HStack(spacing: 4) {
+            UsageQuotaMeterRow(
+                label: lbl,
+                percent: w.idle ? nil : w.usedPercent,
+                valueText: w.idle ? "idle" : nil,
+                warn: model.settings.core.warnThresholdPercent,
+                danger: model.settings.core.dangerThresholdPercent,
+                barWidth: MenuPanelMetrics.quotaBarWidth)
+            if overflow {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.caption2).foregroundStyle(.orange)
+                    .help("Provider reported a value above 100% — shown clamped")
+            }
         }
+        .opacity(StatuslineAge.weeklyAsOfLabel(for: state, now: now) == nil ? 1 : 0.55)
+        .help(weeklyStaleHelp)
+    }
+
+    private var weeklyStaleHelp: String {
+        guard let asOf = StatuslineAge.weeklyAsOfLabel(for: state, now: now) else { return "" }
+        if AntigravityQuotaDisplay.isQuotaChromeId(state.providerId) {
+            return "Weekly \(asOf) — agy /usage has not refreshed since"
+        }
+        if CursorQuotaDisplay.isQuotaChromeId(state.providerId) {
+            return "Monthly \(asOf) — Cursor dashboard has not refreshed since"
+        }
+        return "Weekly \(asOf) — Claude Code statusline has not refreshed since"
     }
 
     private var resetLabel: String {
@@ -379,14 +385,16 @@ private struct GrokQuotaRow: View {
                         .font(.callout.weight(.medium))
                         .lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .trailing, spacing: 1) {
-                        HStack(spacing: 4) {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        HStack(spacing: 6) {
                             if snap.reportedPercentOverflow {
                                 Image(systemName: "exclamationmark.triangle")
                                     .font(.caption2).foregroundStyle(.orange)
                                     .help("Provider reported a value above 100% — shown clamped")
                             }
-                            Text("\(Int(snap.usedPercent))% used")
+                            UsageQuotaProgressBar(percent: Double(snap.usedPercent),
+                                                    width: MenuPanelMetrics.quotaBarWidth)
+                            Text("\(Int(snap.usedPercent))%")
                                 .font(.callout.weight(.semibold)).monospacedDigit()
                         }
                         Text(subline(snap))

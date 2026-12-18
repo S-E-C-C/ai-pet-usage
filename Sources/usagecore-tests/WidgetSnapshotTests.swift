@@ -329,6 +329,36 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(read?.todayCostUSD, 1.5)
     }
 
+    func testDataDirOnlyReadSkipsProductionSharedMirror() {
+        // Inspect the candidate list only: never write to (or delete) the real /Users/Shared mirror.
+        let dir = makeTempDir()
+        setenv("AIPET_DATA_DIR", dir.path, 1)
+        defer { unsetenv("AIPET_DATA_DIR") }
+        let support = WidgetSnapshotPaths.supportFileURL()
+        XCTAssertTrue(support.path.hasPrefix(dir.path))
+        XCTAssertEqual(WidgetSnapshotStore.WidgetReadContext.default.candidateURLs, [support])
+    }
+
+    func testEmptyMirrorOverrideKeepsDataDirIsolation() {
+        // An empty override falls back to the production mirror root, so it must not re-enable shared I/O.
+        let dir = makeTempDir()
+        setenv("AIPET_DATA_DIR", dir.path, 1)
+        setenv("AIPET_SHARED_MIRROR_ROOT", "", 1)
+        defer { unsetenv("AIPET_DATA_DIR"); unsetenv("AIPET_SHARED_MIRROR_ROOT") }
+        XCTAssertEqual(
+            WidgetSnapshotStore.WidgetReadContext.default.candidateURLs,
+            [WidgetSnapshotPaths.supportFileURL()])
+    }
+
+    func testMirrorOverrideAloneSkipsAppGroupReadsAndWrites() {
+        let root = makeTempDir()
+        setenv("AIPET_SHARED_MIRROR_ROOT", root.path, 1)
+        defer { unsetenv("AIPET_SHARED_MIRROR_ROOT") }
+        XCTAssertFalse(WidgetSnapshotStore.usesAppGroup)
+        unsetenv("AIPET_SHARED_MIRROR_ROOT")
+        XCTAssertTrue(WidgetSnapshotStore.usesAppGroup)
+    }
+
     func testWeeklyStaleLabelNilWhenNoAsOf() {
         let now = Date()
         let row = WidgetSnapshotRow(

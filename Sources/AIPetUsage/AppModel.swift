@@ -40,6 +40,8 @@ final class AppModel {
     /// 關閉時 refreshNow 不重算 Projects/Trends 聚合 —— FSEvents 高頻刷新下,
     /// 沒人看的 All-time 聚合是 CPU / RSS 高水位的主要來源(2026-08-08 效能修正)。
     private(set) var dashboardWindowOpen = false
+    /// 當前可見分頁(僅 onChange 更新 —— 不掛在 DashboardRoot.body 以免 RAM-P0 TabView 洩漏)。
+    private(set) var dashboardVisibleTab: DashboardTab = .today
 
     // 內部
     let coordinator: UsageCoordinator
@@ -147,6 +149,7 @@ final class AppModel {
         refreshLoop = Task { [weak self] in
             await self?.refreshNow()
             await self?.startFileWatching()
+            S1FootprintReporter.scheduleAfterInitialRefresh()
             while !Task.isCancelled {
                 // 慢速 fallback 只在「FSEvents 已鎖定至少一個 provider 記錄目錄」時採用;
                 // 只監看 statusline 父目錄(尚無 provider 目錄)時維持快速輪詢以儘快發現新目錄。
@@ -417,9 +420,15 @@ final class AppModel {
 
         repeat {
             refreshPending = false
+            dashboardTodayLoadSeq &+= 1   // cancel in-flight Today-tab chrome reload vs this refresh
 
-            let outcome = await coordinator.refresh()
-            dashboard = outcome.dashboard
+            let needTodayChrome = dashboardWindowOpen && dashboardVisibleTab == .today
+            let outcome = await coordinator.refresh(todayChrome: needTodayChrome)
+            if needTodayChrome {
+                dashboard = outcome.dashboard
+            } else {
+                dashboard = outcome.dashboard.preservingTodayAnalytics(from: dashboard)
+            }
             activeMinutesToday = await coordinator.activeMinutesToday()
             sourceStatuses = await assembleSourceStatuses()   // F17 信任層(local + API 分列)
 
@@ -431,9 +440,7 @@ final class AppModel {
             // 任何範圍(含 custom)都要跟著刷新,否則專案表會停留在舊資料。
             // 視窗關閉時跳過(重開時 dashboardOpened() + 各分頁 .task 會補載)。
             if dashboardWindowOpen {
-                await reloadProjectPage()
-                await reloadModelPage()   // Usage-M3 B:Models 分頁自有投影(1 walk;無新事件時 O(1) 快取命中)
-                await reloadTrends()
+                await reloadVisibleDashboardTab()
             }
         } while refreshPending
     }
@@ -446,19 +453,46 @@ final class AppModel {
     /// 序號必不匹配而被丟棄(比 r2 的 per-generation 方案強:同代交錯也涵蓋)。
     private var projectPageLoadSeq: UInt64 = 0
     private var trendsLoadSeq: UInt64 = 0
+    private var dashboardTodayLoadSeq: UInt64 = 0
 
     /// DashboardRoot onAppear:恢復分頁聚合並立即補一次(關窗期間的變更)。
     func dashboardOpened() {
         dashboardWindowOpen = true
         Task { [weak self] in
-            await self?.reloadProjectPage()
-            await self?.reloadModelPage()
-            await self?.reloadTrends()
+            await self?.reloadVisibleDashboardTab()
         }
     }
 
     func dashboardClosed() {
         dashboardWindowOpen = false
+    }
+
+    /// DashboardRoot TabView selection changes only (not every FSEvents tick).
+    func noteDashboardTab(_ tab: DashboardTab, reload: Bool = true) {
+        dashboardVisibleTab = tab
+        guard reload else { return }
+        Task { [weak self] in await self?.reloadVisibleDashboardTab() }
+    }
+
+    private func reloadVisibleDashboardTab() async {
+        switch dashboardVisibleTab {
+        case .today:
+            dashboardTodayLoadSeq &+= 1
+            let seq = dashboardTodayLoadSeq
+            let dash = await coordinator.dashboard(now: Date(), todayChrome: true)
+            guard seq == dashboardTodayLoadSeq else { return }
+            dashboard = dash
+            syncPetAfterDashboard()
+            publishWidgetSnapshot()
+        case .limits:
+            break
+        case .projects:
+            await reloadProjectPage()
+        case .models:
+            await reloadModelPage()
+        case .trends:
+            await reloadTrends()
+        }
     }
 
     /// F17:Data Health 面板開啟時主動拉一次(不等下一輪 refresh)。
@@ -492,8 +526,13 @@ final class AppModel {
     func fullReindex() async {
         reindexing = true
         defer { reindexing = false }
-        let outcome = await coordinator.refresh(fullReindex: true)
-        dashboard = outcome.dashboard
+        let needTodayChrome = dashboardWindowOpen && dashboardVisibleTab == .today
+        let outcome = await coordinator.refresh(fullReindex: true, todayChrome: needTodayChrome)
+        if needTodayChrome {
+            dashboard = outcome.dashboard
+        } else {
+            dashboard = outcome.dashboard.preservingTodayAnalytics(from: dashboard)
+        }
         activeMinutesToday = await coordinator.activeMinutesToday()
         sourceStatuses = await assembleSourceStatuses()   // F17:reindex 也要刷新健康態(xcheck f17-r1)
         // 重建後同步寵物側,否則 Pet 卡/a11y/匯出的 mood(含 reason 裡的百分比)沿用
@@ -502,9 +541,7 @@ final class AppModel {
         syncPetAfterDashboard()
         publishWidgetSnapshot()
         if dashboardWindowOpen {
-            await reloadProjectPage()
-            await reloadModelPage()
-            await reloadTrends()
+            await reloadVisibleDashboardTab()
         }
     }
 

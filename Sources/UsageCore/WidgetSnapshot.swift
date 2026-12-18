@@ -296,14 +296,37 @@ public enum WidgetSnapshotStore {
     static var widgetExtensionRunsInSandbox: Bool {
         ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
     }
-    /// Write to App Support; App Group when available; `/Users/Shared/…` only when App Group is absent.
+
+    /// Empty values count as unset, matching `AppPaths.dataDirectory()` and `SharedMirrorGate.rootPath`.
+    /// `AIPET_DATA_DIR` alone: read/write only under that data dir (no App Group / production Shared mirror).
+    /// `AIPET_SHARED_MIRROR_ROOT`: test/shared path replaces production mirror (optional with `AIPET_DATA_DIR`).
+    private static var usesIsolatedDataDirectory: Bool {
+        !(ProcessInfo.processInfo.environment["AIPET_DATA_DIR"] ?? "").isEmpty
+    }
+
+    private static var usesSharedMirrorOverride: Bool {
+        !(ProcessInfo.processInfo.environment["AIPET_SHARED_MIRROR_ROOT"] ?? "").isEmpty
+    }
+
+    /// Any isolation override keeps both reads and writes off the production App Group.
+    static var usesAppGroup: Bool {
+        !(usesIsolatedDataDirectory || usesSharedMirrorOverride)
+    }
+
+    /// Production `/Users/Shared/…` mirror — skipped when only `AIPET_DATA_DIR` isolates tests/CLI.
+    private static var includesSharedMirrorIO: Bool {
+        !usesIsolatedDataDirectory || usesSharedMirrorOverride
+    }
+
+    /// Write to App Support; App Group when available and not isolated; `/Users/Shared/…` mirror unless only `AIPET_DATA_DIR` isolates.
     public static func write(_ snapshot: WidgetSnapshot) {
         try? AtomicJSON.write(snapshot, to: WidgetSnapshotPaths.supportFileURL())
-        if let group = WidgetSnapshotPaths.appGroupFileURL() {
+        if usesAppGroup, let group = WidgetSnapshotPaths.appGroupFileURL() {
             try? AtomicJSON.write(snapshot, to: group)
         }
-        // Ad-hoc widget builds lack App Group; keep Shared mirror even when the host has a group container.
-        WidgetSnapshotPaths.writeSharedMirror(snapshot)
+        if includesSharedMirrorIO {
+            WidgetSnapshotPaths.writeSharedMirror(snapshot)
+        }
     }
 
     public static func read() -> WidgetSnapshot? {
@@ -316,24 +339,28 @@ public enum WidgetSnapshotStore {
         case `default`
         case widgetExtension
 
-        fileprivate var candidateURLs: [URL] {
+        var candidateURLs: [URL] {
             switch self {
             case .default:
-                var list: [URL] = []
-                if let group = WidgetSnapshotPaths.appGroupFileURL() { list.append(group) }
-                list.append(WidgetSnapshotPaths.sharedFileURL())
-                list.append(WidgetSnapshotPaths.supportFileURL())
-                return list
+                return Self.readCandidateURLs(includeSupport: true)
             case .widgetExtension:
-                var list: [URL] = []
-                if let group = WidgetSnapshotPaths.appGroupFileURL() { list.append(group) }
-                list.append(WidgetSnapshotPaths.sharedFileURL())
-                // Sandboxed appex: App Support resolves inside the extension container (not the host app).
-                if !WidgetSnapshotStore.widgetExtensionRunsInSandbox {
-                    list.append(WidgetSnapshotPaths.supportFileURL())
-                }
-                return list
+                return Self.readCandidateURLs(
+                    includeSupport: !WidgetSnapshotStore.widgetExtensionRunsInSandbox)
             }
+        }
+
+        private static func readCandidateURLs(includeSupport: Bool) -> [URL] {
+            var list: [URL] = []
+            if WidgetSnapshotStore.usesAppGroup, let group = WidgetSnapshotPaths.appGroupFileURL() {
+                list.append(group)
+            }
+            if WidgetSnapshotStore.includesSharedMirrorIO {
+                list.append(WidgetSnapshotPaths.sharedFileURL())
+            }
+            if includeSupport {
+                list.append(WidgetSnapshotPaths.supportFileURL())
+            }
+            return list
         }
     }
 

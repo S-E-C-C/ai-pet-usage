@@ -34,10 +34,11 @@ public enum MenuPanelMetrics {
     /// reset 欄寬(compact 標籤 ≤ 9 字元,見 ResetLabelTests.testCompactWorstCaseFitsBudget)。
     public static let resetColumnWidth: CGFloat = 64
 
-    /// 面板總寬 = max(340, 名稱欄下限 110(dot 8 + 短名)+ 兩個窗欄 + reset 欄
-    /// + HStack spacing 8×4 + header 水平 padding 16(.padding(.horizontal, 8)×2,
-    /// 上一版漏算 —— 兩位審查者各自抓到)+ 面板 padding 12)。
-    /// 欄寬未超過原預算時維持 340,外觀不變。
+    /// OpenBot-style meter row: label + progress bar + % (see `UsageQuotaMeterRow`).
+    public static let quotaBarWidth: CGFloat = 72
+    public static let quotaValueColumnWidth: CGFloat = 38
+
+    /// 面板總寬 = max(360, dot + 名稱 + bar + % + reset + padding)。進度條版取代純文字雙欄後略增。
     public static let panelWidth: CGFloat =
-        max(340, ceil(110 + 2 * windowColumnWidth + resetColumnWidth + 4 * 8 + 16 + 12))
+        max(360, ceil(8 + 120 + quotaBarWidth + quotaValueColumnWidth + resetColumnWidth + 4 * 8 + 16 + 12))
 }

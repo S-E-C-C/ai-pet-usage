@@ -36,6 +36,10 @@ public struct DashboardState: Sendable {
     public var lastRefreshAt: Date?
     /// Official multi-bucket quota from `agy /usage` (Gemini / Claude+GPT).
     public var antigravityQuota: AntigravityQuotaSnapshot?
+    /// `false` when `dashboard(todayChrome: false)` omitted chart slices; carry-forward uses `preservingTodayAnalytics`.
+    public var todayAnalyticsIncluded: Bool
+    /// Charts were copied from a prior dashboard (eligible as carry source on the next lite refresh).
+    public var todayChartsCarriedForward: Bool
 
     /// 分享安全:GUI「Data quality」清單顯示用。每則過 fail-closed allowlist(`safeDataQuality`),
     /// 絕不外洩路徑/原始錯誤/絕對時間。原文 `dataQuality` 保留給 CLI `aipet status --full` 與報告 sink。
@@ -47,7 +51,7 @@ public struct DashboardState: Sendable {
         generatedAt: .distantPast, snapshots: [], limitStates: [], reportedLimits: [], todayTotals: .zero,
         todayCost: .zero, todayByProvider: [], burnRateTokensPerHour: 0, burnCostPerHour: 0,
         hourly: [], topProjects: [], models: [], dataQuality: [], lastRefreshAt: nil,
-        antigravityQuota: nil
+        antigravityQuota: nil, todayAnalyticsIncluded: true, todayChartsCarriedForward: false
     )
 
     public init(generatedAt: Date, snapshots: [UsageSnapshot], limitStates: [ProviderLimitState],
@@ -56,7 +60,8 @@ public struct DashboardState: Sendable {
                 burnRateTokensPerHour: Double, burnCostPerHour: Double, hourly: [HourBucket],
                 topProjects: [ProjectSummary], models: [ModelUsageSummary],
                 dataQuality: [String], lastRefreshAt: Date?,
-                antigravityQuota: AntigravityQuotaSnapshot? = nil) {
+                antigravityQuota: AntigravityQuotaSnapshot? = nil,
+                todayAnalyticsIncluded: Bool = true, todayChartsCarriedForward: Bool = false) {
         self.generatedAt = generatedAt
         self.snapshots = snapshots
         self.limitStates = limitStates
@@ -72,6 +77,24 @@ public struct DashboardState: Sendable {
         self.dataQuality = dataQuality
         self.lastRefreshAt = lastRefreshAt
         self.antigravityQuota = antigravityQuota
+        self.todayAnalyticsIncluded = todayAnalyticsIncluded
+        self.todayChartsCarriedForward = todayChartsCarriedForward
+    }
+
+    /// Menu-bar / FSEvents path keeps prior Today-tab charts when `todayChrome` was skipped on refresh.
+    /// Ingest + limits + snapshots in `fresh` are always authoritative; chart slices are optional carry-forward only.
+    public func preservingTodayAnalytics(from previous: DashboardState) -> DashboardState {
+        guard !todayAnalyticsIncluded else { return self }
+        let chartsFromPrior = previous.todayAnalyticsIncluded || previous.todayChartsCarriedForward
+        guard chartsFromPrior else { return self }
+        guard Calendar.current.isDate(generatedAt, inSameDayAs: previous.generatedAt) else { return self }
+        guard todayTotals.total > 0 else { return self }
+        var d = self
+        d.hourly = previous.hourly
+        d.topProjects = previous.topProjects
+        d.models = previous.models
+        d.todayChartsCarriedForward = true
+        return d
     }
 }
 
@@ -834,10 +857,10 @@ public actor UsageCoordinator {
         pendingCodexOfficialReadings = readings.filter { $0.providerId == "codex" }
     }
 
-    public func refresh(fullReindex: Bool = false) async -> RefreshOutcome {
+    public func refresh(fullReindex: Bool = false, todayChrome: Bool = true) async -> RefreshOutcome {
         let now = Date()
         if refreshInFlight {
-            var dash = dashboard(now: now)
+            var dash = dashboard(now: now, todayChrome: todayChrome)
             dash.dataQuality.append("refresh skipped — a refresh is already in progress")
             return RefreshOutcome(transitions: [], dashboard: dash, insertedEvents: 0, skipped: true,
                                   providerOutcomes: notAttemptedOutcomes(fullReindex: fullReindex))
@@ -847,7 +870,7 @@ public actor UsageCoordinator {
 
         // 寫入階段需要跨行程互斥(首次索引可達十餘秒,逾時給足裕度)。
         guard await refreshLock.acquireAsync(timeout: refreshLockTimeout) else {
-            var dash = dashboard(now: now)
+            var dash = dashboard(now: now, todayChrome: todayChrome)
             dash.dataQuality.append("refresh skipped — another AI Pet Usage process (app or CLI) holds the data lock")
             return RefreshOutcome(transitions: [], dashboard: dash, insertedEvents: 0, skipped: true,
                                   providerOutcomes: notAttemptedOutcomes(fullReindex: fullReindex))
@@ -873,7 +896,8 @@ public actor UsageCoordinator {
         }
         if ledger.loadError != nil || limits.loadError != nil || scanStateLoadError != nil {
             // 通知由 dashboard() 從 loadError 中央推導(C-MF8),此處不再手動 append。
-            return RefreshOutcome(transitions: [], dashboard: dashboard(now: now), insertedEvents: 0, skipped: true,
+            return RefreshOutcome(transitions: [], dashboard: dashboard(now: now, todayChrome: todayChrome),
+                                  insertedEvents: 0, skipped: true,
                                   providerOutcomes: notAttemptedOutcomes(fullReindex: fullReindex))
         }
         // #44 契約 C:持鎖後磁碟為唯一真相——**rebuildable** provider 整份採用磁碟狀態(取代陳舊記憶體、防止復活;
@@ -1382,13 +1406,15 @@ public actor UsageCoordinator {
             }
         }
         lastRefreshAt = now
-        return RefreshOutcome(transitions: transitions, dashboard: dashboard(now: now),
+        return RefreshOutcome(transitions: transitions, dashboard: dashboard(now: now, todayChrome: todayChrome),
                               insertedEvents: inserted, providerOutcomes: providerOutcomes)
     }
 
     // MARK: Dashboard 組裝
 
-    public func dashboard(now: Date = Date()) -> DashboardState {
+    /// `todayChrome: false` skips Today-tab-only aggregates (hourly chart, top projects, model table).
+    /// Limits, snapshots, today totals/cost, and burn rates stay accurate for menu bar / pet / widget.
+    public func dashboard(now: Date = Date(), todayChrome: Bool = true) -> DashboardState {
         let today = DateInterval.today(now: now)
         // 單趟累加今日總量 / 成本 / 逐 provider 分量(原本 materialize 全日事件陣列後
         // 再逐 provider filter + 重複計價;成本逐筆累加 ≡ cost(of: [events]))。
@@ -1526,6 +1552,19 @@ public actor UsageCoordinator {
         }
         quality.append(contentsOf: refreshQualityNotes)   // reindex 誠實通知(#44 step 8:兩個 sink 皆辨識)
 
+        let hourly: [HourBucket]
+        let topProjects: [ProjectSummary]
+        let models: [ModelUsageSummary]
+        if todayChrome {
+            hourly = ledger.hourlyBuckets(in: today)
+            topProjects = Array(ledger.projectSummaries(in: today, pricing: pricing).prefix(8))
+            models = ledger.modelSummaries(in: today, pricing: pricing)
+        } else {
+            hourly = []
+            topProjects = []
+            models = []
+        }
+
         return DashboardState(
             generatedAt: now,
             snapshots: snapshots,
@@ -1536,14 +1575,15 @@ public actor UsageCoordinator {
             todayByProvider: byProvider,
             burnRateTokensPerHour: ledger.burnRatePerHour(window: 3600, now: now),
             burnCostPerHour: burnCost,
-            hourly: ledger.hourlyBuckets(in: today),
-            topProjects: Array(ledger.projectSummaries(in: today, pricing: pricing).prefix(8)),
-            models: ledger.modelSummaries(in: today, pricing: pricing),
+            hourly: hourly,
+            topProjects: topProjects,
+            models: models,
             dataQuality: quality,
             lastRefreshAt: lastRefreshAt,
             // Only while `agy /usage` is actually being fetched: with the opt-in off, the file on disk is a
             // frozen past reading and must not be presented as the live official quota.
-            antigravityQuota: antigravityOfficialQuotaEnabled ? AntigravityQuotaStore.load(dataDir: dataDir) : nil
+            antigravityQuota: antigravityOfficialQuotaEnabled ? AntigravityQuotaStore.load(dataDir: dataDir) : nil,
+            todayAnalyticsIncluded: todayChrome
         )
     }
 

@@ -321,7 +321,12 @@ public final class UsageLedger {
             ids.insert(e.id)
             events.append(interned(e))
         }
-        events.sort { $0.timestamp < $1.timestamp }
+        let batchMonotonic = zip(inserted, inserted.dropFirst()).allSatisfy { $0.timestamp <= $1.timestamp }
+        let appendedAfterLast = events.count == inserted.count
+            || inserted.allSatisfy { $0.timestamp >= events[events.count - inserted.count - 1].timestamp }
+        if !(batchMonotonic && appendedAfterLast) {
+            events.sort { $0.timestamp < $1.timestamp }
+        }
         revision &+= 1
         return inserted.count
     }
