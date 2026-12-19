@@ -31,7 +31,8 @@ struct UsageQuotaMeterRow: View {
     var valueText: String?
     var warn: Double = 80
     var danger: Double = 99.5
-    var barWidth: CGFloat = 72
+    /// nil = fill the space between label and value (menu panel rows).
+    var barWidth: CGFloat? = 72
 
     var body: some View {
         HStack(spacing: 6) {

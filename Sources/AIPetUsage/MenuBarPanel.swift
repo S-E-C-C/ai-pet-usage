@@ -236,7 +236,7 @@ private struct ProviderStatusRow: View {
             valueText: value,
             warn: model.settings.core.warnThresholdPercent,
             danger: model.settings.core.dangerThresholdPercent,
-            barWidth: MenuPanelMetrics.quotaBarWidth)
+            barWidth: nil)
     }
 
     @ViewBuilder
@@ -253,7 +253,7 @@ private struct ProviderStatusRow: View {
                 valueText: w.idle ? "idle" : nil,
                 warn: model.settings.core.warnThresholdPercent,
                 danger: model.settings.core.dangerThresholdPercent,
-                barWidth: MenuPanelMetrics.quotaBarWidth)
+                barWidth: nil)
             if overflow {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.caption2).foregroundStyle(.orange)
