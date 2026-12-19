@@ -9,6 +9,24 @@ import UsageCore
 // MenuBarExtra 的 label 會被系統以 template 單色渲染,顏色必須先烤成
 // 非 template 的 NSImage(2x)再塞回 label。
 
+/// Bundled logo in the menu bar badge, else species / monitor emoji.
+private struct AppMarkView: View {
+    let fallbackEmoji: String
+    let pointSize: CGFloat
+    let emojiInk: Color
+
+    var body: some View {
+        if let mark = AppBrand.menuMarkImage {
+            Image(nsImage: mark)
+                .interpolation(.high)
+        } else {
+            // 每個 Text 都明確上色:ImageRenderer 的預設 ink 是固定的淺色配色(黑),不跟 systemIsDark 也不跟 app 外觀
+            //(probe G4)。彩色 emoji 不受 foreground 影響;單色 glyph 靠這行在深色選單列上保有對比。
+            Text(fallbackEmoji).font(.system(size: pointSize)).foregroundStyle(emojiInk)
+        }
+    }
+}
+
 /// provider 身分小圓點(identity 色恆定,絕不隨用量改色)。
 struct ProviderDot: View {
     let brand: ProviderBrand
@@ -48,9 +66,7 @@ struct MenuBarBadgeView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            // 每個 Text 都明確上色:ImageRenderer 的預設 ink 是固定的淺色配色(黑),不跟 systemIsDark 也不跟 app 外觀
-            //(probe G4)。彩色 emoji 不受 foreground 影響;單色 glyph 靠這行在深色選單列上保有對比。
-            Text(petEmoji).font(.system(size: 13)).foregroundStyle(baseColor)
+            AppMarkView(fallbackEmoji: petEmoji, pointSize: 13, emojiInk: baseColor)
             if badges.isEmpty, creditBadges.isEmpty, showsPlaceholder {
                 Text("—")
                     .font(.system(size: 11, weight: .semibold))

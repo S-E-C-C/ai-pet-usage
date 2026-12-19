@@ -384,6 +384,9 @@ _assemble_bundle() {
     # app 主程式與獨立執行的 aipet(launchd 排程)都解析到此,不依賴會在資源遺失時 fatalError 的
     # Bundle.module,也不需在 .app 根放非標準檔。
     cp -R "$ROOT/.build/release/AIPetUsage_UsageCore.bundle" "$dest/Contents/Resources/" || return 1
+    "$ROOT/Scripts/generate-app-icon.sh" || return 1
+    cp "$ROOT/macOS/AppIcon/AppIcon.icns" "$dest/Contents/Resources/" || return 1
+    cp "$ROOT/macOS/AppIcon/AppMark-22.png" "$ROOT/macOS/AppIcon/AppMark-32.png" "$dest/Contents/Resources/" || return 1
     VERSION="$VERSION" BUILD_CHANNEL="$BUILD_CHANNEL" RELEASE_TAG="$RELEASE_TAG" BUNDLE_ID="$BUNDLE_ID" \
         "$ROOT/Scripts/write-info-plist.sh" "$dest/Contents/Info.plist" || return 1
     printf 'APPL????' > "$dest/Contents/PkgInfo" || return 1
