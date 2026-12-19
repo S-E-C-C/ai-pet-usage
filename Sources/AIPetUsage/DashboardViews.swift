@@ -14,7 +14,7 @@ func costDisplay(_ c: CostResult) -> (value: String, caption: String?) { ReportG
 func costText(_ c: CostResult) -> String { costDisplay(c).value }
 
 func countdown(to date: Date?, now: Date = Date()) -> String {
-    // 邏輯移至 UsageCore.ResetLabel(可單元測試;menu 面板 compact reset 共用同一倒數)。
+    // 邏輯移至 UsageCore.ResetLabel(可單元測試;menu 面板 5h 倒數共用同一函式)。
     ResetLabel.countdown(to: date, now: now)
 }
 

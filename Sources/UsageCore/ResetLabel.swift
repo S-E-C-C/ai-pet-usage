@@ -14,15 +14,6 @@ public enum ResetLabel {
         return h > 0 ? "\(h)h \(m)m" : "\(m)m"
     }
 
-    /// menu 面板 reset 欄的**壓縮**標籤:5h 有重置 → 純倒數;否則 weekly → `wk ` + 倒數;皆無 → `—`。
-    /// 刻意去掉「resets / wk resets」冗字,讓最壞情況(weekly `6d 3h`)在固定窄欄不被截斷;
-    /// 完整語意保留在 `accessibility(...)`。5h 優先(較短窗、較常是當前約束)。
-    public static func compact(fiveHourResetAt: Date?, weeklyResetAt: Date?, now: Date = Date()) -> String {
-        if let r = fiveHourResetAt { return countdown(to: r, now: now) }
-        if let r = weeklyResetAt { return "wk " + countdown(to: r, now: now) }
-        return "—"
-    }
-
     /// wk/mo 計量列尾端的重置「日」標籤(menu 面板):weekly → 本地化短週名 + 24h 時間(`Mon 09:00`);
     /// monthly、或 weekly 但超過 7 天後(週名會含糊)→ 本地化短月日(`Jan 1`);已到/過期 → `now`;nil → nil(不顯示)。
     /// 剛重置的 weekly 窗(resetAt = now + 7d)仍走週名,不會在 7 天邊界上月日/週名來回跳。

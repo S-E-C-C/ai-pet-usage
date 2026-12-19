@@ -709,23 +709,6 @@ final class ResetLabelTests: XCTestCase {
         XCTAssertEqual(ResetLabel.countdown(to: at(6 * 86400 + 3 * 3600), now: now), "6d 3h")
     }
 
-    func testCompactPrecedenceAndPrefix() {
-        XCTAssertEqual(ResetLabel.compact(fiveHourResetAt: at(4 * 3600 + 59 * 60),
-                                          weeklyResetAt: at(6 * 86400), now: now),
-                       "4h 59m", "5h 有重置 → 純倒數,無前綴")
-        XCTAssertEqual(ResetLabel.compact(fiveHourResetAt: nil,
-                                          weeklyResetAt: at(6 * 86400 + 3 * 3600), now: now),
-                       "wk 6d 3h", "5h 無、weekly 有 → wk 前綴")
-        XCTAssertEqual(ResetLabel.compact(fiveHourResetAt: nil, weeklyResetAt: nil, now: now), "—")
-    }
-
-    func testCompactWorstCaseFitsBudget() {
-        let worst = ResetLabel.compact(fiveHourResetAt: nil,
-                                       weeklyResetAt: at(6 * 86400 + 23 * 3600), now: now)
-        XCTAssertEqual(worst, "wk 6d 23h")
-        XCTAssertTrue(worst.count <= 9, "壓縮後最壞情況 \(worst.count) 字元,應 ≤ 9(固定窄欄放得下不截)")
-    }
-
     func testAccessibilityFullSentence() {
         XCTAssertEqual(ResetLabel.accessibility(fiveHourResetAt: at(4 * 3600), weeklyResetAt: nil, now: now),
                        "5-hour limit resets in 4h 0m")
@@ -841,7 +824,7 @@ final class MenuPanelMetricsTests: XCTestCase {
         // 總和含 header 水平 padding 16(.padding(.horizontal, 8)×2)—— 上一版公式與本測試
         // 都漏了它(雙審查者各自抓到);此處刻意鏡寫公式:改任一側都必須是自覺的。
         let minimum = 110 + 2 * MenuPanelMetrics.windowColumnWidth
-            + MenuPanelMetrics.resetColumnWidth + 4 * 8 + 16 + 12
+            + MenuPanelMetrics.meterResetColumnWidth + 4 * 8 + 16 + 12
         XCTAssertTrue(MenuPanelMetrics.panelWidth >= minimum,
                       "面板寬 \(MenuPanelMetrics.panelWidth) 必須 ≥ 欄位總和 \(minimum)")
         XCTAssertTrue(MenuPanelMetrics.panelWidth >= 340, "不小於原設計寬(外觀不回退)")

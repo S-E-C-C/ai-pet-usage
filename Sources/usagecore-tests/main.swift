@@ -774,8 +774,6 @@ runSuite("WanderCursorPauseTests", [
 let resetLabel = ResetLabelTests()
 runSuite("ResetLabelTests", [
     ("testCountdownForms", resetLabel.testCountdownForms),
-    ("testCompactPrecedenceAndPrefix", resetLabel.testCompactPrecedenceAndPrefix),
-    ("testCompactWorstCaseFitsBudget", resetLabel.testCompactWorstCaseFitsBudget),
     ("testAccessibilityFullSentence", resetLabel.testAccessibilityFullSentence),
     ("testDayLabelWeeklyMonthly", resetLabel.testDayLabelWeeklyMonthly),
     ("testElapsedFractionProRata", resetLabel.testElapsedFractionProRata),

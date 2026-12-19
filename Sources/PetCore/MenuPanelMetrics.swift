@@ -31,9 +31,6 @@ public enum MenuPanelMetrics {
     /// 5h/wk 欄寬:實測 worst-case + 2pt(ceil 去次像素)。
     public static let windowColumnWidth: CGFloat = ceil(worstWindowCellWidth) + 2
 
-    /// reset 欄寬(compact 標籤 ≤ 9 字元,見 ResetLabelTests.testCompactWorstCaseFitsBudget)。
-    public static let resetColumnWidth: CGFloat = 64
-
     /// OpenBot-style meter row: label + progress bar + % (see `UsageQuotaMeterRow`).
     public static let quotaBarWidth: CGFloat = 72
     public static let quotaValueColumnWidth: CGFloat = 38
@@ -60,7 +57,7 @@ public enum MenuPanelMetrics {
         return (left / s, px / s)
     }
 
-    /// 面板總寬 = max(360, dot + 名稱 + bar + % + reset + padding)。進度條版取代純文字雙欄後略增。
+    /// 面板總寬 = max(360, dot + 名稱 + bar + % + reset + padding);目前欄位總和 356,由 360 下限決定。
     public static let panelWidth: CGFloat =
-        max(360, ceil(8 + 120 + quotaBarWidth + quotaValueColumnWidth + resetColumnWidth + 4 * 8 + 16 + 12))
+        max(360, ceil(8 + 120 + quotaBarWidth + quotaValueColumnWidth + meterResetColumnWidth + 4 * 8 + 16 + 12))
 }
