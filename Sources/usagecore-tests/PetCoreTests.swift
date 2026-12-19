@@ -788,6 +788,34 @@ final class MenuPanelMetricsTests: XCTestCase {
                       "wk 100% 必須放得進欄寬")
     }
 
+    /// pace 線吸附整數裝置像素:各列線寬一致、起點在像素格上、不超出條(1x 螢幕半像素會讓某些列看起來較細)。
+    func testPaceMarkerSnapsToWholePixels() {
+        for scale: CGFloat in [1, 2] {
+            for barWidth: CGFloat in [180, 213.5, 250] {
+                var widths = Set<CGFloat>()
+                for i in 0...1000 {
+                    let f = Double(i) / 1000
+                    let m = MenuPanelMetrics.paceMarkerFrame(barWidth: barWidth, fraction: f, scale: scale)
+                    let xPx = m.x * scale
+                    XCTAssertEqual(xPx, xPx.rounded(), "x not on pixel grid: scale \(scale) bar \(barWidth) f \(f)")
+                    XCTAssertTrue(m.x >= 0 && m.x + m.width <= barWidth, "marker outside bar at f \(f)")
+                    XCTAssertTrue(abs(m.x + m.width / 2 - barWidth * CGFloat(f)) <= m.width / 2 + 1 / scale,
+                                  "marker drifted from fraction at f \(f)")
+                    widths.insert(m.width * scale)
+                }
+                XCTAssertEqual(widths, [scale == 1 ? 2 : 3], "uneven marker width at scale \(scale)")
+            }
+        }
+        // 條比線窄(含佈局中的 0 寬):線不得超出條。
+        for (w, scale, expectWidthPx) in [(CGFloat(0), CGFloat(1), CGFloat(0)), (0.5, 1, 0), (1, 1, 1), (1, 2, 2), (2, 1, 2)] {
+            for f in [0.0, 0.5, 1.0] {
+                let m = MenuPanelMetrics.paceMarkerFrame(barWidth: w, fraction: f, scale: scale)
+                XCTAssertTrue(m.x >= 0 && m.x + m.width <= w, "marker outside \(w)pt bar at scale \(scale) f \(f): \(m)")
+                XCTAssertEqual(m.width * scale, expectWidthPx, "narrow-bar width \(w)pt scale \(scale)")
+            }
+        }
+    }
+
     /// 計量列 reset 欄:en_US 七個週名(23:46)、月份標籤與 5h 倒數都放得進欄寬,不靠縮字。
     func testMeterResetColumnFitsEnglish() {
         let now = Date(timeIntervalSince1970: 1_000_000)   // Mon 1970-01-12 13:46:40 UTC

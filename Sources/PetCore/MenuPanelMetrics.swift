@@ -48,6 +48,18 @@ public enum MenuPanelMetrics {
         return (text as NSString).size(withAttributes: [.font: font]).width
     }
 
+    /// wk/mo pro-rata 標記線的 frame,吸附到整數裝置像素:1.5pt 線在 1x 螢幕若落在半像素會被抗鋸齒
+    /// 攤成 2–3 個淡像素而顯得較細,隨位置每列不同。回傳 (x, width) 皆為 1/scale 的整數倍,且線寬固定
+    /// (1x → 2px、2x → 3px)、不超出條寬。
+    public static func paceMarkerFrame(barWidth: CGFloat, fraction: Double, scale: CGFloat) -> (x: CGFloat, width: CGFloat) {
+        let s = max(1, scale)
+        let barPx = max(0, (barWidth * s).rounded(.down))
+        let px = min(max(1, (1.5 * s).rounded()), barPx)   // 比線還窄的條(含 0 寬佈局)→ 線縮到條寬,不外溢
+        let center = barWidth * s * CGFloat(min(1, max(0, fraction)))
+        let left = min(max(0, (center - px / 2).rounded()), barPx - px)
+        return (left / s, px / s)
+    }
+
     /// 面板總寬 = max(360, dot + 名稱 + bar + % + reset + padding)。進度條版取代純文字雙欄後略增。
     public static let panelWidth: CGFloat =
         max(360, ceil(8 + 120 + quotaBarWidth + quotaValueColumnWidth + resetColumnWidth + 4 * 8 + 16 + 12))

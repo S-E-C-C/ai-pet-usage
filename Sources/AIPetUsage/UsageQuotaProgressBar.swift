@@ -10,6 +10,7 @@ struct UsageQuotaProgressBar: View {
     var height: CGFloat = 5
     /// Pro-rata marker (0...1 of the window elapsed): thin vertical line; nil = none.
     var paceFraction: Double? = nil
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         Group {
@@ -24,10 +25,12 @@ struct UsageQuotaProgressBar: View {
         .overlay(alignment: .leading) {
             if let paceFraction {
                 GeometryReader { geo in
+                    let m = MenuPanelMetrics.paceMarkerFrame(barWidth: geo.size.width, fraction: paceFraction,
+                                                             scale: displayScale)
                     Rectangle()
                         .fill(Color.primary.opacity(0.55))
-                        .frame(width: 1.5, height: height + 4)
-                        .offset(x: geo.size.width * min(1, max(0, paceFraction)) - 0.75, y: -2)
+                        .frame(width: m.width, height: height + 4)
+                        .offset(x: m.x, y: -2)
                 }
             }
         }

@@ -934,6 +934,7 @@ runSuite("MenuPanelMetricsTests", [
     ("testWindowColumnFitsWorstCase", menuMetrics.testWindowColumnFitsWorstCase),
     ("testPanelWidthAccommodatesColumns", menuMetrics.testPanelWidthAccommodatesColumns),
     ("testMeterResetColumnFitsEnglish", menuMetrics.testMeterResetColumnFitsEnglish),
+    ("testPaceMarkerSnapsToWholePixels", menuMetrics.testPaceMarkerSnapsToWholePixels),
 ])
 
 let statusRenderer = StatusRendererTests()
