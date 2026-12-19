@@ -25,6 +25,16 @@ struct GeneralSettings: View {
     var body: some View {
         Form {
             Section {
+                HStack(spacing: 12) {
+                    AppMarkSwiftUIView(fallbackEmoji: "🐾", pointSize: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AI Pet Usage").font(.headline)
+                        Text("Local-first usage monitor").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Section {
                 Picker("App mode", selection: Binding(
                     get: { model.settings.appMode },
                     set: { mode in model.updateSettings { $0.appMode = mode } }

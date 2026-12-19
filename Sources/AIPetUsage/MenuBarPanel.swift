@@ -77,19 +77,6 @@ struct MenuBarPanel: View {
 
 // MARK: - Header
 
-private struct PanelAppMark: View {
-    let fallbackEmoji: String
-
-    var body: some View {
-        if let mark = AppBrand.panelMarkImage {
-            Image(nsImage: mark)
-                .interpolation(.high)
-        } else {
-            Text(fallbackEmoji).font(.system(size: 15))
-        }
-    }
-}
-
 /// 面板狀態 header:不是灰字選單項,而是全彩自訂視圖(spec §8)。
 private struct PanelHeader: View {
     @Environment(AppModel.self) private var model
@@ -97,7 +84,7 @@ private struct PanelHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                PanelAppMark(fallbackEmoji: model.menuBarPetEmoji)
+                AppMarkSwiftUIView(fallbackEmoji: model.menuBarPetEmoji, pointSize: 20)
                 Text(model.settings.appMode == .full ? model.speciesDisplayName : "AI Pet Usage")
                     .font(.headline)
                 Spacer()

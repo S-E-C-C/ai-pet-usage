@@ -9,24 +9,6 @@ import UsageCore
 // MenuBarExtra 的 label 會被系統以 template 單色渲染,顏色必須先烤成
 // 非 template 的 NSImage(2x)再塞回 label。
 
-/// Bundled logo in the menu bar badge, else species / monitor emoji.
-private struct AppMarkView: View {
-    let fallbackEmoji: String
-    let pointSize: CGFloat
-    let emojiInk: Color
-
-    var body: some View {
-        if let mark = AppBrand.menuMarkImage {
-            Image(nsImage: mark)
-                .interpolation(.high)
-        } else {
-            // 每個 Text 都明確上色:ImageRenderer 的預設 ink 是固定的淺色配色(黑),不跟 systemIsDark 也不跟 app 外觀
-            //(probe G4)。彩色 emoji 不受 foreground 影響;單色 glyph 靠這行在深色選單列上保有對比。
-            Text(fallbackEmoji).font(.system(size: pointSize)).foregroundStyle(emojiInk)
-        }
-    }
-}
-
 /// provider 身分小圓點(identity 色恆定,絕不隨用量改色)。
 struct ProviderDot: View {
     let brand: ProviderBrand
@@ -59,6 +41,8 @@ struct MenuBarBadgeView: View {
     let badges: [MenuBadge]
     let creditBadges: [MenuCreditBadge]
     let showsPlaceholder: Bool
+    /// When false, pet mark is composited in `MenuBarBadgeRenderer`(AppKit; `ImageRenderer` omits `nsImage` views).
+    let showPetMark: Bool
     /// 一般文字色,依選單列深淺決定(烤圖時無法用動態色)。
     let baseColor: Color
     /// 非 automatic 時百分比也用 `baseColor`(不用 warn/danger 橘紅),使用者自訂墨色才看得到。
@@ -66,7 +50,11 @@ struct MenuBarBadgeView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            AppMarkView(fallbackEmoji: petEmoji, pointSize: 13, emojiInk: baseColor)
+            if showPetMark {
+                // 每個 Text 都明確上色:ImageRenderer 的預設 ink 是固定的淺色配色(黑),不跟 systemIsDark 也不跟 app 外觀
+                //(probe G4)。彩色 emoji 不受 foreground 影響;單色 glyph 靠這行在深色選單列上保有對比。
+                Text(petEmoji).font(.system(size: 13)).foregroundStyle(baseColor)
+            }
             if badges.isEmpty, creditBadges.isEmpty, showsPlaceholder {
                 Text("—")
                     .font(.system(size: 11, weight: .semibold))
@@ -153,10 +141,22 @@ enum MenuBarBadgeRenderer {
                       systemIsDark: Bool) -> NSImage? {
         let base = ink.baseColor(systemIsDark: systemIsDark, customHex: customInkHex)
         let uniformInk = ink != .automatic
+        let scale: CGFloat = 2
+        if let mark = AppBrand.menuMarkImage(points: 18) {
+            let renderer = ImageRenderer(content: MenuBarBadgeView(
+                petEmoji: petEmoji, badges: badges, creditBadges: creditBadges,
+                showsPlaceholder: showsPlaceholder, showPetMark: false,
+                baseColor: base, uniformInk: uniformInk))
+            renderer.scale = scale
+            guard let badgesImage = renderer.nsImage else { return nil }
+            badgesImage.isTemplate = false
+            return AppBrand.compositeMenuBar(mark: mark, badges: badgesImage)
+        }
         let renderer = ImageRenderer(content: MenuBarBadgeView(
             petEmoji: petEmoji, badges: badges, creditBadges: creditBadges,
-            showsPlaceholder: showsPlaceholder, baseColor: base, uniformInk: uniformInk))
-        renderer.scale = 2
+            showsPlaceholder: showsPlaceholder, showPetMark: true,
+            baseColor: base, uniformInk: uniformInk))
+        renderer.scale = scale
         guard let image = renderer.nsImage else { return nil }
         image.isTemplate = false
         return image

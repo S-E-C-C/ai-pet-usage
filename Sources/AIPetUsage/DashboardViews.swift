@@ -60,6 +60,10 @@ struct DashboardRoot: View {
         .onDisappear { model.dashboardClosed() }
         .onChange(of: tab) { _, newTab in model.noteDashboardTab(newTab) }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                AppMarkSwiftUIView(fallbackEmoji: "🐾", pointSize: 22)
+                    .help("AI Pet Usage")
+            }
             // macOS 26 玻璃工具列會把同一 ToolbarItemGroup 的項目合進一顆共用膠囊:
             // 「Refreshed just now」溢出膠囊寬、刷新中 spinner 與分享鈕黏成一團、
             // 深色下膠囊幾乎不可見(2026-08-08 使用者回報)。改為:文字退出膠囊

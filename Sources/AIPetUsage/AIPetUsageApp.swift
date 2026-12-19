@@ -47,6 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 選單列常駐工具:不佔 Dock、不搶焦點。
         NSApp.setActivationPolicy(.accessory)
+        if let icon = AppBrand.applicationIcon() {
+            NSApp.applicationIconImage = icon
+        }
         Task { @MainActor in
             AppDelegate.sharedModel?.start()
         }
