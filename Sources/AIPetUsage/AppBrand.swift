@@ -19,33 +19,6 @@ enum AppBrand {
       ?? loadMarkedImage(named: mark22Name, pointSize: points)
   }
 
-  /// Larger mark (settings header, dashboard chrome).
-  static func panelMarkImage(points: CGFloat = 32) -> NSImage? {
-    menuMarkImage(points: points)
-  }
-
-  /// AppKit composite: bundled mark + badge strip (`ImageRenderer` often drops bare `Image(nsImage:)`).
-  static func compositeMenuBar(mark: NSImage, badges: NSImage, spacing: CGFloat = 6) -> NSImage {
-    let h = badges.size.height
-    let markSide = min(h, max(mark.size.height, mark.size.width))
-    let markRect = NSRect(x: 0, y: (h - markSide) / 2, width: markSide, height: markSide)
-    let badgesRect = NSRect(
-      x: markSide + spacing, y: 0, width: badges.size.width, height: badges.size.height)
-    let size = NSSize(width: badgesRect.maxX, height: h)
-    let out = NSImage(size: size)
-    out.lockFocus()
-    NSGraphicsContext.current?.imageInterpolation = .high
-    mark.draw(
-      in: markRect, from: NSRect(origin: .zero, size: mark.size), operation: .copy, fraction: 1,
-      respectFlipped: true, hints: nil)
-    badges.draw(
-      in: badgesRect, from: NSRect(origin: .zero, size: badges.size), operation: .sourceOver,
-      fraction: 1, respectFlipped: true, hints: nil)
-    out.unlockFocus()
-    out.isTemplate = false
-    return out
-  }
-
   private static func loadMarkedImage(named: String, pointSize: CGFloat) -> NSImage? {
     guard let url = resourceURL(named: named, ext: "png"),
       let image = NSImage(contentsOf: url)
@@ -62,7 +35,7 @@ enum AppBrand {
   }
 }
 
-/// In-window logo (menu panel, settings, dashboard toolbar).
+/// In-window logo (settings, dashboard toolbar — not the menu bar label).
 struct AppMarkSwiftUIView: View {
   let fallbackEmoji: String
   var pointSize: CGFloat = 18

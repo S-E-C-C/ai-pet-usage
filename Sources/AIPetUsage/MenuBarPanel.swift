@@ -84,7 +84,7 @@ private struct PanelHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                AppMarkSwiftUIView(fallbackEmoji: model.menuBarPetEmoji, pointSize: 20)
+                Text(model.menuBarPetEmoji).font(.system(size: 15))
                 Text(model.settings.appMode == .full ? model.speciesDisplayName : "AI Pet Usage")
                     .font(.headline)
                 Spacer()
