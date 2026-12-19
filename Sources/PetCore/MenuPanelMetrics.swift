@@ -31,13 +31,33 @@ public enum MenuPanelMetrics {
     /// 5h/wk 欄寬:實測 worst-case + 2pt(ceil 去次像素)。
     public static let windowColumnWidth: CGFloat = ceil(worstWindowCellWidth) + 2
 
-    /// reset 欄寬(compact 標籤 ≤ 9 字元,見 ResetLabelTests.testCompactWorstCaseFitsBudget)。
-    public static let resetColumnWidth: CGFloat = 64
+    /// OpenBot-style meter row: label + progress bar + % (see `UsageQuotaMeterRow`).
+    public static let quotaBarWidth: CGFloat = 72
+    public static let quotaValueColumnWidth: CGFloat = 38
+    /// 計量列尾端 reset 日欄(`Wed 23:46` / `Jan 18`)。en_US 最寬週名實測 ~53pt、pt_BR ~56pt;
+    /// 更長的語系(vi ~63pt)靠 view 的 minimumScaleFactor(0.8) 縮字。見 testMeterResetColumnFitsEnglish。
+    public static let meterResetColumnWidth: CGFloat = 58
 
-    /// 面板總寬 = max(340, 名稱欄下限 110(dot 8 + 短名)+ 兩個窗欄 + reset 欄
-    /// + HStack spacing 8×4 + header 水平 padding 16(.padding(.horizontal, 8)×2,
-    /// 上一版漏算 —— 兩位審查者各自抓到)+ 面板 padding 12)。
-    /// 欄寬未超過原預算時維持 340,外觀不變。
+    /// reset 日欄內容寬:caption2 monospacedDigit(與 UsageQuotaMeterRow 的 reset Text 字體規格一致)。
+    public static func measuredMeterResetWidth(_ text: String) -> CGFloat {
+        let size = NSFont.preferredFont(forTextStyle: .caption2).pointSize
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        return (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    /// wk/mo pro-rata 標記線的 frame,吸附到整數裝置像素:1.5pt 線在 1x 螢幕若落在半像素會被抗鋸齒
+    /// 攤成 2–3 個淡像素而顯得較細,隨位置每列不同。回傳 (x, width) 皆為 1/scale 的整數倍,且線寬固定
+    /// (1x → 2px、2x → 3px)、不超出條寬。
+    public static func paceMarkerFrame(barWidth: CGFloat, fraction: Double, scale: CGFloat) -> (x: CGFloat, width: CGFloat) {
+        let s = max(1, scale)
+        let barPx = max(0, (barWidth * s).rounded(.down))
+        let px = min(max(1, (1.5 * s).rounded()), barPx)   // 比線還窄的條(含 0 寬佈局)→ 線縮到條寬,不外溢
+        let center = barWidth * s * CGFloat(min(1, max(0, fraction)))
+        let left = min(max(0, (center - px / 2).rounded()), barPx - px)
+        return (left / s, px / s)
+    }
+
+    /// 面板總寬 = max(360, dot + 名稱 + bar + % + reset + padding);目前欄位總和 356,由 360 下限決定。
     public static let panelWidth: CGFloat =
-        max(340, ceil(110 + 2 * windowColumnWidth + resetColumnWidth + 4 * 8 + 16 + 12))
+        max(360, ceil(8 + 120 + quotaBarWidth + quotaValueColumnWidth + meterResetColumnWidth + 4 * 8 + 16 + 12))
 }

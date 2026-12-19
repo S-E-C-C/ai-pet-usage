@@ -620,12 +620,13 @@ final class CoordinatorIntegrationTests: XCTestCase {
 // MARK: - UsageRingModel(R2 B1/B2 幾何與過濾契約)
 
 final class UsageRingModelTests: XCTestCase {
-    private func limit(_ id: String, fiveHour: Double?) -> ProviderLimitState {
+    private func limit(_ id: String, fiveHour: Double?, todayActivityPercent: Double? = nil) -> ProviderLimitState {
         ProviderLimitState(
             providerId: id,
             fiveHour: LimitWindowState(usedPercent: fiveHour, windowMinutes: 300,
                                        confidence: fiveHour == nil ? .unknown : .high),
-            weekly: LimitWindowState(windowMinutes: 10080, confidence: .unknown)
+            weekly: LimitWindowState(windowMinutes: 10080, confidence: .unknown),
+            todayActivityPercent: todayActivityPercent
         )
     }
 
@@ -634,15 +635,19 @@ final class UsageRingModelTests: XCTestCase {
         let entries = UsageRingModel.entries(from: [
             limit("claude-code", fiveHour: 41),
             limit("codex", fiveHour: 4),
-            limit("grok-code", fiveHour: nil),
+            limit("grok-code", fiveHour: nil, todayActivityPercent: 35),
         ])
-        XCTAssertEqual(entries.map(\.providerId), ["claude-code", "codex"])
-        XCTAssertEqual(entries.map(\.percent), [41, 4])
+        XCTAssertEqual(entries.map(\.providerId), ["claude-code", "codex", "grok-code"])
+        XCTAssertEqual(entries.map(\.percent), [41, 4, 35])
 
         let five = (0..<6).map { limit("p\($0)", fiveHour: Double($0)) }
         XCTAssertEqual(UsageRingModel.entries(from: five).count, UsageRingModel.capacity)
 
         XCTAssertTrue(UsageRingModel.entries(from: [limit("grok-code", fiveHour: nil)]).isEmpty)
+
+        let ag = UsageRingModel.entries(from: [limit("antigravity", fiveHour: nil, todayActivityPercent: 20)])
+        XCTAssertEqual(ag.map(\.providerId), ["antigravity"])
+        XCTAssertEqual(ag[0].percent, 20)
     }
 
     /// 幾何:自 sprite 淨空向外疊(第一家最外),絕不向內縮;最內環 = base。
@@ -655,7 +660,7 @@ final class UsageRingModelTests: XCTestCase {
         XCTAssertEqual(UsageRingModel.diameter(index: 1, count: 2, petSize: s), base)
         // 單家 = base;四家最外 = base+39 = 容量外徑。
         XCTAssertEqual(UsageRingModel.diameter(index: 0, count: 1, petSize: s), base)
-        XCTAssertEqual(UsageRingModel.diameter(index: 0, count: 4, petSize: s),
+        XCTAssertEqual(UsageRingModel.diameter(index: 0, count: UsageRingModel.capacity, petSize: s),
                        UsageRingModel.capacityOuterDiameter(petSize: s))
         // 最內環永不小於 base(不回蓋 sprite;codex P1 的幾何釘)。
         for n in 1...4 {
@@ -665,8 +670,9 @@ final class UsageRingModelTests: XCTestCase {
 
     /// 面板尺寸下限:容量外徑 + 邊距(64pt 全範圍不裁;數值對齊計畫 v3)。
     func testCapacityOuterDiameterAcrossSizes() {
-        XCTAssertEqual(UsageRingModel.capacityOuterDiameter(petSize: 64), 64 * 1.75 + 39)
-        XCTAssertEqual(UsageRingModel.capacityOuterDiameter(petSize: 160), 160 * 1.75 + 39)
+        let step = UsageRingModel.ringStep * CGFloat(UsageRingModel.capacity - 1)
+        XCTAssertEqual(UsageRingModel.capacityOuterDiameter(petSize: 64), CGFloat(64 * 1.75) + step)
+        XCTAssertEqual(UsageRingModel.capacityOuterDiameter(petSize: 160), CGFloat(160 * 1.75) + step)
     }
 }
 
@@ -703,23 +709,6 @@ final class ResetLabelTests: XCTestCase {
         XCTAssertEqual(ResetLabel.countdown(to: at(6 * 86400 + 3 * 3600), now: now), "6d 3h")
     }
 
-    func testCompactPrecedenceAndPrefix() {
-        XCTAssertEqual(ResetLabel.compact(fiveHourResetAt: at(4 * 3600 + 59 * 60),
-                                          weeklyResetAt: at(6 * 86400), now: now),
-                       "4h 59m", "5h 有重置 → 純倒數,無前綴")
-        XCTAssertEqual(ResetLabel.compact(fiveHourResetAt: nil,
-                                          weeklyResetAt: at(6 * 86400 + 3 * 3600), now: now),
-                       "wk 6d 3h", "5h 無、weekly 有 → wk 前綴")
-        XCTAssertEqual(ResetLabel.compact(fiveHourResetAt: nil, weeklyResetAt: nil, now: now), "—")
-    }
-
-    func testCompactWorstCaseFitsBudget() {
-        let worst = ResetLabel.compact(fiveHourResetAt: nil,
-                                       weeklyResetAt: at(6 * 86400 + 23 * 3600), now: now)
-        XCTAssertEqual(worst, "wk 6d 23h")
-        XCTAssertTrue(worst.count <= 9, "壓縮後最壞情況 \(worst.count) 字元,應 ≤ 9(固定窄欄放得下不截)")
-    }
-
     func testAccessibilityFullSentence() {
         XCTAssertEqual(ResetLabel.accessibility(fiveHourResetAt: at(4 * 3600), weeklyResetAt: nil, now: now),
                        "5-hour limit resets in 4h 0m")
@@ -727,6 +716,43 @@ final class ResetLabelTests: XCTestCase {
                        "weekly limit resets in 6d 0h")
         XCTAssertEqual(ResetLabel.accessibility(fiveHourResetAt: nil, weeklyResetAt: nil, now: now),
                        "no reset scheduled")
+    }
+
+    func testElapsedFractionProRata() {
+        let week = 10_080
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(7 * 86400), windowMinutes: week, now: now), 0, "剛重置 → 0")
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(3.5 * 86400), windowMinutes: week, now: now), 0.5)
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(86400), windowMinutes: week, now: now)!, 6.0 / 7, accuracy: 1e-9)
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(15 * 86400), windowMinutes: 43_200, now: now), 0.5, "monthly 30 天窗")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: nil, windowMinutes: week, now: now), "無重置時間")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(86400), windowMinutes: 0, now: now), "窗長未知")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(0), windowMinutes: week, now: now), "已到重置")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(-60), windowMinutes: week, now: now), "已過重置(過期資料)")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(8 * 86400), windowMinutes: week, now: now), "剩餘 > 窗長 → 資料不一致")
+    }
+
+    /// 1_000_000 epoch = 1970-01-12 (Mon) 13:46:40 UTC。
+    func testDayLabelWeeklyMonthly() {
+        let en = Locale(identifier: "en_US"), utc = TimeZone(identifier: "UTC")!
+        func day(_ d: Date?, monthly: Bool) -> String? {
+            ResetLabel.day(d, monthly: monthly, now: now, locale: en, timeZone: utc)
+        }
+        XCTAssertEqual(day(nil, monthly: false), nil, "無重置 → 不顯示")
+        XCTAssertEqual(day(at(0), monthly: false), "now")
+        XCTAssertEqual(day(at(-60), monthly: true), "now")
+        XCTAssertEqual(day(at(6 * 86400), monthly: false), "Sun 13:46", "weekly → 週名 + 時間")
+        XCTAssertEqual(day(at(3600), monthly: false), "Mon 14:46", "同日稍後")
+        XCTAssertEqual(day(at(7 * 86400), monthly: false), "Mon 13:46", "剛重置的 weekly(恰 7 天)仍走週名")
+        XCTAssertEqual(day(at(7 * 86400 + 60), monthly: false), "Jan 19", "weekly > 7 天 → 月日(週名會含糊)")
+        XCTAssertEqual(day(at(6 * 86400), monthly: true), "Jan 18", "monthly → 月日")
+        XCTAssertEqual(day(at(20 * 86400), monthly: true), "Feb 1")
+        XCTAssertTrue((day(at(2 * 86400 + 10 * 3600), monthly: false) ?? "").count <= 9,
+                      "最壞 weekly 標籤(Wed 23:46)≤ 9 字元,窄欄放得下")
+        // timeZone / locale 參數確實生效(非 UTC、非 en_US)
+        XCTAssertEqual(ResetLabel.day(at(6 * 86400), monthly: false, now: now, locale: en,
+                                      timeZone: TimeZone(identifier: "Asia/Hong_Kong")!), "Sun 21:46")
+        XCTAssertEqual(ResetLabel.day(at(6 * 86400), monthly: true, now: now,
+                                      locale: Locale(identifier: "en_GB"), timeZone: utc), "18 Jan")
     }
 }
 
@@ -745,11 +771,60 @@ final class MenuPanelMetricsTests: XCTestCase {
                       "wk 100% 必須放得進欄寬")
     }
 
+    /// pace 線吸附整數裝置像素:各列線寬一致、起點在像素格上、不超出條(1x 螢幕半像素會讓某些列看起來較細)。
+    func testPaceMarkerSnapsToWholePixels() {
+        for scale: CGFloat in [1, 2] {
+            for barWidth: CGFloat in [180, 213.5, 250] {
+                var widths = Set<CGFloat>()
+                for i in 0...1000 {
+                    let f = Double(i) / 1000
+                    let m = MenuPanelMetrics.paceMarkerFrame(barWidth: barWidth, fraction: f, scale: scale)
+                    let xPx = m.x * scale
+                    XCTAssertEqual(xPx, xPx.rounded(), "x not on pixel grid: scale \(scale) bar \(barWidth) f \(f)")
+                    XCTAssertTrue(m.x >= 0 && m.x + m.width <= barWidth, "marker outside bar at f \(f)")
+                    XCTAssertTrue(abs(m.x + m.width / 2 - barWidth * CGFloat(f)) <= m.width / 2 + 1 / scale,
+                                  "marker drifted from fraction at f \(f)")
+                    widths.insert(m.width * scale)
+                }
+                XCTAssertEqual(widths, [scale == 1 ? 2 : 3], "uneven marker width at scale \(scale)")
+            }
+        }
+        // 條比線窄(含佈局中的 0 寬):線不得超出條。
+        for (w, scale, expectWidthPx) in [(CGFloat(0), CGFloat(1), CGFloat(0)), (0.5, 1, 0), (1, 1, 1), (1, 2, 2), (2, 1, 2)] {
+            for f in [0.0, 0.5, 1.0] {
+                let m = MenuPanelMetrics.paceMarkerFrame(barWidth: w, fraction: f, scale: scale)
+                XCTAssertTrue(m.x >= 0 && m.x + m.width <= w, "marker outside \(w)pt bar at scale \(scale) f \(f): \(m)")
+                XCTAssertEqual(m.width * scale, expectWidthPx, "narrow-bar width \(w)pt scale \(scale)")
+            }
+        }
+    }
+
+    /// 計量列 reset 欄:en_US 七個週名(23:46)、月份標籤與 5h 倒數都放得進欄寬,不靠縮字。
+    func testMeterResetColumnFitsEnglish() {
+        let now = Date(timeIntervalSince1970: 1_000_000)   // Mon 1970-01-12 13:46:40 UTC
+        let en = Locale(identifier: "en_US"), utc = TimeZone(identifier: "UTC")!
+        var labels: [String] = (0..<7).compactMap { d in
+            ResetLabel.day(now.addingTimeInterval(Double(d) * 86400 + 10 * 3600), monthly: false,
+                           now: now, locale: en, timeZone: utc)
+        }
+        labels += (0..<12).compactMap { m in
+            ResetLabel.day(now.addingTimeInterval(Double(m) * 31 * 86400 + 18 * 86400), monthly: true,
+                           now: now, locale: en, timeZone: utc)
+        }
+        // 5h 計量列的倒數(5h 窗最長 "4h 59m";另放 countdown 最寬的 "48h 59m" 防過期資料)
+        let countdownSeconds: [TimeInterval] = [17_940, 176_340]   // 4h 59m, 48h 59m
+        labels += countdownSeconds.map { ResetLabel.countdown(to: now.addingTimeInterval($0), now: now) }
+        let worst = labels.map { ($0, MenuPanelMetrics.measuredMeterResetWidth($0)) }.max { $0.1 < $1.1 }!
+        print("measured worst meter reset label = \(worst.0) \(worst.1)pt (column \(MenuPanelMetrics.meterResetColumnWidth)pt)")
+        XCTAssertTrue(worst.1 <= MenuPanelMetrics.meterResetColumnWidth,
+                      "\(worst.0) \(worst.1)pt 必須放得進 reset 日欄 \(MenuPanelMetrics.meterResetColumnWidth)pt")
+    }
+
     func testPanelWidthAccommodatesColumns() {
         // 總和含 header 水平 padding 16(.padding(.horizontal, 8)×2)—— 上一版公式與本測試
         // 都漏了它(雙審查者各自抓到);此處刻意鏡寫公式:改任一側都必須是自覺的。
         let minimum = 110 + 2 * MenuPanelMetrics.windowColumnWidth
-            + MenuPanelMetrics.resetColumnWidth + 4 * 8 + 16 + 12
+            + MenuPanelMetrics.meterResetColumnWidth + 4 * 8 + 16 + 12
         XCTAssertTrue(MenuPanelMetrics.panelWidth >= minimum,
                       "面板寬 \(MenuPanelMetrics.panelWidth) 必須 ≥ 欄位總和 \(minimum)")
         XCTAssertTrue(MenuPanelMetrics.panelWidth >= 340, "不小於原設計寬(外觀不回退)")

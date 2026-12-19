@@ -29,13 +29,15 @@ Your AI usage becomes a living companion — no dashboards to open, no commands 
 
 - 🍎 **Native macOS** — SwiftUI + AppKit menu-bar app with a floating pixel-pet panel.
 - 📊 **Three pages, not one crowded dashboard** — Today, Limits, and Projects, plus a Trends view with usage heatmap and streaks.
-- 🔌 **Provider adapters** — Codex and Claude Code (with official 5h/weekly limits); Grok Code enabled by default (token usage + plan tier; this app does not yet ingest Grok's official limits); **OpenCode** (off by default — Settings → Providers; token usage + opencode-reported cost per project/model from its local SQLite, read strictly read-only with a runtime column allowlist); Antigravity behind a research gate.
+- 🔌 **Provider adapters** — Codex and Claude Code (with official 5h/weekly limits); **Cursor IDE** and Grok Code enabled by default (token usage from local logs; no subscription-% limits from the IDE for Cursor or Grok); **Agy** (off by default — Settings → Providers; per-turn tokens from `~/.gemini/antigravity-cli/brain` transcripts); **OpenCode** (off by default — Settings → Providers; token usage + opencode-reported cost per project/model from its local SQLite, read strictly read-only with a runtime column allowlist).
 - 💳 **OpenRouter credits (opt-in, off by default)** — running opencode on OpenRouter prepaid credits? Turn on Settings → Providers → OpenRouter credits to see your remaining balance (with a bar and its age) in the menu-bar dropdown and the pet's bubble. Reads only opencode's stored key, talks only to openrouter.ai, persists nothing — details in [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md).
 - 🧮 **Local ledger + limit engine** — quota, reset windows, token burn rate, and per-model costs from a pricing registry that is sourced & dated per entry.
 - 🐕 **Feeding/XP loop and mood engine** — the pet reacts to signals such as quota remaining, burn rate, stale data, focus sessions, and usage milestones.
 - 📄 **Offline HTML report export** — a local, offline-readable snapshot of Today, Limits, Projects, pricing assumptions, and data-quality notes.
+- 🖥️ **macOS desktop widget** — small, medium, and large sizes showing each provider's 5h and weekly limits. A weekly value older than 30 minutes (Claude, Antigravity, Cursor) is drawn dimmed and VoiceOver reads its age ("as of 10h ago"), the same as the menu bar. Signing and install notes: [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md).
 - 👀 **Live updates & scheduled exports** — FSEvents file-watching keeps data fresh; report export can run on a schedule.
 - 🪶 **Monitor-only (low RAM) mode** — Settings → General: the floating pet window and animations are never created, and the feeding/XP engine is only instantiated in full-pet mode (switching to monitor-only releases it); usage tracking, menu bar, pages, notifications, and export keep working.
+- 🎨 **Appearance** — Settings → General: System / Light / Dark, font style (System, Rounded, Serif, Monospaced) and text size, dashboard text color (System, High contrast, or custom main/secondary colors), and menu-bar badge options — label style (short codes, short names, or full names), text color (match menu bar, light, dark, or custom), and an optional per-provider badge label.
 - ⌨️ **Headless `aipet` CLI** — status, reports, and sprite export from the terminal.
 
 ## 📦 Install (beta)
@@ -165,9 +167,9 @@ This machine's CommandLineTools installation has two version-mismatch defects (a
 ## 🛡️ Privacy — local-first by default
 
 - ✅ Reads only known local usage files or user-configured paths.
-- 🚫 Does not upload usage data. Two optional network calls exist, each opt-in and off by default: the update check (Settings → General) asks GitHub for the latest version, and the OpenRouter credits check (Settings → Providers) asks openrouter.ai for your prepaid balance — neither sends usage data.
-- 🚫 Does not require account credentials — no app account, no login. (The optional OpenRouter credits monitor reuses the key opencode already stored, only as a request header; the app never asks you for a credential.)
-- 💬 Every permission prompt explains why it is needed.
+- 🚫 Does not upload usage data. The app itself makes four kinds of optional network check, and none sends usage data: the GitHub update check (automatic checking is off by default; you can also check manually at any time — Settings → General), and the OpenRouter credits, Grok quota and Cursor plan-usage checks (opt-in, off by default — Settings → Providers). Separately, when Codex is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local `codex app-server` helper to read your Codex limits, and — only if you turn them on — runs `colab usage` and `agy -p /usage`. The full per-integration boundary is in `docs/DATA_BOUNDARY.md`.
+- 🚫 Does not require account credentials — no app account, no login. (The optional OpenRouter, Grok and Cursor checks reuse a credential the CLI or IDE already stored — or, for Cursor, a bearer file you choose to maintain or the `CURSOR_ACCESS_TOKEN` environment variable — only as a request header; the app has no sign-in of its own.)
+- 💬 macOS may ask for notification permission when the app starts (notifications are on by default); you can turn notifications off in Settings → General.
 - 🧩 Provider adapters stay isolated, so data-source changes do not affect the pet engine.
 
 See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA_BOUNDARY.md`](docs/DATA_BOUNDARY.md) for the per-data-class checklist of where each thing can (and can't) go.

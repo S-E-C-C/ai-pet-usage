@@ -12,11 +12,21 @@ public struct CodexAdapter: ProviderAdapter {
     public let displayName = "Codex"
 
     private let candidateRoots: [URL]
+    /// Shared by copies of this adapter, so the production adapter (held for the app's lifetime) skips
+    /// re-walking unchanged session trees between refreshes.
+    private let listingCache: FileListingCache
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     public init(roots: [URL]? = nil) {
+        self.init(roots: roots,
+                  listingCache: FileListingCache(pathExtension: "jsonl", includeHiddenFiles: false,
+                                                 include: CodexAdapter.isRolloutLog))
+    }
+
+    init(roots: [URL]? = nil, listingCache: FileListingCache) {
+        self.listingCache = listingCache
         if let roots {
             self.candidateRoots = roots
         } else {
@@ -30,6 +40,8 @@ public struct CodexAdapter: ProviderAdapter {
             self.candidateRoots = candidates
         }
     }
+
+    static func isRolloutLog(_ url: URL) -> Bool { url.lastPathComponent.hasPrefix("rollout-") }
 
     /// 內建預設候選(**真實 home**,與 CODEX_HOME 無關)→ sources 預設輸出的固定標籤對照表。
     static func builtinRoots() -> [(url: URL, label: String)] {
@@ -56,7 +68,7 @@ public struct CodexAdapter: ProviderAdapter {
     }
 
     public func explainDataSources() -> String {
-        "Reads Codex CLI rollout logs (rollout-*.jsonl) under ~/.codex/sessions and ~/.codex/archived_sessions. Only token_count totals, rate-limit percentages, reset times, model IDs, project paths, and timestamps are decoded (narrow decoder; undeclared fields are never built into objects). Prompts and message contents are never extracted, retained, or emitted."
+        "Reads Codex CLI rollout logs (rollout-*.jsonl) under ~/.codex/sessions and ~/.codex/archived_sessions. Only token_count totals, rate-limit percentages, window lengths, reset times, the plan label, model IDs, project paths, and timestamps are decoded (narrow decoder; undeclared fields are never built into objects). Prompts and message contents are never extracted, retained, or emitted. Official 5-hour/weekly limits: when Codex is enabled (the default) and the Codex CLI is installed, the app also starts the CLI's local helper (codex app-server) at most about once a minute and keeps only the limit percentages, the window lengths that tell them apart, reset times, and a sanitized plan label. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes."
     }
 
     public func explainRequiredPermissions() -> String {
@@ -72,10 +84,10 @@ public struct CodexAdapter: ProviderAdapter {
         var complete = true   // 契約 E:列舉或任一檔內容讀取失敗 → 不完整(不得取代切片)
 
         for root in roots {
-            let listing = JSONLScanner.listFiles(root: root, pathExtension: "jsonl")
+            let listing = listingCache.lookup(root: root)
             if !listing.complete { complete = false }
             for (url, size) in listing.files {
-                guard url.lastPathComponent.hasPrefix("rollout-") else { continue }
+                guard Self.isRolloutLog(url) else { continue }
                 let key = url.path
                 let mark = state.files[key]
                 if let mark, mark.size == size, mark.offset == size { continue }

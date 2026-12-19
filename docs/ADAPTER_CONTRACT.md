@@ -45,12 +45,7 @@ advanced scan state. It is **incremental** (never re-reads from zero on every ti
    emitted. If you must open a file that also contains content (e.g. a billing/tier line deep in a log),
    extract the single field through a decoder that cannot surface anything else.
 
-3. **No network.** Adapters do local file I/O only. The whole app has exactly four opt-in outbound
-   calls — the GitHub update check, the OpenRouter credits check, and (Phase 1 amendment, approved ahead
-   of implementation) the Grok quota check and the Codex usage check, all off by default — and **none**
-   lives in an adapter. Official-API pollers are standalone components following the
-   OpenRouterCreditsMonitor pattern (own type, own opt-in toggle, own poll loop); an adapter must never
-   add a network call. See `DATA_BOUNDARY.md` § "Network egress".
+3. **No network.** Adapters do local file I/O only. The app's only outbound calls — the GitHub update check, the OpenRouter credits check, the Grok quota check, and the Cursor plan-usage check, each optional — live outside the adapter layer. Official-API pollers are standalone components following the OpenRouterCreditsMonitor pattern (own type, own opt-in toggle, own poll loop); an adapter must never add a network call. The Codex official-limits helper is also outside the adapter layer: the app, not the adapter, starts the local `codex app-server` process. One documented exception to file-only I/O: with the opt-in Antigravity plan-usage toggle on, the Antigravity adapter runs the `agy -p /usage` subprocess (at most every 5 minutes); the app itself still makes no network call there. See `DATA_BOUNDARY.md` § "Network egress".
 
 4. **Stable, source-derived dedup id.** `UsageEvent.id` must be deterministic across rescans so the
    ledger dedupes on re-read. Derive it from stable **source** identifiers (log position / provider
@@ -62,6 +57,7 @@ advanced scan state. It is **incremental** (never re-reads from zero on every ti
    | Claude Code | `cc:<message.id>:<requestId>` (streaming rewrites the same message; first wins) |
    | Grok Code | `gk:<eventId>` (fallback `gk:<session-id>:<byte-offset>`) |
    | OpenCode | `oc:<session-id>:<epoch>:<from>` (epoch bumps on counter regression; `from` = pre-delta cumulative — replays dedupe toward undercount, never overcount) |
+   | Cursor IDE | `cu:<log-stem>:<byte-offset>` |
 
    Never key on wall-clock time or array index. A provider's own stable event id is best; a
    `file-stem + byte-offset` pair is the fallback when none exists.

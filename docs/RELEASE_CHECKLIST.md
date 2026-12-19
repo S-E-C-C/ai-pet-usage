@@ -72,17 +72,17 @@ The retired `alpha-v*` namespace is never used again.
 hard blocker:
 
 - Prompt / assistant / tool content **or** auth secrets appearing **anywhere** (ledger, report, `aipet diag`,
-  network) → blocker. Sole reviewed exception: the opt-in OpenRouter credits monitor may send the opencode
-  key **only** as the `Authorization` header to `openrouter.ai` (DATA_BOUNDARY ‡); that key in any other
-  destination — or any egress beyond the two documented opt-in calls — is still a blocker.
+  network) → blocker. Reviewed exceptions: the opt-in OpenRouter, Grok and Cursor checks may each send
+  their one credential **only** as auth headers to their one host (DATA_BOUNDARY ‡, §, "Network egress");
+  that credential in any other destination — or any egress beyond the four documented calls — is still a blocker.
+  (The documented temporary copy of a locked Cursor `state.vscdb`, deleted after the read, is not.)
 - A **full local path** in an **HTML report, `aipet diag`, or any network call** → blocker. (Paths in the
   local `ledger.jsonl` / `scan-state.json` are expected and are *not* a blocker.)
 - **Usage token counts** are allowed in the ledger, HTML report, and diag — they are not a leak, and must
   not be confused with auth tokens/keys (which are the blocker above).
-- Any outbound network call **other than** the two documented opt-in, off-by-default calls — the GitHub
-  update check and the OpenRouter credits check (each sends UA `AIPetUsage/<version>`, no usage data;
-  the credits call carries the opencode key **only** as its `Authorization` header, per DATA_BOUNDARY ‡)
-  → blocker.
+- Any outbound network call by the app **other than** the four documented optional calls in DATA_BOUNDARY
+  "Network egress" — the GitHub update check and the opt-in OpenRouter credits, Grok quota and Cursor
+  plan-usage checks (no usage data; each credential **only** as auth headers to its one host) → blocker.
 - Verify with the sentinel tests (`PrivacyHardeningTests`, `DiagnosticTests`) **and** a manual
   `aipet report --out /tmp/r.html` + `aipet diag`, then
   `grep -E "/Users/|<a prompt sentinel>" /tmp/r.html` returns nothing (bar fixed doc strings). "Looks clean"
@@ -97,7 +97,7 @@ hard blocker:
 - `Scripts/swiftpm.sh run usagecore-tests` red, or `build-app.sh` / `codesign --verify` fails → blocker.
 - The pet is unusable in the default mode (can't be dragged, can't be interacted with) → blocker.
 - The signed artifact can't be opened on a clean, **unmanaged** supported Mac via the documented
-  first-launch step (xattr → Open Anyway). *Managed Macs may block Gatekeeper overrides by policy — that is
+  first-launch step (try to open the app, then System Settings → Privacy & Security → **Open Anyway**, as in the README). *Managed Macs may block Gatekeeper overrides by policy — that is
   not a beta blocker; test on an unmanaged machine.*
 
 Anything tracked with the `beta-blocker` GitHub label must be closed (or explicitly waived by the owner with

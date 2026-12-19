@@ -20,7 +20,9 @@ let package = Package(
                 .copy("Resources/model-prices.json"),
                 .copy("Resources/model-prices-generated.json"),
             ],
-            swiftSettings: swift5
+            // usagecore-tests 以 `@testable import UsageCore`;release 下也須 -enable-testing,
+            // 否則無 --product 的 `build -c release` 在 usagecore-tests 失敗(debug 本就預設開啟)。
+            swiftSettings: swift5 + [.unsafeFlags(["-enable-testing"], .when(configuration: .release))]
         ),
         .target(name: "PetCore", dependencies: ["UsageCore"], swiftSettings: swift5),
         .executableTarget(name: "AIPetUsage", dependencies: ["UsageCore", "PetCore"], swiftSettings: swift5),

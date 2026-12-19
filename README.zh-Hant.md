@@ -34,8 +34,10 @@
 - 🧮 **本機帳本 + 額度引擎** —— 配額、重置視窗、token 消耗率,以及來自定價註冊表(每筆皆註明來源與日期)的各模型花費。
 - 🐕 **餵食/XP 迴圈與心情引擎** —— 寵物會對配額剩餘、消耗率、資料過期、專注時段、使用里程碑等訊號做出反應。
 - 📄 **離線 HTML 報表匯出** —— 一份可離線閱讀的本機快照,涵蓋 Today、Limits、Projects、定價假設與資料品質註記。
+- 🖥️ **macOS 桌面小工具** —— 小、中、大三種尺寸,顯示各供應商的 5 小時與週限額。週數值超過 30 分鐘未更新時(Claude、Antigravity、Cursor)會以淡色顯示,VoiceOver 會讀出資料時間(「as of 10h ago」),與選單列一致。簽署與安裝說明見 [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md)。
 - 👀 **即時更新與排程匯出** —— FSEvents 檔案監看讓資料保持新鮮;報表匯出可依排程執行。
 - 🪶 **僅監看(低記憶體)模式** —— Settings → General:完全不建立漂浮寵物視窗與動畫,餵食/XP 引擎僅在完整寵物模式下實例化(切到僅監看即釋放);使用量追蹤、選單列、頁面、通知與匯出照常運作。
+- 🎨 **外觀** —— Settings → General:System / Light / Dark、字型樣式(System、Rounded、Serif、Monospaced)與文字大小、儀表板文字顏色(System、High contrast,或自訂主/次文字顏色),以及選單列徽章選項 —— 標籤樣式(短代碼、短名稱或全名)、文字顏色(跟隨選單列、淺色、深色或自訂),並可為各供應商自訂徽章標籤。
 - ⌨️ **無頭 `aipet` CLI** —— 從終端機取得狀態、報表與 sprite 匯出。
 
 ## 📦 安裝(beta)
@@ -165,9 +167,9 @@ open "dist/AI Pet Usage.app"
 ## 🛡️ 隱私 —— 預設本機優先
 
 - ✅ 只讀取已知的本機使用量檔案,或使用者設定的路徑。
-- 🚫 不上傳使用量資料。共有兩個可選的網路呼叫,皆 opt-in 且預設關閉:更新檢查(Settings → General)向 GitHub 查詢最新版本;OpenRouter credits 檢查(Settings → Providers)向 openrouter.ai 查詢預付餘額 —— 兩者都不送任何使用資料。
-- 🚫 不需要帳號憑證 —— 沒有 app 帳號、不用登入。(可選的 OpenRouter credits 監控只是重用 opencode 已存的 key、僅作為請求標頭;app 永遠不會向你要憑證。)
-- 💬 每個權限提示都會說明為何需要。
+- 🚫 不上傳使用量資料。app 本身只有四種可選的網路檢查,皆不送任何使用資料:GitHub 更新檢查(自動檢查預設關閉;也可隨時手動檢查 —— Settings → General),以及 OpenRouter credits、Grok quota 與 Cursor 方案用量檢查(opt-in、預設關閉 —— Settings → Providers)。另外,啟用 Codex(預設啟用)且已安裝 Codex CLI 時,app 會啟動 Codex CLI 的本機 `codex app-server` 輔助程式來讀取你的 Codex 額度;只有在你開啟時,才會執行 `colab usage` 與 `agy -p /usage`。完整的逐項邊界見 `docs/DATA_BOUNDARY.md`。
+- 🚫 不需要帳號憑證 —— 沒有 app 帳號、不用登入。(可選的 OpenRouter、Grok 與 Cursor 檢查只是重用 CLI 或 IDE 已存的憑證 —— Cursor 也可用你自行維護的 bearer 檔或 `CURSOR_ACCESS_TOKEN` 環境變數 —— 僅作為請求標頭;app 本身沒有登入。)
+- 💬 app 啟動時 macOS 可能會詢問通知權限(通知預設開啟);可在 Settings → General 關閉通知。
 - 🧩 Provider 轉接器保持隔離,資料來源變動不影響寵物引擎。
 
 ## ⚙️ 併行模型(app + CLI)
