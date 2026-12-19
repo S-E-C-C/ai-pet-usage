@@ -94,6 +94,7 @@ if [ -x "$LSREGISTER" ]; then
   "$LSREGISTER" -f -R -trusted "$DST" >/dev/null 2>&1 || true
 fi
 touch "$DST"
+"$ROOT/Scripts/refresh-launchpad-icon.sh" "$DST" || true
 "$ROOT/Scripts/register-widget.sh" "$DST"
 # A running widget extension keeps the OLD binary's layout in memory after the .appex is
 # replaced (snapshot data updates, view code does not). Stop it and WidgetKit's cache
