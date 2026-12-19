@@ -8,6 +8,8 @@ struct UsageQuotaProgressBar: View {
     var danger: Double = 99.5
     var width: CGFloat? = 72
     var height: CGFloat = 5
+    /// Pro-rata marker (0...1 of the window elapsed): thin vertical line; nil = none.
+    var paceFraction: Double? = nil
 
     var body: some View {
         Group {
@@ -19,6 +21,16 @@ struct UsageQuotaProgressBar: View {
         }
         .frame(maxWidth: width == nil ? .infinity : nil)
         .frame(width: width, height: height)
+        .overlay(alignment: .leading) {
+            if let paceFraction {
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.55))
+                        .frame(width: 1.5, height: height + 4)
+                        .offset(x: geo.size.width * min(1, max(0, paceFraction)) - 0.75, y: -2)
+                }
+            }
+        }
         .opacity(percent == nil ? 0.35 : 1)
         .accessibilityHidden(true)
     }
@@ -36,6 +48,7 @@ struct UsageQuotaMeterRow: View {
     /// Trailing reset-day column (menu wk/mo lines); nil width = no column.
     var resetText: String? = nil
     var resetColumnWidth: CGFloat? = nil
+    var paceFraction: Double? = nil
 
     var body: some View {
         HStack(spacing: 6) {
@@ -44,7 +57,8 @@ struct UsageQuotaMeterRow: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 28, alignment: .leading)
                 .lineLimit(1)
-            UsageQuotaProgressBar(percent: percent, warn: warn, danger: danger, width: barWidth)
+            UsageQuotaProgressBar(percent: percent, warn: warn, danger: danger, width: barWidth,
+                                  paceFraction: paceFraction)
             Text(displayValue)
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()

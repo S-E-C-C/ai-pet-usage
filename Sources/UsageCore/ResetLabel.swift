@@ -38,6 +38,17 @@ public enum ResetLabel {
         return f.string(from: date)
     }
 
+    /// 時窗已經過比例(pro-rata 進度,0...1):`1 − (resetAt − now) / 窗長`。menu wk/mo 進度條上的
+    /// 細直線畫在此位置;用量填色超過它 = 用得比均速快。resetAt 缺、窗長 ≤ 0、已過重置、
+    /// 或剩餘時間 > 窗長(資料不一致)→ nil(不畫,不造假)。
+    public static func elapsedFraction(resetAt: Date?, windowMinutes: Int, now: Date = Date()) -> Double? {
+        guard let resetAt, windowMinutes > 0 else { return nil }
+        let window = Double(windowMinutes) * 60
+        let remaining = resetAt.timeIntervalSince(now)
+        guard remaining > 0, remaining <= window else { return nil }
+        return 1 - remaining / window
+    }
+
     /// a11y 完整句(視覺壓縮時朗讀仍完整):例「5-hour limit resets in 4h 59m」。
     public static func accessibility(fiveHourResetAt: Date?, weeklyResetAt: Date?, now: Date = Date()) -> String {
         if let r = fiveHourResetAt { return "5-hour limit resets in \(countdown(to: r, now: now))" }

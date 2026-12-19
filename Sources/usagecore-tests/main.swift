@@ -778,6 +778,7 @@ runSuite("ResetLabelTests", [
     ("testCompactWorstCaseFitsBudget", resetLabel.testCompactWorstCaseFitsBudget),
     ("testAccessibilityFullSentence", resetLabel.testAccessibilityFullSentence),
     ("testDayLabelWeeklyMonthly", resetLabel.testDayLabelWeeklyMonthly),
+    ("testElapsedFractionProRata", resetLabel.testElapsedFractionProRata),
 ])
 
 let engineLoopTests = EngineV2LoopTests()

@@ -205,11 +205,6 @@ private struct ProviderStatusRow: View {
                     .padding(.leading, nestedUnderCategory ? 10 : 0)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(resetLabel)
-                    .font(.caption).monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.85)
-                    .frame(width: MenuPanelMetrics.resetColumnWidth, alignment: .trailing)
             }
             VStack(alignment: .leading, spacing: 3) {
                 if !LimitMeterChrome.skipsFiveHourMeter(state.providerId) {
@@ -237,6 +232,7 @@ private struct ProviderStatusRow: View {
             warn: model.settings.core.warnThresholdPercent,
             danger: model.settings.core.dangerThresholdPercent,
             barWidth: nil,
+            resetText: w.resetAt.map { ResetLabel.countdown(to: $0, now: now) },
             resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth)
     }
 
@@ -256,7 +252,9 @@ private struct ProviderStatusRow: View {
                 danger: model.settings.core.dangerThresholdPercent,
                 barWidth: nil,
                 resetText: weeklyResetDay,
-                resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth)
+                resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth,
+                paceFraction: w.idle ? nil
+                    : ResetLabel.elapsedFraction(resetAt: w.resetAt, windowMinutes: w.windowMinutes, now: now))
             if overflow {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.caption2).foregroundStyle(.orange)
@@ -276,13 +274,6 @@ private struct ProviderStatusRow: View {
             return "Monthly \(asOf) — Cursor dashboard has not refreshed since"
         }
         return "Weekly \(asOf) — Claude Code statusline has not refreshed since"
-    }
-
-    private var resetLabel: String {
-        // 標題列只放 5h 倒數(無 → "—");weekly/monthly 重置日改在 wk/mo 計量列尾端(weeklyResetDay)。
-        ResetLabel.compact(fiveHourResetAt: LimitMeterChrome.skipsFiveHourMeter(state.providerId)
-                            ? nil : state.fiveHour.resetAt,
-                           weeklyResetAt: nil, now: now)
     }
 
     /// wk/mo 計量列尾端的重置日:`Mon 09:00`(weekly)/ `Jan 1`(monthly)。

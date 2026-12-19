@@ -735,6 +735,19 @@ final class ResetLabelTests: XCTestCase {
                        "no reset scheduled")
     }
 
+    func testElapsedFractionProRata() {
+        let week = 10_080
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(7 * 86400), windowMinutes: week, now: now), 0, "剛重置 → 0")
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(3.5 * 86400), windowMinutes: week, now: now), 0.5)
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(86400), windowMinutes: week, now: now)!, 6.0 / 7, accuracy: 1e-9)
+        XCTAssertEqual(ResetLabel.elapsedFraction(resetAt: at(15 * 86400), windowMinutes: 43_200, now: now), 0.5, "monthly 30 天窗")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: nil, windowMinutes: week, now: now), "無重置時間")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(86400), windowMinutes: 0, now: now), "窗長未知")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(0), windowMinutes: week, now: now), "已到重置")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(-60), windowMinutes: week, now: now), "已過重置(過期資料)")
+        XCTAssertNil(ResetLabel.elapsedFraction(resetAt: at(8 * 86400), windowMinutes: week, now: now), "剩餘 > 窗長 → 資料不一致")
+    }
+
     /// 1_000_000 epoch = 1970-01-12 (Mon) 13:46:40 UTC。
     func testDayLabelWeeklyMonthly() {
         let en = Locale(identifier: "en_US"), utc = TimeZone(identifier: "UTC")!
@@ -775,7 +788,7 @@ final class MenuPanelMetricsTests: XCTestCase {
                       "wk 100% 必須放得進欄寬")
     }
 
-    /// 計量列 reset 日欄:en_US 七個週名(23:46)與最寬月份標籤都放得進欄寬,不靠縮字。
+    /// 計量列 reset 欄:en_US 七個週名(23:46)、月份標籤與 5h 倒數都放得進欄寬,不靠縮字。
     func testMeterResetColumnFitsEnglish() {
         let now = Date(timeIntervalSince1970: 1_000_000)   // Mon 1970-01-12 13:46:40 UTC
         let en = Locale(identifier: "en_US"), utc = TimeZone(identifier: "UTC")!
@@ -787,6 +800,9 @@ final class MenuPanelMetricsTests: XCTestCase {
             ResetLabel.day(now.addingTimeInterval(Double(m) * 31 * 86400 + 18 * 86400), monthly: true,
                            now: now, locale: en, timeZone: utc)
         }
+        // 5h 計量列的倒數(5h 窗最長 "4h 59m";另放 countdown 最寬的 "48h 59m" 防過期資料)
+        let countdownSeconds: [TimeInterval] = [17_940, 176_340]   // 4h 59m, 48h 59m
+        labels += countdownSeconds.map { ResetLabel.countdown(to: now.addingTimeInterval($0), now: now) }
         let worst = labels.map { ($0, MenuPanelMetrics.measuredMeterResetWidth($0)) }.max { $0.1 < $1.1 }!
         print("measured worst meter reset label = \(worst.0) \(worst.1)pt (column \(MenuPanelMetrics.meterResetColumnWidth)pt)")
         XCTAssertTrue(worst.1 <= MenuPanelMetrics.meterResetColumnWidth,

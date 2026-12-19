@@ -930,7 +930,7 @@ struct GaugeBar: View {
     private var color: Color {
         if percent >= danger { return .red }
         if percent >= warn { return .orange }
-        return .green
+        return .blue
     }
 }
 
