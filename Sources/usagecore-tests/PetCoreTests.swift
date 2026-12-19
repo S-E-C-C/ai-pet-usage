@@ -734,6 +734,30 @@ final class ResetLabelTests: XCTestCase {
         XCTAssertEqual(ResetLabel.accessibility(fiveHourResetAt: nil, weeklyResetAt: nil, now: now),
                        "no reset scheduled")
     }
+
+    /// 1_000_000 epoch = 1970-01-12 (Mon) 13:46:40 UTC。
+    func testDayLabelWeeklyMonthly() {
+        let en = Locale(identifier: "en_US"), utc = TimeZone(identifier: "UTC")!
+        func day(_ d: Date?, monthly: Bool) -> String? {
+            ResetLabel.day(d, monthly: monthly, now: now, locale: en, timeZone: utc)
+        }
+        XCTAssertEqual(day(nil, monthly: false), nil, "無重置 → 不顯示")
+        XCTAssertEqual(day(at(0), monthly: false), "now")
+        XCTAssertEqual(day(at(-60), monthly: true), "now")
+        XCTAssertEqual(day(at(6 * 86400), monthly: false), "Sun 13:46", "weekly → 週名 + 時間")
+        XCTAssertEqual(day(at(3600), monthly: false), "Mon 14:46", "同日稍後")
+        XCTAssertEqual(day(at(7 * 86400), monthly: false), "Mon 13:46", "剛重置的 weekly(恰 7 天)仍走週名")
+        XCTAssertEqual(day(at(7 * 86400 + 60), monthly: false), "Jan 19", "weekly > 7 天 → 月日(週名會含糊)")
+        XCTAssertEqual(day(at(6 * 86400), monthly: true), "Jan 18", "monthly → 月日")
+        XCTAssertEqual(day(at(20 * 86400), monthly: true), "Feb 1")
+        XCTAssertTrue((day(at(2 * 86400 + 10 * 3600), monthly: false) ?? "").count <= 9,
+                      "最壞 weekly 標籤(Wed 23:46)≤ 9 字元,窄欄放得下")
+        // timeZone / locale 參數確實生效(非 UTC、非 en_US)
+        XCTAssertEqual(ResetLabel.day(at(6 * 86400), monthly: false, now: now, locale: en,
+                                      timeZone: TimeZone(identifier: "Asia/Hong_Kong")!), "Sun 21:46")
+        XCTAssertEqual(ResetLabel.day(at(6 * 86400), monthly: true, now: now,
+                                      locale: Locale(identifier: "en_GB"), timeZone: utc), "18 Jan")
+    }
 }
 
 // MARK: - Menu 面板欄寬(100% 三位數截字修復)
@@ -749,6 +773,24 @@ final class MenuPanelMetricsTests: XCTestCase {
         XCTAssertTrue(MenuPanelMetrics.measuredWindowCellWidth(label: "wk", value: "100%")
                         <= MenuPanelMetrics.windowColumnWidth,
                       "wk 100% 必須放得進欄寬")
+    }
+
+    /// 計量列 reset 日欄:en_US 七個週名(23:46)與最寬月份標籤都放得進欄寬,不靠縮字。
+    func testMeterResetColumnFitsEnglish() {
+        let now = Date(timeIntervalSince1970: 1_000_000)   // Mon 1970-01-12 13:46:40 UTC
+        let en = Locale(identifier: "en_US"), utc = TimeZone(identifier: "UTC")!
+        var labels: [String] = (0..<7).compactMap { d in
+            ResetLabel.day(now.addingTimeInterval(Double(d) * 86400 + 10 * 3600), monthly: false,
+                           now: now, locale: en, timeZone: utc)
+        }
+        labels += (0..<12).compactMap { m in
+            ResetLabel.day(now.addingTimeInterval(Double(m) * 31 * 86400 + 18 * 86400), monthly: true,
+                           now: now, locale: en, timeZone: utc)
+        }
+        let worst = labels.map { ($0, MenuPanelMetrics.measuredMeterResetWidth($0)) }.max { $0.1 < $1.1 }!
+        print("measured worst meter reset label = \(worst.0) \(worst.1)pt (column \(MenuPanelMetrics.meterResetColumnWidth)pt)")
+        XCTAssertTrue(worst.1 <= MenuPanelMetrics.meterResetColumnWidth,
+                      "\(worst.0) \(worst.1)pt 必須放得進 reset 日欄 \(MenuPanelMetrics.meterResetColumnWidth)pt")
     }
 
     func testPanelWidthAccommodatesColumns() {

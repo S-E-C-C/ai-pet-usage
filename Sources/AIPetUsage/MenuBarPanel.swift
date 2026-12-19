@@ -236,7 +236,8 @@ private struct ProviderStatusRow: View {
             valueText: value,
             warn: model.settings.core.warnThresholdPercent,
             danger: model.settings.core.dangerThresholdPercent,
-            barWidth: nil)
+            barWidth: nil,
+            resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth)
     }
 
     @ViewBuilder
@@ -253,7 +254,9 @@ private struct ProviderStatusRow: View {
                 valueText: w.idle ? "idle" : nil,
                 warn: model.settings.core.warnThresholdPercent,
                 danger: model.settings.core.dangerThresholdPercent,
-                barWidth: nil)
+                barWidth: nil,
+                resetText: weeklyResetDay,
+                resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth)
             if overflow {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.caption2).foregroundStyle(.orange)
@@ -276,9 +279,16 @@ private struct ProviderStatusRow: View {
     }
 
     private var resetLabel: String {
-        // 壓縮:5h → 純倒數;weekly → "wk " + 倒數;皆無 → "—"(完整語意在 a11y)。
-        ResetLabel.compact(fiveHourResetAt: state.fiveHour.resetAt,
-                           weeklyResetAt: state.weekly.resetAt, now: now)
+        // 標題列只放 5h 倒數(無 → "—");weekly/monthly 重置日改在 wk/mo 計量列尾端(weeklyResetDay)。
+        ResetLabel.compact(fiveHourResetAt: LimitMeterChrome.skipsFiveHourMeter(state.providerId)
+                            ? nil : state.fiveHour.resetAt,
+                           weeklyResetAt: nil, now: now)
+    }
+
+    /// wk/mo 計量列尾端的重置日:`Mon 09:00`(weekly)/ `Jan 1`(monthly)。
+    private var weeklyResetDay: String? {
+        ResetLabel.day(state.weekly.resetAt,
+                       monthly: CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId), now: now)
     }
 
     /// a11y 全句(視覺壓縮,朗讀仍完整念出兩窗 + 重置)。
@@ -294,10 +304,17 @@ private struct ProviderStatusRow: View {
         } else {
             windows = "5 hour \(win(state.fiveHour)), weekly \(win(state.weekly))\(weeklyAge)"
         }
+        let fiveAt = LimitMeterChrome.skipsFiveHourMeter(state.providerId) ? nil : state.fiveHour.resetAt
+        // weekly/monthly 重置只念一次(日標籤);5h 有重置才在前面加 5h 句。
+        guard let day = weeklyResetDay else {
+            return "\(brand.displayName): \(windows). "
+                + ResetLabel.accessibility(fiveHourResetAt: fiveAt, weeklyResetAt: nil, now: now)
+        }
+        let period = CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "Monthly" : "Weekly"
+        let periodReset = "\(period) limit resets \(day == "now" ? "now" : "on \(day)")"
         return "\(brand.displayName): \(windows). "
-            + ResetLabel.accessibility(fiveHourResetAt: LimitMeterChrome.skipsFiveHourMeter(state.providerId)
-                                        ? nil : state.fiveHour.resetAt,
-                                       weeklyResetAt: state.weekly.resetAt, now: now)
+            + (fiveAt == nil ? periodReset
+               : ResetLabel.accessibility(fiveHourResetAt: fiveAt, weeklyResetAt: nil, now: now) + ". " + periodReset)
     }
 }
 

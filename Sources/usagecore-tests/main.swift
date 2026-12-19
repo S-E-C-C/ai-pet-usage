@@ -777,6 +777,7 @@ runSuite("ResetLabelTests", [
     ("testCompactPrecedenceAndPrefix", resetLabel.testCompactPrecedenceAndPrefix),
     ("testCompactWorstCaseFitsBudget", resetLabel.testCompactWorstCaseFitsBudget),
     ("testAccessibilityFullSentence", resetLabel.testAccessibilityFullSentence),
+    ("testDayLabelWeeklyMonthly", resetLabel.testDayLabelWeeklyMonthly),
 ])
 
 let engineLoopTests = EngineV2LoopTests()
@@ -931,6 +932,7 @@ let menuMetrics = MenuPanelMetricsTests()
 runSuite("MenuPanelMetricsTests", [
     ("testWindowColumnFitsWorstCase", menuMetrics.testWindowColumnFitsWorstCase),
     ("testPanelWidthAccommodatesColumns", menuMetrics.testPanelWidthAccommodatesColumns),
+    ("testMeterResetColumnFitsEnglish", menuMetrics.testMeterResetColumnFitsEnglish),
 ])
 
 let statusRenderer = StatusRendererTests()

@@ -33,6 +33,9 @@ struct UsageQuotaMeterRow: View {
     var danger: Double = 99.5
     /// nil = fill the space between label and value (menu panel rows).
     var barWidth: CGFloat? = 72
+    /// Trailing reset-day column (menu wk/mo lines); nil width = no column.
+    var resetText: String? = nil
+    var resetColumnWidth: CGFloat? = nil
 
     var body: some View {
         HStack(spacing: 6) {
@@ -49,6 +52,14 @@ struct UsageQuotaMeterRow: View {
                 .frame(width: 38, alignment: .trailing)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
+            if let resetColumnWidth {
+                Text(resetText ?? "")
+                    .font(.caption2).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: resetColumnWidth, alignment: .trailing)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
     }
 

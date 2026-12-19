@@ -23,6 +23,21 @@ public enum ResetLabel {
         return "—"
     }
 
+    /// wk/mo 計量列尾端的重置「日」標籤(menu 面板):weekly → 本地化短週名 + 24h 時間(`Mon 09:00`);
+    /// monthly、或 weekly 但超過 7 天後(週名會含糊)→ 本地化短月日(`Jan 1`);已到/過期 → `now`;nil → nil(不顯示)。
+    /// 剛重置的 weekly 窗(resetAt = now + 7d)仍走週名,不會在 7 天邊界上月日/週名來回跳。
+    public static func day(_ date: Date?, monthly: Bool, now: Date = Date(),
+                           locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard let date else { return nil }
+        let s = date.timeIntervalSince(now)
+        if s <= 0 { return "now" }
+        let f = DateFormatter()
+        f.locale = locale
+        f.timeZone = timeZone
+        f.setLocalizedDateFormatFromTemplate(monthly || s > 7 * 86400 ? "MMMd" : "EEEHHmm")
+        return f.string(from: date)
+    }
+
     /// a11y 完整句(視覺壓縮時朗讀仍完整):例「5-hour limit resets in 4h 59m」。
     public static func accessibility(fiveHourResetAt: Date?, weeklyResetAt: Date?, now: Date = Date()) -> String {
         if let r = fiveHourResetAt { return "5-hour limit resets in \(countdown(to: r, now: now))" }

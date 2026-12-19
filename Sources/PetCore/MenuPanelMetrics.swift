@@ -37,6 +37,16 @@ public enum MenuPanelMetrics {
     /// OpenBot-style meter row: label + progress bar + % (see `UsageQuotaMeterRow`).
     public static let quotaBarWidth: CGFloat = 72
     public static let quotaValueColumnWidth: CGFloat = 38
+    /// 計量列尾端 reset 日欄(`Wed 23:46` / `Jan 18`)。en_US 最寬週名實測 ~53pt、pt_BR ~56pt;
+    /// 更長的語系(vi ~63pt)靠 view 的 minimumScaleFactor(0.8) 縮字。見 testMeterResetColumnFitsEnglish。
+    public static let meterResetColumnWidth: CGFloat = 58
+
+    /// reset 日欄內容寬:caption2 monospacedDigit(與 UsageQuotaMeterRow 的 reset Text 字體規格一致)。
+    public static func measuredMeterResetWidth(_ text: String) -> CGFloat {
+        let size = NSFont.preferredFont(forTextStyle: .caption2).pointSize
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        return (text as NSString).size(withAttributes: [.font: font]).width
+    }
 
     /// 面板總寬 = max(360, dot + 名稱 + bar + % + reset + padding)。進度條版取代純文字雙欄後略增。
     public static let panelWidth: CGFloat =
