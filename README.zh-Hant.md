@@ -167,9 +167,9 @@ open "dist/AI Pet Usage.app"
 ## 🛡️ 隱私 —— 預設本機優先
 
 - ✅ 只讀取已知的本機使用量檔案,或使用者設定的路徑。
-- 🚫 不上傳使用量資料。共有兩個可選的網路呼叫,皆 opt-in 且預設關閉:更新檢查(Settings → General)向 GitHub 查詢最新版本;OpenRouter credits 檢查(Settings → Providers)向 openrouter.ai 查詢預付餘額 —— 兩者都不送任何使用資料。
+- 🚫 不上傳使用量資料。app 本身只有三種可選的網路檢查,皆不送任何使用資料:GitHub 更新檢查(自動檢查預設關閉;也可隨時手動檢查 —— Settings → General),以及 OpenRouter credits 與 Grok quota 檢查(opt-in、預設關閉 —— Settings → Providers)。另外,啟用 Codex(預設啟用)且已安裝 Codex CLI 時,app 會啟動 Codex CLI 的本機 `codex app-server` 輔助程式來讀取你的 Codex 額度。完整的逐項邊界見 `docs/DATA_BOUNDARY.md`。
 - 🚫 不需要帳號憑證 —— 沒有 app 帳號、不用登入。(可選的 OpenRouter credits 監控只是重用 opencode 已存的 key、僅作為請求標頭;app 永遠不會向你要憑證。)
-- 💬 每個權限提示都會說明為何需要。
+- 💬 app 啟動時 macOS 可能會詢問通知權限(通知預設開啟);可在 Settings → General 關閉通知。
 - 🧩 Provider 轉接器保持隔離,資料來源變動不影響寵物引擎。
 
 ## ⚙️ 併行模型(app + CLI)

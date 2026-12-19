@@ -2,7 +2,7 @@
 
 This document lists exactly which local files the app reads, what is extracted, and why. It is the source of truth for the in-app "Providers" and "Data & Privacy" settings copy.
 
-Everything is read-only. Your usage data is never uploaded — no telemetry, no account login. Optional network integrations (each opt-in and off by default; none sends usage data) include a GitHub version check (Settings → General), OpenRouter credits, Colab credits, Grok quota, Cursor quota, and Antigravity quota — see the sections below.
+Everything is read-only. Your usage data is never uploaded — no telemetry, no account login. The app itself makes four kinds of optional network check, and none sends usage data: the GitHub update check (automatic checking is off by default; you can also check manually at any time — Settings → General), and the OpenRouter credits, Grok quota and Cursor plan-usage checks (opt-in, off by default — Settings → Providers). Separately, the app starts local command-line helpers that may contact their own services: the Codex CLI's `codex app-server` (when Codex is enabled — the default — and the Codex CLI is installed), and, only if you turn them on, `colab usage` and `agy -p /usage`. The full per-integration boundary is in `docs/DATA_BOUNDARY.md`.
 
 ## Codex (`providerId: codex`)
 
@@ -21,6 +21,8 @@ Everything is read-only. Your usage data is never uploaded — no telemetry, no 
 | `event_msg` / `token_count` | `info.total_token_usage` (input, cached_input, output), `rate_limits.primary/secondary` (`used_percent`, `window_minutes`, `resets_at` / `resets_in_seconds`), `plan_type`, line `timestamp` | token ledger events (per-turn deltas of cumulative totals) and official 5-hour / weekly limit readings |
 
 **Not read**: prompts, assistant messages, tool call payloads, `history.jsonl`, auth files.
+
+**Official limits via the local helper.** When the Codex provider is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local helper (`codex app-server`) at most about once a minute to read your official Codex rate limits. From its reply the app keeps only the 5-hour and weekly limit percentages, the window lengths that tell those two apart, their reset times, and a sanitized plan label, stored with your other limit readings. The helper is a program from your installed Codex CLI, not part of this app; this document does not describe the helper's own behavior. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes.
 
 **Narrow decode (privacy boundary).** Each matching line is parsed through a **narrow decoder** that
 declares only the fields listed above. Undeclared fields — `session_meta`'s `base_instructions`, a
@@ -233,7 +235,7 @@ For people who use the **google-colab-cli** (`colab`) and want compute-unit bala
 
 ## OpenRouter credits (optional, off by default; not a provider adapter)
 
-For people who run **opencode** on OpenRouter prepaid credits. This feature is **opt-in** (Settings → Providers), default **off**, and lives entirely outside the
+For people who run **opencode** on OpenRouter prepaid credits. This is one of the app's optional network checks (see `DATA_BOUNDARY.md`); it is **opt-in** (Settings → Providers), default **off**, and lives entirely outside the
 adapter layer — it produces no usage events, no rate-limit readings, and never feeds the rings, moods,
 notifications, reports, or the CLI.
 
