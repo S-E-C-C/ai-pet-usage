@@ -1018,6 +1018,7 @@ cp "$ROOT/Scripts/write-info-plist.sh" "$MROOT/Scripts/write-info-plist.sh"
 cp "$ROOT/Scripts/generate-app-icon.sh" "$MROOT/Scripts/generate-app-icon.sh"
 mkdir -p "$MROOT/macOS/AppIcon"
 cp "$ROOT/macOS/AppIcon/app-icon-source.png" "$MROOT/macOS/AppIcon/"
+cp -R "$ROOT/macOS/AppIcon/Assets.xcassets" "$MROOT/macOS/AppIcon/"
 chmod +x "$MROOT/Scripts/generate-app-icon.sh"
 cat > "$MROOT/Scripts/swiftpm.sh" <<'FSP'
 #!/bin/bash

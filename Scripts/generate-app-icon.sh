@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/macOS/AppIcon/app-icon-source.png"
 OUT_ICNS="$ROOT/macOS/AppIcon/AppIcon.icns"
+APPICONSET="$ROOT/macOS/AppIcon/Assets.xcassets/AppIcon.appiconset"
 MARK_22="$ROOT/macOS/AppIcon/AppMark-22.png"
 MARK_32="$ROOT/macOS/AppIcon/AppMark-32.png"
 
@@ -28,10 +29,12 @@ declare -a SPECS=(
     512:icon_512x512.png
     1024:icon_512x512@2x.png
 )
+mkdir -p "$APPICONSET"
 for spec in "${SPECS[@]}"; do
     size="${spec%%:*}"
     name="${spec#*:}"
     sips -z "$size" "$size" "$SRC" --out "$iconset/$name" >/dev/null
+    cp "$iconset/$name" "$APPICONSET/$name"
 done
 
 iconutil -c icns "$iconset" -o "$OUT_ICNS"

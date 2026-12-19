@@ -289,6 +289,7 @@ cat > "$TMP/src.expected" <<'EOF'
     <key>CFBundleVersion</key><string>0.4.0</string>
     <key>AIPetUsageBuildChannel</key><string>source</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>

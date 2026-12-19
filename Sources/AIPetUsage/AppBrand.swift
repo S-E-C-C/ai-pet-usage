@@ -8,6 +8,7 @@ enum AppBrand {
 
   /// Finder / Settings / About; set on `NSApp` at launch when running from a `.app` bundle.
   static func applicationIcon() -> NSImage? {
+    if let named = NSImage(named: "AppIcon"), named.isValid { return named }
     guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") else { return nil }
     return NSImage(contentsOf: url)
   }

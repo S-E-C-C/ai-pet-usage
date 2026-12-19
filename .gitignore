@@ -5,6 +5,7 @@
 !macOS/
 !macOS/AIPetUsageWidget.xcodeproj/
 !macOS/AIPetUsageWidget.xcodeproj/**
+macOS/AppIcon/Assets.xcassets/AppIcon.appiconset/icon_*.png
 DerivedData/
 dist/
 *.app
