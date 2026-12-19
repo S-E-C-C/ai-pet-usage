@@ -167,8 +167,8 @@ open "dist/AI Pet Usage.app"
 ## 🛡️ 隱私 —— 預設本機優先
 
 - ✅ 只讀取已知的本機使用量檔案,或使用者設定的路徑。
-- 🚫 不上傳使用量資料。app 本身只有三種可選的網路檢查,皆不送任何使用資料:GitHub 更新檢查(自動檢查預設關閉;也可隨時手動檢查 —— Settings → General),以及 OpenRouter credits 與 Grok quota 檢查(opt-in、預設關閉 —— Settings → Providers)。另外,啟用 Codex(預設啟用)且已安裝 Codex CLI 時,app 會啟動 Codex CLI 的本機 `codex app-server` 輔助程式來讀取你的 Codex 額度。完整的逐項邊界見 `docs/DATA_BOUNDARY.md`。
-- 🚫 不需要帳號憑證 —— 沒有 app 帳號、不用登入。(可選的 OpenRouter credits 監控只是重用 opencode 已存的 key、僅作為請求標頭;app 永遠不會向你要憑證。)
+- 🚫 不上傳使用量資料。app 本身只有四種可選的網路檢查,皆不送任何使用資料:GitHub 更新檢查(自動檢查預設關閉;也可隨時手動檢查 —— Settings → General),以及 OpenRouter credits、Grok quota 與 Cursor 方案用量檢查(opt-in、預設關閉 —— Settings → Providers)。另外,啟用 Codex(預設啟用)且已安裝 Codex CLI 時,app 會啟動 Codex CLI 的本機 `codex app-server` 輔助程式來讀取你的 Codex 額度;只有在你開啟時,才會執行 `colab usage` 與 `agy -p /usage`。完整的逐項邊界見 `docs/DATA_BOUNDARY.md`。
+- 🚫 不需要帳號憑證 —— 沒有 app 帳號、不用登入。(可選的 OpenRouter、Grok 與 Cursor 檢查只是重用 CLI 或 IDE 已存的憑證 —— Cursor 也可用你自行維護的 bearer 檔或 `CURSOR_ACCESS_TOKEN` 環境變數 —— 僅作為請求標頭;app 本身沒有登入。)
 - 💬 app 啟動時 macOS 可能會詢問通知權限(通知預設開啟);可在 Settings → General 關閉通知。
 - 🧩 Provider 轉接器保持隔離,資料來源變動不影響寵物引擎。
 

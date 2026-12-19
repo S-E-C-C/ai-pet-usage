@@ -432,7 +432,7 @@ struct DataHealthSettings: View {
                 Text("""
                 Each dashboard number is traceable to one of these sources. Local logs are read on this Mac only. \
                 Cursor local logs use the provider toggle (on by default); official Cursor plan % is opt-in under Providers → Cursor (toggle + Allow). \
-                Other network sources (OpenRouter, Colab, Grok credit %, Antigravity plan %) are opt-in under Providers. \
+                Other opt-in sources under Providers: OpenRouter and Grok credit % (network checks), Colab and Antigravity plan % (via their CLIs). \
                 Codex official limits come from the Codex CLI's local helper when Codex is enabled and the Codex CLI is installed. \
                 A degraded source never blanks the rest of the dashboard.
                 """)
@@ -953,8 +953,8 @@ struct DataPrivacySettings: View {
             }
             Section("Privacy") {
                 Text("""
-                • Usage data is parsed and stored only on this Mac and is never uploaded — no telemetry, no account login. The app itself makes three kinds of optional network check: a GitHub version check for updates (automatic checking is off by default; you can also check manually — Settings → General), and an OpenRouter credit-balance check and a Grok quota check (opt-in, off by default — Settings → Providers). None of them sends usage data. When Codex is enabled (the default) and the Codex CLI is installed, the app also starts the Codex CLI's local helper to read your Codex limits; the helper is part of the Codex CLI, and this list does not describe its own behavior.
-                • Only usage metadata is read — token counts, model IDs, project paths, timestamps, rate-limit numbers, plan/tier labels, and costs a tool records itself — never prompts or message contents. Each enabled monitor additionally reads one credential narrowly — the OpenRouter key from opencode's auth.json, or the Grok session token from ~/.grok/auth.json — used only as its request's auth headers and never stored or shown.
+                • Usage data is parsed and stored only on this Mac and is never uploaded — no telemetry, no account login. The app itself makes four kinds of optional network check: a GitHub version check for updates (automatic checking is off by default; you can also check manually — Settings → General), and an OpenRouter credit-balance check, a Grok quota check and a Cursor plan-usage check (opt-in, off by default — Settings → Providers). None of them sends usage data. When Codex is enabled (the default) and the Codex CLI is installed, the app also starts the Codex CLI's local helper to read your Codex limits; the helper is part of the Codex CLI, and this list does not describe its own behavior. The opt-in Colab and Antigravity checks run the colab and agy command-line tools, which use their own logins.
+                • Only usage metadata is read — token counts, model IDs, project paths, timestamps, rate-limit numbers, plan/tier labels, and costs a tool records itself — never prompts or message contents. Each enabled monitor additionally reads one credential narrowly — the OpenRouter key from opencode's auth.json, the Grok session token from ~/.grok/auth.json, or the Cursor token from a bearer file, the CURSOR_ACCESS_TOKEN environment variable, or Cursor's state.vscdb (never the Keychain) — used only as its request's auth headers and never stored or shown (a locked Cursor database is briefly copied to a temporary folder for the read, then deleted).
                 • HTML reports are local files and redact full project paths by default.
                 """)
                 .font(.caption)
