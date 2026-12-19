@@ -715,10 +715,10 @@ struct ProviderSettings: View {
                         ))
                         .disabled(!model.settings.core.enabledProviders.contains("grok-code"))
                         Text("""
-                        Off by default. Uses the API key from your grok CLI `auth.json` (active account only) \
-                        and asks cli-chat-proxy.grok.com for weekly credit % — about every 15 minutes and on \
+                        Off by default. Uses the session token your grok CLI saved in `auth.json` (active account only) \
+                        and asks cli-chat-proxy.grok.com for your billing-period credit usage % — about every 15 minutes and on \
                         Refresh. Token is sent only there over HTTPS; not stored by this app. On 401, run \
-                        `grok` once to re-log in. Appears on the Grok weekly meter and in Data Health.
+                        `grok` once to re-log in. Appears on the Grok weekly meter (as an estimate) and in Data Health.
                         """)
                             .font(.caption).foregroundStyle(.secondary)
                     }

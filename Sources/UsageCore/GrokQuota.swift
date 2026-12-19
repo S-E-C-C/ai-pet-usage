@@ -100,7 +100,9 @@ public enum GrokKeyParser {
 
 // MARK: - 快照與結果(封閉詞彙)
 
-/// 額度快照(memory-only;絕不持久化 —— boundary #73 回應資料分類)。
+/// 額度快照(boundary #73;本身不寫檔。但經 `GrokChromeDisplay.normalizeLimitState` 套到 chrome 後,
+/// app 會把四捨五入的 %、reset 時間與觀測時間寫入 widget snapshot `widget-snapshot.json`(App Support,
+/// 另視條件寫 App Group 與 `/Users/Shared` mirror,最多三處)—— 見 docs/DATA_BOUNDARY.md「Widget snapshot」)。
 public struct GrokQuotaSnapshot: Sendable, Equatable {
     public var usedPercent: Double            // 顯示值(≤100;provider-reported)
     /// raw 值 >100 時為 true(owner 裁示:clamp 只是顯示強健性,**不得把 upstream
