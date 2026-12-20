@@ -63,12 +63,11 @@ public enum UsageCLIJSON {
         let todayFresh = utc.isDate(dashboard.generatedAt, inSameDayAs: now)
         let totals = totalsPayload(todayFresh ? dashboard.todayTotals : .zero)
 
-        let tokensByProvider = firstTokensByProviderId(dashboard.todayByProvider, todayFresh: todayFresh)
         var providers: [Provider] = []
         let limitById = firstLimitsByProviderId(dashboard.limitStates)
         for id in enabledProviders.sorted() {
-            let state = limitById[id]
-            let toks = tokensByProvider[id] ?? .zero
+            let state = limitState(forEnabled: id, exact: limitById, states: dashboard.limitStates, now: now)
+            let toks = tokensToday(forEnabled: id, from: dashboard.todayByProvider, todayFresh: todayFresh)
             providers.append(Provider(
                 id: id,
                 limit: limitPayload(state: state, now: now),
@@ -101,16 +100,41 @@ public enum UsageCLIJSON {
         return out
     }
 
-    private static func firstTokensByProviderId(
-        _ rows: [ProviderDaySummary],
+    private static func chromeRootId(_ id: String) -> String {
+        if id == "antigravity" || id.hasPrefix("antigravity-") { return "antigravity" }
+        if id == "claude-code" || id.hasPrefix("claude-code-") { return "claude-code" }
+        if id == "cursor-ide" || id.hasPrefix("cursor-ide-") { return "cursor-ide" }
+        return id
+    }
+
+    private static func limitState(
+        forEnabled enabledId: String,
+        exact: [String: ProviderLimitState],
+        states: [ProviderLimitState],
+        now: Date
+    ) -> ProviderLimitState? {
+        if let st = exact[enabledId], preferredWindow(st, now: now) != nil { return st }
+        let scoped = states.filter { chromeRootId($0.providerId) == enabledId }
+        return scoped.max(by: { eligibleLimitScore($0, now: now) < eligibleLimitScore($1, now: now) })
+    }
+
+    /// Score for picking among scoped chrome ids — only readings `preferredWindow` would publish.
+    private static func eligibleLimitScore(_ state: ProviderLimitState, now: Date) -> Int {
+        guard let window = preferredWindow(state, now: now) else { return -1 }
+        return intPercent(window.usedPercent) ?? -1
+    }
+
+    private static func tokensToday(
+        forEnabled enabledId: String,
+        from rows: [ProviderDaySummary],
         todayFresh: Bool
-    ) -> [String: TokenBreakdown] {
-        var out: [String: TokenBreakdown] = [:]
-        guard todayFresh else { return out }
-        for row in rows {
-            if out[row.providerId] == nil { out[row.providerId] = row.tokens }
+    ) -> TokenBreakdown {
+        guard todayFresh else { return .zero }
+        var acc = TokenBreakdown.zero
+        for row in rows where row.providerId == enabledId || chromeRootId(row.providerId) == enabledId {
+            acc = acc + row.tokens
         }
-        return out
+        return acc
     }
 
     /// Bundle catalog stamp: latest `effectiveFrom` in the default price table (YYYY-MM-DD).

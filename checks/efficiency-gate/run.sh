@@ -21,7 +21,11 @@ fi
 for t in testTodayChromeFalseSkipsThreeLedgerWalks testPreservingTodayAnalyticsCarriesCharts testMonotonicAppendSkipsFullSort; do
   # EngineV2 NSLog can splice into the `✓` line for testMonotonicAppendSkipsFullSort; match stable suffix.
   needle="$t"
-  if [ "$t" = testMonotonicAppendSkipsFullSort ]; then needle=AppendSkipsFullSort; fi
+  case "$t" in
+    testTodayChromeFalseSkipsThreeLedgerWalks) needle=SkipsThreeLedgerWalks ;;
+    testMonotonicAppendSkipsFullSort) needle=AppendSkipsFullSort ;;
+    testPreservingTodayAnalyticsCarriesCharts) needle=CarriesCharts ;;
+  esac
   if ! grep -qF "$needle" "$LOG"; then
     echo "efficiency-gate: contract test $t did not run/pass" >&2
     exit 1

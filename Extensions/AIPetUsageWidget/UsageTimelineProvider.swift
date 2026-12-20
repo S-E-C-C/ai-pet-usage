@@ -32,6 +32,8 @@ struct UsageTimelineProvider: TimelineProvider {
             if let reset = row.weeklyResetAt, reset > now { entryDates.append(reset) }
         }
         entryDates.sort()
+        var seenDates = Set<Date>()
+        entryDates = entryDates.filter { seenDates.insert($0).inserted }
         let entries = entryDates.map { UsageEntry(date: $0, snapshot: snap) }
         let next = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
         completion(Timeline(entries: entries, policy: .after(next)))

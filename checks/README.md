@@ -23,6 +23,7 @@ Nim and TypeSafe AI are listed for future adapter work; they are not app provide
 **Env**
 
 - `PRE_COMMIT_BASE_REF` — diff base for the findings packet (default `origin/main`; uses `BASE...HEAD`, not empty worktree).
+- `PRE_COMMIT_PACKET_STAGED_ONLY=1` — packet uses **staged vs HEAD** only (slice review for sol / Fable; not the whole branch).
 - `PRE_COMMIT_DIFF_LINES` — max unified-diff lines embedded in the packet (default `500`).
 - `SKIP_USAGE_TESTS_RUN=0` — run full `usagecore-tests` inside Phase 1 (default `1` in this script for CLT speed).
 - `DISPATCH_PY` — path to `~/.claude/lib/dispatch.py` (requires `--prompt-file` + `--outdir`; script passes these).

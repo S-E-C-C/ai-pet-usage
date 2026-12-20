@@ -36,6 +36,8 @@ runSuite("UsageCLIJSONTests", [
     ("testNonFinitePercentOmitsUsedPercent", usageCLIJSON.testNonFinitePercentOmitsUsedPercent),
     ("testUnknownConfidenceOmitsPercent", usageCLIJSON.testUnknownConfidenceOmitsPercent),
     ("testPriorUtcDayZerosTokenTotals", usageCLIJSON.testPriorUtcDayZerosTokenTotals),
+    ("testScopedLimitResolvesForEnabledRootId", usageCLIJSON.testScopedLimitResolvesForEnabledRootId),
+    ("testScopedLimitPrefersLiveSiblingOverExpired", usageCLIJSON.testScopedLimitPrefersLiveSiblingOverExpired),
     ("testSkipsFiveHourMeterForGrokWeeklyOnly", usageCLIJSON.testSkipsFiveHourMeterForGrokWeeklyOnly),
 ])
 

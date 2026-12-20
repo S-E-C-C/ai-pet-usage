@@ -551,7 +551,8 @@ private struct WidgetRowLine: View {
             percent: row.fiveHourPercent,
             window: "5 hour",
             weeklyStale: row.isFiveHourStale(now: now),
-            weeklyStaleLabel: row.fiveHourStaleLabel(now: now)
+            weeklyStaleLabel: row.fiveHourStaleLabel(now: now),
+            weeklyEstimated: row.fiveHourEstimated
         )
     }
 
@@ -596,7 +597,8 @@ private struct WidgetRowLine: View {
                     percent: row.fiveHourPercent,
                     window: "5 hour",
                     weeklyStale: row.isFiveHourStale(now: now),
-                    weeklyStaleLabel: row.fiveHourStaleLabel(now: now)
+                    weeklyStaleLabel: row.fiveHourStaleLabel(now: now),
+                    weeklyEstimated: row.fiveHourEstimated
                 )
                 MeterBar(
                     percent: row.weeklyPercent,
@@ -644,7 +646,7 @@ private struct PercentText: View {
     private var accessibilityText: String {
         let base: String
         if weeklyEstimated, let p = displayedPercent {
-            base = "billing period about \(p) percent estimated"
+            base = "\(window) about \(p) percent estimated"
         } else {
             base = displayedPercent.map { "\(window) \($0) percent" } ?? "\(window) no data"
         }
@@ -703,7 +705,7 @@ private struct MeterBar: View {
     private var accessibilityText: String {
         let base: String
         if weeklyEstimated, let p = displayedPercent {
-            base = "billing period about \(p) percent estimated"
+            base = "\(window) about \(p) percent estimated"
         } else {
             base = displayedPercent.map { "\(window) \($0) percent" } ?? "\(window) no data"
         }

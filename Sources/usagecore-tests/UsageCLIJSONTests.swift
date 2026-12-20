@@ -127,6 +127,61 @@ final class UsageCLIJSONTests: XCTestCase {
         XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
     }
 
+    func testScopedLimitPrefersLiveSiblingOverExpired() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var expiredWeekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
+        expiredWeekly.usedPercent = 99
+        expiredWeekly.resetAt = now.addingTimeInterval(-60)
+        let gemini = ProviderLimitState(
+            providerId: "antigravity-gemini",
+            fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+            weekly: expiredWeekly,
+            lastEventAt: now,
+            lastSourceDescription: ""
+        )
+        var liveWeekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
+        liveWeekly.usedPercent = 33
+        liveWeekly.resetAt = now.addingTimeInterval(3600)
+        let argon = ProviderLimitState(
+            providerId: "antigravity-argon",
+            fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+            weekly: liveWeekly,
+            lastEventAt: now,
+            lastSourceDescription: ""
+        )
+        let dash = minimalDash(at: now, limits: [gemini, argon])
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["antigravity"],
+            pricesAsOf: "2026-01-01",
+            now: now
+        )
+        XCTAssertTrue(json.contains("\"used_percent\":33"))
+        XCTAssertFalse(json.contains("\"used_percent\":99"))
+    }
+
+    func testScopedLimitResolvesForEnabledRootId() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
+        weekly.usedPercent = 33
+        let limits = ProviderLimitState(
+            providerId: "antigravity-gemini",
+            fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+            weekly: weekly,
+            lastEventAt: now,
+            lastSourceDescription: ""
+        )
+        let dash = minimalDash(at: now, limits: [limits])
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["antigravity"],
+            pricesAsOf: "2026-01-01",
+            now: now
+        )
+        XCTAssertTrue(json.contains("\"id\":\"antigravity\""))
+        XCTAssertTrue(json.contains("\"used_percent\":33"))
+    }
+
     func testSkipsFiveHourMeterForGrokWeeklyOnly() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         var five = LimitWindowState(windowMinutes: 300, confidence: .estimated, observedAt: now)
@@ -151,7 +206,7 @@ final class UsageCLIJSONTests: XCTestCase {
     }
 
     func testPriorUtcDayZerosTokenTotals() {
-        let now = Date(timeIntervalSince1970: 1_735_392_000) // 2024-12-28T00:00:00Z
+        let now = Date(timeIntervalSince1970: 1_735_344_000) // 2024-12-28T00:00:00Z
         let stale = now.addingTimeInterval(-86400)
         let dash = DashboardState(
             generatedAt: stale,

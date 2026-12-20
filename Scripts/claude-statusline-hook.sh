@@ -256,7 +256,8 @@ if rl and not model_scoped_out and dest_path and os.path.isfile(dest_path):
     except Exception:
         model_scoped_out = []
 
-if (rl or model_scoped_out) and tmp_path:
+# Require live account windows (rl); model_scoped alone must not overwrite a good file with {}.
+if rl and tmp_path:
     out = {"schema_version": 1,
            "captured_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
            "model": model_out,

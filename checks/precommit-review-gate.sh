@@ -39,7 +39,16 @@ L0_PACKET_PATHS=(
   Sources/usagecore-tests/UsageCLIJSONTests.swift
 )
 PACKET_FOCUS_PATHS=("${SECURITY_PATHS[@]}" "${L0_PACKET_PATHS[@]}")
-if git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
+STAGED_ONLY="${PRE_COMMIT_PACKET_STAGED_ONLY:-0}"
+USE_BRANCH_DIFF=0
+if [ "$STAGED_ONLY" = "1" ]; then
+  DIFF_HEAD="$(git diff --cached --name-only 2>/dev/null | head -80 || true)"
+  STAT="$(git diff --cached --stat 2>/dev/null || true)"
+  DIFF_PATCH="$(git diff --cached 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
+  PACKET_SCOPE="Staged index vs HEAD (slice review)"
+  DIFF_RANGE="HEAD"
+elif git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
+  USE_BRANCH_DIFF=1
   DIFF_RANGE="${BASE_REF}...HEAD"
   DIFF_HEAD="$(git diff --name-only "$DIFF_RANGE" 2>/dev/null | head -80 || true)"
   STAT="$(git diff --stat "$DIFF_RANGE" 2>/dev/null || true)"
@@ -60,10 +69,12 @@ fi
 SECURITY_DIFF=""
 for path in "${PACKET_FOCUS_PATHS[@]}"; do
   if [ ! -e "$path" ]; then continue; fi
-  if git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
-  chunk="$(git diff "$DIFF_RANGE" -- "$path" 2>/dev/null || true)"
+  if [ "$STAGED_ONLY" = "1" ]; then
+    chunk="$(git diff --cached -- "$path" 2>/dev/null || true)"
+  elif [ "$USE_BRANCH_DIFF" = "1" ]; then
+    chunk="$(git diff "$DIFF_RANGE" -- "$path" 2>/dev/null || true)"
   else
-  chunk="$( { git diff --cached -- "$path"; git diff -- "$path"; } 2>/dev/null || true)"
+    chunk="$( { git diff --cached -- "$path"; git diff -- "$path"; } 2>/dev/null || true)"
   fi
   [ -n "$chunk" ] || continue
   SECURITY_DIFF="${SECURITY_DIFF}
@@ -74,8 +85,22 @@ ${chunk}
 \`\`\`"
 done
 
-WORKTREE_STAT="$(git diff HEAD --stat 2>/dev/null || true)"
-WORKTREE_PATCH="$(git diff HEAD 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
+if [ "$STAGED_ONLY" = "1" ]; then
+  WORKTREE_STAT="$(git diff --cached --stat 2>/dev/null || true)"
+  WORKTREE_PATCH="(staged slice only — see patch above)"
+else
+  WORKTREE_STAT="$(git diff HEAD --stat 2>/dev/null || true)"
+  WORKTREE_PATCH="$(git diff HEAD 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
+fi
+
+packet_file_text() {
+  local path="$1"
+  if [ "$STAGED_ONLY" = "1" ]; then
+    git show ":$path" 2>/dev/null || return 1
+  else
+    cat "$path"
+  fi
+}
 
 SUPPLEMENT=""
 for path in "${PACKET_FOCUS_PATHS[@]}"; do
@@ -84,18 +109,32 @@ for path in "${PACKET_FOCUS_PATHS[@]}"; do
   cached_diff="$(git diff --cached HEAD -- "$path" 2>/dev/null || true)"
   tracked=0
   git ls-files --error-unmatch "$path" >/dev/null 2>&1 && tracked=1
-  if [ -n "$worktree_diff" ] || [ -n "$cached_diff" ] || { [ "$tracked" -eq 0 ] && [ -f "$path" ]; }; then
+  include=0
+  if [ "$STAGED_ONLY" = "1" ]; then
+    [ -n "$cached_diff" ] && include=1
+  elif [ -n "$worktree_diff" ] || [ -n "$cached_diff" ] || { [ "$tracked" -eq 0 ] && [ -f "$path" ]; }; then
+    include=1
+  fi
+  if [ "$include" -eq 1 ]; then
+    body="$(packet_file_text "$path" 2>/dev/null || true)"
+    [ -z "$body" ] && continue
+    src_label="working tree"
+    [ "$STAGED_ONLY" = "1" ] && src_label="git index (staged)"
     SUPPLEMENT="${SUPPLEMENT}
 
-### Full file: \`${path}\` (working tree; branch diff may be empty)
+### Full file: \`${path}\` (${src_label}; branch diff may be empty)
 \`\`\`swift
-$(cat "$path")
+${body}
 \`\`\`"
   fi
 done
 
 UNTRACKED_SWIFT=""
+if [ "$STAGED_ONLY" = "1" ]; then
+  UNTRACKED_SWIFT="(omitted in staged-only packet)"
+fi
 while IFS= read -r path; do
+  [ "$STAGED_ONLY" = "1" ] && break
   [ -z "$path" ] || [ ! -f "$path" ] && continue
   case "$path" in
     *.swift)
@@ -109,7 +148,11 @@ $(cat "$path")
   esac
 done < <(git ls-files --others --exclude-standard 2>/dev/null || true)
 
-GATE_NOTES="Phase 1 defaults: SKIP_USAGE_TESTS_RUN=${SKIP_USAGE_TESTS_RUN:-1}, SKIP_APP_BUILD=${SKIP_APP_BUILD:-1} (override for full suite: SKIP_USAGE_TESTS_RUN=0)."
+GATE_NOTES="Phase 1 this run: SKIP_USAGE_TESTS_RUN=${SKIP_USAGE_TESTS_RUN:-1}, SKIP_APP_BUILD=${SKIP_APP_BUILD:-1} (full precommit: both 0)."
+SLICE_HEADING="Working tree vs HEAD (uncommitted fixes — authority over branch diff)"
+if [ "$STAGED_ONLY" = "1" ]; then
+  SLICE_HEADING="Staged index vs HEAD (slice review — matches git index)"
+fi
 
 PACKET="$ART/precommit-packet-$(date -u +%Y%m%dT%H%M%SZ).md"
 cat >"$PACKET" <<EOF
@@ -140,7 +183,7 @@ ${DIFF_PATCH:-"(no patch)"}
 ## Security / widget focus (full file diffs)
 ${SECURITY_DIFF:-"(no changes in focus paths)"}
 
-## Working tree vs HEAD (uncommitted fixes — authority over branch diff)
+## ${SLICE_HEADING}
 \`\`\`
 ${WORKTREE_STAT:-"(clean)"}
 \`\`\`
