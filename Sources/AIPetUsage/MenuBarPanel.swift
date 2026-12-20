@@ -141,23 +141,6 @@ private struct UsageNowStrip: View {
         return "\(sec / 3600)h"
     }
 
-    private func windowQuotaLive(_ window: LimitWindowState, now: Date) -> Bool {
-        if let reset = window.resetAt, reset <= now { return false }
-        return window.usedPercent != nil
-    }
-
-    private func intPercent(_ value: Double?) -> Int? {
-        guard let value, value.isFinite else { return nil }
-        return Int(min(100, max(0, value.rounded())))
-    }
-
-    private func limitConfidenceDisplayable(_ confidence: Confidence) -> Bool {
-        switch confidence {
-        case .high, .estimated, .stale: return true
-        case .unknown: return false
-        }
-    }
-
     private func limitKindLabel(for confidences: [Confidence]) -> String {
         if confidences.isEmpty { return "unavailable" }
         if confidences.allSatisfy({ $0 == .high }) { return "official" }
@@ -174,19 +157,14 @@ private struct UsageNowStrip: View {
     ) -> LimitSnap {
         var bestFive: (pct: Int, conf: Confidence, observed: Date?)?
         var bestPeriod: (pct: Int, conf: Confidence, observed: Date?, tag: String)?
+        // Same eligibility rules as `aipet usage --json` (UsageCore.L0Limits).
         for state in states {
-            let rep = reported.first { $0.providerId == state.providerId }
-            if LimitMeterChrome.showsFiveHourLimitUI(providerId: state.providerId, reported: rep),
-               windowQuotaLive(state.fiveHour, now: now),
-               limitConfidenceDisplayable(state.fiveHour.confidence),
-               let p = intPercent(state.fiveHour.usedPercent) {
+            if let p = L0Limits.fiveHourPercent(state, reported: L0Limits.reported(for: state, in: reported), now: now) {
                 if bestFive == nil || p > bestFive!.pct {
                     bestFive = (p, state.fiveHour.confidence, state.fiveHour.observedAt)
                 }
             }
-            if windowQuotaLive(state.weekly, now: now),
-               limitConfidenceDisplayable(state.weekly.confidence),
-               let p = intPercent(state.weekly.usedPercent) {
+            if let p = L0Limits.periodPercent(state, now: now) {
                 let tag = LimitMeterChrome.periodLimitLabel(providerId: state.providerId) == "monthly" ? "mo" : "wk"
                 if bestPeriod == nil || p > bestPeriod!.pct {
                     bestPeriod = (p, state.weekly.confidence, state.weekly.observedAt, tag)

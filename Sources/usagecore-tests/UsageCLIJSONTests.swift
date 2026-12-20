@@ -296,4 +296,78 @@ final class UsageCLIJSONTests: XCTestCase {
         assertUsedPercentNull(json, provider: "codex")   // an unknown-confidence reading must not leak its value
         XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
     }
+
+    // MARK: - Parity with the menu "usage now" strip (shared L0Limits rules)
+
+    private func usedPercent(_ json: String, provider: String) -> Any? {
+        limitsById(json)[provider]?["used_percent"]
+    }
+
+    /// The strip hides a 5h value the source says it never provides; the CLI must too.
+    func testCLIHidesFiveHourTheSourceDoesNotProvide() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var five = LimitWindowState(windowMinutes: 300, confidence: .high, observedAt: now)
+        five.usedPercent = 40
+        five.resetAt = now.addingTimeInterval(3600)
+        let state = ProviderLimitState(providerId: "codex", fiveHour: five,
+                                       weekly: LimitWindowState(windowMinutes: 10_080, confidence: .unknown),
+                                       lastEventAt: now, lastSourceDescription: "")
+        var dash = minimalDash(at: now, limits: [state])
+        dash.reportedLimits = [ProviderReportedLimits(providerId: "codex", fiveHour: .notProvidedBySource,
+                                                      weekly: .notProvidedBySource, cue: .none,
+                                                      statuslinePresent: nil, fiveHourEstimateActive: false,
+                                                      weeklyEstimateActive: false)]
+        let json = UsageCLIJSON.renderSchema1(dashboard: dash, enabledProviders: ["codex"],
+                                              pricesAsOf: "2026-01-01", now: now)
+        assertUsedPercentNull(json, provider: "codex")
+    }
+
+    /// The strip reads Claude's model-scoped weekly windows (e.g. Fable); the CLI must too.
+    func testCLIReadsClaudeModelScopedWeekly() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var state = ProviderLimitState(providerId: "claude-code",
+                                       fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                       weekly: LimitWindowState(windowMinutes: 10_080, confidence: .unknown),
+                                       lastEventAt: now, lastSourceDescription: "")
+        state.modelScopedWeekly = [ModelScopedLimitWindow(displayName: "Fable", usedPercent: 41, resetsAt: nil,
+                                                          observedAt: now.addingTimeInterval(-60))]
+        let json = UsageCLIJSON.renderSchema1(dashboard: minimalDash(at: now, limits: [state]),
+                                              enabledProviders: ["claude-code"], pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(usedPercent(json, provider: "claude-code") as? Int, 41)
+    }
+
+    /// With a live root weekly lower than a model-scoped one, the CLI reports the higher, like the strip's max.
+    func testCLIPrefersHigherScopedOverLiveRoot() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
+        weekly.usedPercent = 30
+        weekly.resetAt = now.addingTimeInterval(86_400)
+        var state = ProviderLimitState(providerId: "claude-code",
+                                       fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                       weekly: weekly, lastEventAt: now, lastSourceDescription: "")
+        state.modelScopedWeekly = [ModelScopedLimitWindow(displayName: "Fable", usedPercent: 41, resetsAt: nil,
+                                                          observedAt: now.addingTimeInterval(-60))]
+        let json = UsageCLIJSON.renderSchema1(dashboard: minimalDash(at: now, limits: [state]),
+                                              enabledProviders: ["claude-code"], pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(usedPercent(json, provider: "claude-code") as? Int, 41)
+    }
+
+    /// The strip reads the on-disk `agy /usage` buckets; the CLI must too (weekly preferred when live).
+    func testCLIReadsAntigravityQuotaBuckets() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let state = ProviderLimitState(providerId: "antigravity",
+                                       fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                       weekly: LimitWindowState(windowMinutes: 10_080, confidence: .unknown),
+                                       lastEventAt: now, lastSourceDescription: "")
+        var dash = minimalDash(at: now, limits: [state])
+        dash.antigravityQuota = AntigravityQuotaSnapshot(fetchedAt: now.addingTimeInterval(-60), groups: [
+            AntigravityQuotaGroup(name: "Gemini Models", buckets: [
+                AntigravityQuotaBucket(id: "five", label: "Five Hour", windowMinutes: 300,
+                                       usedPercent: 10, remainingPercent: 90, resetsAt: now.addingTimeInterval(3600)),
+                AntigravityQuotaBucket(id: "week", label: "Weekly", windowMinutes: 10_080,
+                                       usedPercent: 20, remainingPercent: 80, resetsAt: now.addingTimeInterval(86_400))])])
+        let json = UsageCLIJSON.renderSchema1(dashboard: dash, enabledProviders: ["antigravity"],
+                                              pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(usedPercent(json, provider: "antigravity") as? Int, 20)
+    }
 }

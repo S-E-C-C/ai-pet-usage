@@ -65,13 +65,17 @@ public enum UsageCLIJSON {
         let totals = totalsPayload(todayFresh ? dashboard.todayUTC.totals : .zero)
 
         var providers: [Provider] = []
-        let limitById = firstLimitsByProviderId(dashboard.limitStates)
+        // Same states and eligibility rules as the menu "usage now" strip (L0Limits), minus the app's
+        // in-memory sources (Cursor plan quota, Grok official credits) and its menu provider selection.
+        let states = L0Limits.states(from: dashboard, now: now)
+        let reported = dashboard.reportedLimits
+        let limitById = firstLimitsByProviderId(states)
         for id in enabledProviders.sorted() {
-            let state = limitState(forEnabled: id, exact: limitById, states: dashboard.limitStates, now: now)
+            let state = limitState(forEnabled: id, exact: limitById, states: states, reported: reported, now: now)
             let toks = tokensToday(forEnabled: id, from: dashboard.todayUTC.tokensByProvider, todayFresh: todayFresh)
             providers.append(Provider(
                 id: id,
-                limit: limitPayload(state: state, now: now),
+                limit: limitPayload(state: state, reported: reported, now: now),
                 tokens_today: totalsPayload(toks)
             ))
         }
@@ -112,17 +116,24 @@ public enum UsageCLIJSON {
         forEnabled enabledId: String,
         exact: [String: ProviderLimitState],
         states: [ProviderLimitState],
+        reported: [ProviderReportedLimits],
         now: Date
     ) -> ProviderLimitState? {
-        if let st = exact[enabledId], preferredWindow(st, now: now) != nil { return st }
-        let scoped = states.filter { chromeRootId($0.providerId) == enabledId }
-        return scoped.max(by: { eligibleLimitScore($0, now: now) < eligibleLimitScore($1, now: now) })
+        // Highest eligible value across the provider's root and its expanded rows (claude-code-*,
+        // antigravity-*), like the strip's max; with none eligible, fall back to the root for staleness.
+        let family = states.filter { chromeRootId($0.providerId) == enabledId }
+        let best = family.max(by: {
+            eligibleLimitScore($0, reported: reported, now: now) < eligibleLimitScore($1, reported: reported, now: now)
+        })
+        if let best, eligibleLimitScore(best, reported: reported, now: now) >= 0 { return best }
+        return exact[enabledId] ?? best
     }
 
     /// Score for picking among scoped chrome ids — only readings `preferredWindow` would publish.
-    private static func eligibleLimitScore(_ state: ProviderLimitState, now: Date) -> Int {
-        guard let window = preferredWindow(state, now: now) else { return -1 }
-        return intPercent(window.usedPercent) ?? -1
+    private static func eligibleLimitScore(_ state: ProviderLimitState, reported: [ProviderReportedLimits],
+                                           now: Date) -> Int {
+        guard let window = preferredWindow(state, reported: reported, now: now) else { return -1 }
+        return L0Limits.intPercent(window.usedPercent) ?? -1
     }
 
     private static func tokensToday(
@@ -149,12 +160,13 @@ public enum UsageCLIJSON {
         Totals(input: b.input, output: b.output, cache_read: b.cacheRead, cache_write: b.cacheWrite)
     }
 
-    private static func limitPayload(state: ProviderLimitState?, now: Date) -> Limit {
+    private static func limitPayload(state: ProviderLimitState?, reported: [ProviderReportedLimits],
+                                     now: Date) -> Limit {
         guard let state else {
             return Limit(kind: "unavailable", used_percent: nil,
                          token_staleness_sec: nil, limit_observed_staleness_sec: nil)
         }
-        let window = preferredWindow(state, now: now)
+        let window = preferredWindow(state, reported: reported, now: now)
         let kind: String
         switch window?.confidence ?? .unknown {
         case .high: kind = "official"
@@ -165,7 +177,7 @@ public enum UsageCLIJSON {
         if kind == "unavailable" {
             pct = nil
         } else {
-            pct = intPercent(window?.usedPercent)
+            pct = L0Limits.intPercent(window?.usedPercent)
         }
         let tokenStale = stalenessSec(since: state.lastEventAt, now: now)
         let limitStale = stalenessSec(since: window?.observedAt, now: now)
@@ -173,38 +185,12 @@ public enum UsageCLIJSON {
                      token_staleness_sec: tokenStale, limit_observed_staleness_sec: limitStale)
     }
 
-    private static func intPercent(_ value: Double?) -> Int? {
-        guard let value, value.isFinite else { return nil }
-        let clamped = min(100, max(0, value))
-        return Int(clamped.rounded(.toNearestOrAwayFromZero))
-    }
-
-    private static func windowQuotaLive(_ window: LimitWindowState, now: Date) -> Bool {
-        if let reset = window.resetAt, reset <= now { return false }
-        return window.usedPercent != nil
-    }
-
-    private static func limitConfidenceDisplayable(_ confidence: Confidence) -> Bool {
-        switch confidence {
-        case .high, .estimated, .stale: return true
-        case .unknown: return false
-        }
-    }
-
-    /// Weekly meter first when live (menu chrome default), else 5h.
-    private static func preferredWindow(_ state: ProviderLimitState, now: Date) -> LimitWindowState? {
-        let weekly = state.weekly
-        if windowQuotaLive(weekly, now: now),
-           limitConfidenceDisplayable(weekly.confidence),
-           intPercent(weekly.usedPercent) != nil {
-            return weekly
-        }
-        let five = state.fiveHour
-        if !LimitMeterChrome.skipsFiveHourMeter(state.providerId),
-           windowQuotaLive(five, now: now),
-           limitConfidenceDisplayable(five.confidence),
-           intPercent(five.usedPercent) != nil {
-            return five
+    /// Weekly meter first when live (menu chrome default), else 5h — both via the shared L0Limits rules.
+    private static func preferredWindow(_ state: ProviderLimitState, reported: [ProviderReportedLimits],
+                                        now: Date) -> LimitWindowState? {
+        if L0Limits.periodPercent(state, now: now) != nil { return state.weekly }
+        if L0Limits.fiveHourPercent(state, reported: L0Limits.reported(for: state, in: reported), now: now) != nil {
+            return state.fiveHour
         }
         return nil
     }

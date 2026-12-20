@@ -1042,11 +1042,10 @@ final class AppModel {
 
     /// Expanded limit rows before the user's menu-bar / ring selection filter.
     var chromeLimitStateOptions: [ProviderLimitState] {
-        let agExpanded = AntigravityQuotaDisplay.expandLimitStates(dashboard.limitStates,
-                                                                 quota: dashboard.antigravityQuota)
-        let claudeExpanded = ClaudeScopedDisplay.expandLimitStates(agExpanded)
+        // On-disk expansions shared with `aipet usage --json` (L0Limits), then the app-only Cursor quota.
+        let onDisk = L0Limits.states(from: dashboard, now: Date())
         let cursorSnap = cursorPlanQuotaActive ? cursorQuota.status.snapshot : nil
-        let expanded = CursorQuotaDisplay.expandLimitStates(claudeExpanded, quota: cursorSnap)
+        let expanded = CursorQuotaDisplay.expandLimitStates(onDisk, quota: cursorSnap)
         return expanded.sorted {
             ChromeMenuGrouping.sortKey(for: $0).lowercased() < ChromeMenuGrouping.sortKey(for: $1).lowercased()
         }
