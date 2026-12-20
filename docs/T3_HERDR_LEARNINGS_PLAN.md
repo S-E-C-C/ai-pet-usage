@@ -70,7 +70,7 @@ Implementation: `checks/lib/verdict-parser.sh` sourced by `precommit-review-gate
 
 - `schema_version`, `generated_at`, `date_utc` (today window label), `scope` (`all`), `prices_as_of`
 - `totals`: `{ input, output, cache_read, cache_write }` for today (from loaded ledger state)
-- `providers[]`: `id`, `limit` with `kind`, `used_percent` (0–100 integer or `null`), `token_staleness_sec`, `limit_observed_staleness_sec`
+- `providers[]`: `id`, `limit` with `kind`, `used_percent` (0–100 integer or `null`), `window` (`"5h"`, `"week"` or `"month"` — the window `used_percent` came from; `null` when it is `null`; `"month"` is for monthly-only rows such as the Cursor plan quota, which the offline CLI cannot read today), `token_staleness_sec`, `limit_observed_staleness_sec` (both omitted when unknown)
 - **All flags offline** — never triggers provider refresh or HTTP.
 - L0 adds a **minimal** JSON redaction test (no paths/titles in default output).
 

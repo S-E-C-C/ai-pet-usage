@@ -31,11 +31,13 @@ public enum UsageCLIJSON {
     private struct Limit: Encodable {
         var kind: String
         var used_percent: Int?
+        /// Which window `used_percent` came from: "5h", "week" or "month"; null when there is no value.
+        var window: String?
         var token_staleness_sec: Int?
         var limit_observed_staleness_sec: Int?
 
         private enum CodingKeys: String, CodingKey {
-            case kind, used_percent, token_staleness_sec, limit_observed_staleness_sec
+            case kind, used_percent, window, token_staleness_sec, limit_observed_staleness_sec
         }
 
         func encode(to encoder: Encoder) throws {
@@ -43,6 +45,7 @@ public enum UsageCLIJSON {
             try c.encode(kind, forKey: .kind)
             // Schema 1: `used_percent` is always present — 0–100 integer or null (docs/T3_HERDR_LEARNINGS_PLAN.md).
             if let used_percent { try c.encode(used_percent, forKey: .used_percent) } else { try c.encodeNil(forKey: .used_percent) }
+            if let window { try c.encode(window, forKey: .window) } else { try c.encodeNil(forKey: .window) }
             if let token_staleness_sec { try c.encode(token_staleness_sec, forKey: .token_staleness_sec) }
             if let limit_observed_staleness_sec {
                 try c.encode(limit_observed_staleness_sec, forKey: .limit_observed_staleness_sec)
@@ -132,8 +135,8 @@ public enum UsageCLIJSON {
     /// Score for picking among scoped chrome ids — only readings `preferredWindow` would publish.
     private static func eligibleLimitScore(_ state: ProviderLimitState, reported: [ProviderReportedLimits],
                                            now: Date) -> Int {
-        guard let window = preferredWindow(state, reported: reported, now: now) else { return -1 }
-        return L0Limits.intPercent(window.usedPercent) ?? -1
+        guard let picked = preferredWindow(state, reported: reported, now: now) else { return -1 }
+        return L0Limits.intPercent(picked.window.usedPercent) ?? -1
     }
 
     private static func tokensToday(
@@ -163,10 +166,11 @@ public enum UsageCLIJSON {
     private static func limitPayload(state: ProviderLimitState?, reported: [ProviderReportedLimits],
                                      now: Date) -> Limit {
         guard let state else {
-            return Limit(kind: "unavailable", used_percent: nil,
+            return Limit(kind: "unavailable", used_percent: nil, window: nil,
                          token_staleness_sec: nil, limit_observed_staleness_sec: nil)
         }
-        let window = preferredWindow(state, reported: reported, now: now)
+        let picked = preferredWindow(state, reported: reported, now: now)
+        let window = picked?.window
         let kind: String
         switch window?.confidence ?? .unknown {
         case .high: kind = "official"
@@ -181,16 +185,18 @@ public enum UsageCLIJSON {
         }
         let tokenStale = stalenessSec(since: state.lastEventAt, now: now)
         let limitStale = stalenessSec(since: window?.observedAt, now: now)
-        return Limit(kind: kind, used_percent: pct,
+        return Limit(kind: kind, used_percent: pct, window: pct == nil ? nil : picked?.label,
                      token_staleness_sec: tokenStale, limit_observed_staleness_sec: limitStale)
     }
 
     /// Weekly meter first when live (menu chrome default), else 5h — both via the shared L0Limits rules.
     private static func preferredWindow(_ state: ProviderLimitState, reported: [ProviderReportedLimits],
-                                        now: Date) -> LimitWindowState? {
-        if L0Limits.periodPercent(state, now: now) != nil { return state.weekly }
+                                        now: Date) -> (window: LimitWindowState, label: String)? {
+        if L0Limits.periodPercent(state, now: now) != nil {
+            return (state.weekly, CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "month" : "week")
+        }
         if L0Limits.fiveHourPercent(state, reported: L0Limits.reported(for: state, in: reported), now: now) != nil {
-            return state.fiveHour
+            return (state.fiveHour, "5h")
         }
         return nil
     }

@@ -133,6 +133,7 @@ final class UsageCLIJSONTests: XCTestCase {
         )
         XCTAssertTrue(json.contains("\"used_percent\":12"))
         XCTAssertFalse(json.contains("\"used_percent\":90"))
+        XCTAssertEqual(window(json, provider: "codex") as? String, "5h")
     }
 
     func testNonFinitePercentEncodesNullUsedPercent() {
@@ -155,6 +156,7 @@ final class UsageCLIJSONTests: XCTestCase {
         )
         // Schema 1: `used_percent` is always present — an integer or explicit null, never omitted.
         assertUsedPercentNull(json, provider: "codex")
+        XCTAssertTrue(window(json, provider: "codex") is NSNull, "no shown value → window null")
         XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
     }
 
@@ -294,6 +296,8 @@ final class UsageCLIJSONTests: XCTestCase {
             now: now
         )
         assertUsedPercentNull(json, provider: "codex")   // an unknown-confidence reading must not leak its value
+        XCTAssertNotNil(limitsById(json)["codex"]?.index(forKey: "window"), "window key must be present")
+        XCTAssertTrue(window(json, provider: "codex") is NSNull, "no shown value → window null")
         XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
     }
 
@@ -301,6 +305,10 @@ final class UsageCLIJSONTests: XCTestCase {
 
     private func usedPercent(_ json: String, provider: String) -> Any? {
         limitsById(json)[provider]?["used_percent"]
+    }
+
+    private func window(_ json: String, provider: String) -> Any? {
+        limitsById(json)[provider]?["window"]
     }
 
     /// The strip hides a 5h value the source says it never provides; the CLI must too.
@@ -369,5 +377,37 @@ final class UsageCLIJSONTests: XCTestCase {
         let json = UsageCLIJSON.renderSchema1(dashboard: dash, enabledProviders: ["antigravity"],
                                               pricesAsOf: "2026-01-01", now: now)
         XCTAssertEqual(usedPercent(json, provider: "antigravity") as? Int, 20)
+    }
+
+    /// `window` names the window `used_percent` came from: weekly here.
+    func testWindowLabelWeekly() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
+        weekly.usedPercent = 18
+        weekly.resetAt = now.addingTimeInterval(86_400)
+        var five = LimitWindowState(windowMinutes: 300, confidence: .high, observedAt: now)
+        five.usedPercent = 60
+        five.resetAt = now.addingTimeInterval(3600)
+        let state = ProviderLimitState(providerId: "codex", fiveHour: five, weekly: weekly,
+                                       lastEventAt: now, lastSourceDescription: "")
+        let json = UsageCLIJSON.renderSchema1(dashboard: minimalDash(at: now, limits: [state]),
+                                              enabledProviders: ["codex"], pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(usedPercent(json, provider: "codex") as? Int, 18)
+        XCTAssertEqual(window(json, provider: "codex") as? String, "week")
+    }
+
+    /// Monthly-only rows (Cursor plan quota) label their period window "month".
+    func testWindowLabelMonthForMonthlyOnlyProvider() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var period = LimitWindowState(windowMinutes: 43_200, confidence: .high, observedAt: now)
+        period.usedPercent = 30
+        period.resetAt = now.addingTimeInterval(86_400)
+        let state = ProviderLimitState(providerId: CursorQuotaDisplay.autoId,
+                                       fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                       weekly: period, lastEventAt: now, lastSourceDescription: "")
+        let json = UsageCLIJSON.renderSchema1(dashboard: minimalDash(at: now, limits: [state]),
+                                              enabledProviders: ["cursor-ide"], pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(usedPercent(json, provider: "cursor-ide") as? Int, 30)
+        XCTAssertEqual(window(json, provider: "cursor-ide") as? String, "month")
     }
 }
