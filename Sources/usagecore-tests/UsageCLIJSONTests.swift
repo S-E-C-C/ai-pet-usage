@@ -410,4 +410,39 @@ final class UsageCLIJSONTests: XCTestCase {
         XCTAssertEqual(usedPercent(json, provider: "cursor-ide") as? Int, 30)
         XCTAssertEqual(window(json, provider: "cursor-ide") as? String, "month")
     }
+
+    /// A stale reading keeps its value but says so: kind "stale", not "estimated".
+    func testStaleReadingHasStaleKind() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .stale, observedAt: now.addingTimeInterval(-36_000))
+        weekly.usedPercent = 55
+        weekly.resetAt = now.addingTimeInterval(86_400)
+        let state = ProviderLimitState(providerId: "codex",
+                                       fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                       weekly: weekly, lastEventAt: now, lastSourceDescription: "")
+        let json = UsageCLIJSON.renderSchema1(dashboard: minimalDash(at: now, limits: [state]),
+                                              enabledProviders: ["codex"], pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(limitsById(json)["codex"]?["kind"] as? String, "stale")
+        XCTAssertEqual(usedPercent(json, provider: "codex") as? Int, 55)
+        XCTAssertEqual(window(json, provider: "codex") as? String, "week")
+    }
+
+    /// One kind rule for the strip summary and the CLI: weakest confidence wins.
+    func testL0KindRule() {
+        XCTAssertEqual(L0Limits.kind(for: []), "unavailable")
+        XCTAssertEqual(L0Limits.kind(for: [.high]), "official")
+        XCTAssertEqual(L0Limits.kind(for: [.high, .high]), "official")
+        XCTAssertEqual(L0Limits.kind(for: [.high, .estimated]), "estimated")
+        XCTAssertEqual(L0Limits.kind(for: [.estimated, .stale]), "stale")
+        XCTAssertEqual(L0Limits.kind(for: [.high, .stale]), "stale")
+        XCTAssertEqual(L0Limits.kind(for: [.unknown]), "unavailable")
+        XCTAssertEqual(L0Limits.kind(for: [.stale]), "stale")
+        XCTAssertEqual(L0Limits.kind(for: [.estimated]), "estimated")
+        XCTAssertEqual(L0Limits.kind(for: [.unknown, .stale]), "stale")
+        // Unknown readings are never shown (displayablePercent drops them), so they do not lower the label.
+        XCTAssertEqual(L0Limits.kind(for: [.high, .unknown]), "official")
+        var unknownWindow = LimitWindowState(windowMinutes: 10_080, confidence: .unknown)
+        unknownWindow.usedPercent = 50
+        XCTAssertNil(L0Limits.displayablePercent(unknownWindow, now: Date(timeIntervalSince1970: 0)))
+    }
 }

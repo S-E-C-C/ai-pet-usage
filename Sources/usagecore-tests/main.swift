@@ -41,6 +41,8 @@ runSuite("UsageCLIJSONTests", [
     ("testCLIReadsAntigravityQuotaBuckets", usageCLIJSON.testCLIReadsAntigravityQuotaBuckets),
     ("testWindowLabelWeekly", usageCLIJSON.testWindowLabelWeekly),
     ("testWindowLabelMonthForMonthlyOnlyProvider", usageCLIJSON.testWindowLabelMonthForMonthlyOnlyProvider),
+    ("testStaleReadingHasStaleKind", usageCLIJSON.testStaleReadingHasStaleKind),
+    ("testL0KindRule", usageCLIJSON.testL0KindRule),
     ("testPriorUtcDayZerosTokenTotals", usageCLIJSON.testPriorUtcDayZerosTokenTotals),
     ("testScopedLimitResolvesForEnabledRootId", usageCLIJSON.testScopedLimitResolvesForEnabledRootId),
     ("testScopedLimitPrefersLiveSiblingOverExpired", usageCLIJSON.testScopedLimitPrefersLiveSiblingOverExpired),

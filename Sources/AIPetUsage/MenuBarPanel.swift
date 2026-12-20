@@ -141,15 +141,6 @@ private struct UsageNowStrip: View {
         return "\(sec / 3600)h"
     }
 
-    private func limitKindLabel(for confidences: [Confidence]) -> String {
-        if confidences.isEmpty { return "unavailable" }
-        if confidences.allSatisfy({ $0 == .high }) { return "official" }
-        if confidences.contains(where: { $0 == .estimated || $0 == .stale || $0 == .high }) {
-            return "estimated"
-        }
-        return "unavailable"
-    }
-
     private func limitSnapshot(
         states: [ProviderLimitState],
         reported: [ProviderReportedLimits],
@@ -174,7 +165,7 @@ private struct UsageNowStrip: View {
         var confidences: [Confidence] = []
         if let bestFive { confidences.append(bestFive.conf) }
         if let bestPeriod { confidences.append(bestPeriod.conf) }
-        let kind = limitKindLabel(for: confidences)
+        let kind = L0Limits.kind(for: confidences)   // same rule as `aipet usage --json`
         let observed = [bestFive?.observed, bestPeriod?.observed].compactMap { $0 }
         let limitStale = observed.min().map { staleShort(now.timeIntervalSince($0)) }
         return LimitSnap(

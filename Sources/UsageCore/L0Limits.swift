@@ -47,6 +47,16 @@ public enum L0Limits {
         return intPercent(window.usedPercent)
     }
 
+    /// Kind label for the shown readings, weakest confidence first: no reading or only unknown →
+    /// "unavailable"; any stale → "stale"; any estimated → "estimated"; all official → "official".
+    public static func kind(for confidences: [Confidence]) -> String {
+        let shown = confidences.filter { $0 != .unknown }
+        if shown.isEmpty { return "unavailable" }
+        if shown.contains(.stale) { return "stale" }
+        if shown.contains(.estimated) { return "estimated" }
+        return "official"
+    }
+
     public static func intPercent(_ value: Double?) -> Int? {
         guard let value, value.isFinite else { return nil }
         return Int(min(100, max(0, value)).rounded(.toNearestOrAwayFromZero))

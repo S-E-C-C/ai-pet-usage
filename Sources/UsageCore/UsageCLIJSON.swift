@@ -171,12 +171,7 @@ public enum UsageCLIJSON {
         }
         let picked = preferredWindow(state, reported: reported, now: now)
         let window = picked?.window
-        let kind: String
-        switch window?.confidence ?? .unknown {
-        case .high: kind = "official"
-        case .estimated, .stale: kind = "estimated"
-        case .unknown: kind = "unavailable"
-        }
+        let kind = L0Limits.kind(for: window.map { [$0.confidence] } ?? [])
         let pct: Int?
         if kind == "unavailable" {
             pct = nil
