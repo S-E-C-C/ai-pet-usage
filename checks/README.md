@@ -23,8 +23,8 @@ Nim and TypeSafe AI are listed for future adapter work; they are not app provide
 **Env**
 
 - `PRE_COMMIT_BASE_REF` — diff base for the findings packet (default `origin/main`; uses `BASE...HEAD`, not empty worktree).
-- `PRE_COMMIT_PACKET_STAGED_ONLY=1` — packet uses **staged vs HEAD** only (slice review for sol / Fable; not the whole branch).
-- `PRE_COMMIT_DIFF_LINES` — max unified-diff lines embedded in the packet (default `500`).
+- `PRE_COMMIT_PACKET_STAGED_ONLY=1` — packet uses **staged vs HEAD** only (slice review for sol / Fable; not the whole branch). Before any build it refuses an empty index, unstaged changes to tracked files, untracked files, files marked assume-unchanged or skip-worktree, and an unmerged index, because Phase 1 builds and tests the working tree and that must equal the reviewed index; after Phase 1 it refuses again if HEAD, the index or the working tree changed meanwhile. Ignored files are not checked.
+- `PRE_COMMIT_DIFF_LINES` — max unified-diff lines embedded in the packet (default `400`; longer patches are cut silently).
 - `SKIP_USAGE_TESTS_RUN=0` — run full `usagecore-tests` inside Phase 1 (default `1` in this script for CLT speed).
 - `DISPATCH_PY` — path to `~/.claude/lib/dispatch.py` (requires `--prompt-file` + `--outdir`; script passes these).
 - `PRE_COMMIT_GROK_MODEL` — xAI gate/panel model (default `grok-4.7`).

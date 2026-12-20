@@ -7,6 +7,9 @@ cd "$ROOT"
 echo "project: review verdict parser fixtures"
 bash checks/review-verdict-fixtures.sh
 
+echo "project: efficiency-gate contract-check fixtures"
+bash checks/efficiency-gate/contract-fixtures.sh
+
 echo "project: swift build (UsageCore + CLI + tests)"
 Scripts/swiftpm.sh build --product aipet
 Scripts/swiftpm.sh build --product usagecore-tests

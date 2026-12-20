@@ -19,8 +19,53 @@ cd "$ROOT"
 export SKIP_USAGE_TESTS_RUN="${SKIP_USAGE_TESTS_RUN:-1}"
 export SKIP_APP_BUILD="${SKIP_APP_BUILD:-1}"
 
+STAGED_ONLY="${PRE_COMMIT_PACKET_STAGED_ONLY:-0}"
+# Staged-only reviews the index, but Phase 1 builds and tests the working tree: they must be the same.
+staged_tree_matches_worktree() {
+  if ! git diff --quiet; then
+    echo "staged-only: unstaged changes to tracked files (stage or stash them so the tested tree is the reviewed index):" >&2
+    git diff --name-only >&2
+    return 1
+  fi
+  local untracked hidden
+  untracked="$(git ls-files --others --exclude-standard)" || { echo "staged-only: git ls-files --others failed" >&2; return 1; }
+  if [ -n "$untracked" ]; then
+    echo "staged-only: untracked files would be built and tested but not reviewed (add, ignore or move them):" >&2
+    printf '%s\n' "$untracked" >&2
+    return 1
+  fi
+  # assume-unchanged (lowercase tag) / skip-worktree (S) entries hide working-tree edits from git diff.
+  local listing
+  listing="$(git ls-files -v)" || { echo "staged-only: git ls-files failed" >&2; return 1; }
+  hidden="$(printf '%s\n' "$listing" | LC_ALL=C grep -E '^[a-zS] ' || true)"
+  if [ -n "$hidden" ]; then
+    echo "staged-only: files marked assume-unchanged or skip-worktree hide edits from this check:" >&2
+    printf '%s\n' "$hidden" >&2
+    return 1
+  fi
+}
+if [ "$STAGED_ONLY" = "1" ]; then
+  # Refuse before any build or reviewer call.
+  if git diff --cached --quiet; then
+    echo "staged-only: nothing is staged; refusing an empty review packet" >&2
+    exit 1
+  fi
+  staged_tree_matches_worktree || exit 1
+  STAGED_TREE="$(git write-tree)" || { echo "staged-only: git write-tree failed (unmerged entries?)" >&2; exit 1; }
+  STAGED_HEAD="$(git rev-parse HEAD)"
+fi
+
 echo "== Phase 1: ground-truth gates =="
 bash checks/run-all.sh
+
+if [ "$STAGED_ONLY" = "1" ]; then
+  # Nothing may change while Phase 1 runs (editor, agent, a commit, or a build step rewriting tracked files).
+  if [ "$(git rev-parse HEAD)" != "$STAGED_HEAD" ] || [ "$(git write-tree)" != "$STAGED_TREE" ]; then
+    echo "staged-only: HEAD or the index changed during Phase 1; re-run the gate" >&2
+    exit 1
+  fi
+  staged_tree_matches_worktree || { echo "staged-only: working tree changed during Phase 1; re-run the gate" >&2; exit 1; }
+fi
 
 echo "== Phase 2: findings packet =="
 # Prefer branch delta vs main (clean tree still produces a packet); fall back to index + worktree.
@@ -39,12 +84,12 @@ L0_PACKET_PATHS=(
   Sources/usagecore-tests/UsageCLIJSONTests.swift
 )
 PACKET_FOCUS_PATHS=("${SECURITY_PATHS[@]}" "${L0_PACKET_PATHS[@]}")
-STAGED_ONLY="${PRE_COMMIT_PACKET_STAGED_ONLY:-0}"
 USE_BRANCH_DIFF=0
 if [ "$STAGED_ONLY" = "1" ]; then
-  DIFF_HEAD="$(git diff --cached --name-only 2>/dev/null | head -80 || true)"
-  STAT="$(git diff --cached --stat 2>/dev/null || true)"
-  DIFF_PATCH="$(git diff --cached 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
+  # Diff the saved HEAD and index tree (checked before and after Phase 1), not the live index.
+  DIFF_HEAD="$(git diff --name-only "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null | head -80 || true)"
+  STAT="$(git diff --stat "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null || true)"
+  DIFF_PATCH="$(git diff "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
   PACKET_SCOPE="Staged index vs HEAD (slice review)"
   DIFF_RANGE="HEAD"
 elif git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
@@ -68,9 +113,10 @@ fi
 
 SECURITY_DIFF=""
 for path in "${PACKET_FOCUS_PATHS[@]}"; do
-  if [ ! -e "$path" ]; then continue; fi
+  # Staged-only: a staged deletion has no file on disk but still has a diff to show.
+  if [ "$STAGED_ONLY" != "1" ] && [ ! -e "$path" ]; then continue; fi
   if [ "$STAGED_ONLY" = "1" ]; then
-    chunk="$(git diff --cached -- "$path" 2>/dev/null || true)"
+    chunk="$(git diff "$STAGED_HEAD" "$STAGED_TREE" -- "$path" 2>/dev/null || true)"
   elif [ "$USE_BRANCH_DIFF" = "1" ]; then
     chunk="$(git diff "$DIFF_RANGE" -- "$path" 2>/dev/null || true)"
   else
@@ -86,7 +132,7 @@ ${chunk}
 done
 
 if [ "$STAGED_ONLY" = "1" ]; then
-  WORKTREE_STAT="$(git diff --cached --stat 2>/dev/null || true)"
+  WORKTREE_STAT="$(git diff --stat "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null || true)"
   WORKTREE_PATCH="(staged slice only — see patch above)"
 else
   WORKTREE_STAT="$(git diff HEAD --stat 2>/dev/null || true)"
@@ -96,7 +142,7 @@ fi
 packet_file_text() {
   local path="$1"
   if [ "$STAGED_ONLY" = "1" ]; then
-    git show ":$path" 2>/dev/null || return 1
+    git show "$STAGED_TREE:$path" 2>/dev/null || return 1
   else
     cat "$path"
   fi
@@ -106,7 +152,11 @@ SUPPLEMENT=""
 for path in "${PACKET_FOCUS_PATHS[@]}"; do
   [ -f "$path" ] || continue
   worktree_diff="$(git diff HEAD -- "$path" 2>/dev/null || true)"
-  cached_diff="$(git diff --cached HEAD -- "$path" 2>/dev/null || true)"
+  if [ "$STAGED_ONLY" = "1" ]; then
+    cached_diff="$(git diff "$STAGED_HEAD" "$STAGED_TREE" -- "$path" 2>/dev/null || true)"
+  else
+    cached_diff="$(git diff --cached HEAD -- "$path" 2>/dev/null || true)"
+  fi
   tracked=0
   git ls-files --error-unmatch "$path" >/dev/null 2>&1 && tracked=1
   include=0

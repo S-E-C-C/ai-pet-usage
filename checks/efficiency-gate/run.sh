@@ -17,20 +17,12 @@ if ! Scripts/swiftpm.sh run usagecore-tests >"$LOG" 2>&1 || ! grep -q '^PASS —
   echo "efficiency-gate: usagecore-tests failed" >&2
   exit 1
 fi
-# Fail if a contract test was unregistered (suite PASS alone would not notice).
-for t in testTodayChromeFalseSkipsThreeLedgerWalks testPreservingTodayAnalyticsCarriesCharts testMonotonicAppendSkipsFullSort; do
-  # EngineV2 NSLog can splice into the `✓` line for testMonotonicAppendSkipsFullSort; match stable suffix.
-  needle="$t"
-  case "$t" in
-    testTodayChromeFalseSkipsThreeLedgerWalks) needle=SkipsThreeLedgerWalks ;;
-    testMonotonicAppendSkipsFullSort) needle=AppendSkipsFullSort ;;
-    testPreservingTodayAnalyticsCarriesCharts) needle=CarriesCharts ;;
-  esac
-  if ! grep -qF "$needle" "$LOG"; then
-    echo "efficiency-gate: contract test $t did not run/pass" >&2
-    exit 1
-  fi
-  echo "  ✓ $t"
-done
+# Fail if a contract test was unregistered (suite PASS alone would not notice): each needs an exact
+# "  ✓ name" line, with EngineV2 NSLog splices removed first (contract-check.sh; fixtures in project.sh).
+CONTRACT_TESTS=(testTodayChromeFalseSkipsThreeLedgerWalks testPreservingTodayAnalyticsCarriesCharts testMonotonicAppendSkipsFullSort)
+if ! bash checks/efficiency-gate/contract-check.sh "$LOG" "${CONTRACT_TESTS[@]}"; then
+  exit 1
+fi
+for t in "${CONTRACT_TESTS[@]}"; do echo "  ✓ $t"; done
 grep '^PASS —' "$LOG"
 echo "efficiency-gate: GREEN"
