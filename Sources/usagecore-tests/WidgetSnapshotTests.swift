@@ -158,6 +158,59 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(snap.rows.first?.weeklyPercent, 10)
     }
 
+    func testBuilderMarksEstimatedFiveHour() {
+        let now = Date()
+        let st = ProviderLimitState(
+            providerId: "codex",
+            fiveHour: LimitWindowState(usedPercent: 55, windowMinutes: 300, confidence: .estimated),
+            weekly: LimitWindowState(usedPercent: 10, windowMinutes: 10_080, confidence: .high)
+        )
+        let dash = DashboardState(
+            generatedAt: now, snapshots: [], limitStates: [st], todayTotals: .zero, todayCost: .zero,
+            todayByProvider: [], burnRateTokensPerHour: 0, burnCostPerHour: 0, hourly: [], topProjects: [],
+            models: [], dataQuality: [], lastRefreshAt: now)
+        let snap = WidgetSnapshotBuilder.build(dashboard: dash, limitStates: [st], enabledProviders: ["codex"])
+        XCTAssertTrue(snap.rows.first?.fiveHourEstimated == true)
+        XCTAssertEqual(snap.rows.count, 1)
+        let row = snap.rows[0]
+        let urgent = WidgetSnapshot.urgentCandidates(row, now: now).first { $0.window == .fiveHour }
+        XCTAssertTrue(urgent?.estimated == true)
+    }
+
+    func testBuilderOmitsUnknownConfidencePercents() {
+        let now = Date()
+        let st = ProviderLimitState(
+            providerId: "codex",
+            fiveHour: LimitWindowState(usedPercent: 44, windowMinutes: 300, confidence: .unknown),
+            weekly: LimitWindowState(usedPercent: 66, windowMinutes: 10_080, confidence: .high)
+        )
+        let dash = DashboardState(
+            generatedAt: now, snapshots: [], limitStates: [st], todayTotals: .zero, todayCost: .zero,
+            todayByProvider: [], burnRateTokensPerHour: 0, burnCostPerHour: 0, hourly: [], topProjects: [],
+            models: [], dataQuality: [], lastRefreshAt: now)
+        let snap = WidgetSnapshotBuilder.build(dashboard: dash, limitStates: [st], enabledProviders: ["codex"])
+        XCTAssertNil(snap.rows.first?.fiveHourPercent)
+        XCTAssertEqual(snap.rows.first?.weeklyPercent, 66)
+    }
+
+    func testStaleFiveHourDoesNotBeatLivePeriodUrgency() {
+        let now = Date()
+        let staleFive = ProviderLimitState(
+            providerId: "codex",
+            fiveHour: LimitWindowState(usedPercent: 95, windowMinutes: 300, confidence: .stale),
+            weekly: LimitWindowState(usedPercent: 20, windowMinutes: 10_080, confidence: .high)
+        )
+        let dash = DashboardState(
+            generatedAt: now, snapshots: [], limitStates: [staleFive], todayTotals: .zero, todayCost: .zero,
+            todayByProvider: [], burnRateTokensPerHour: 0, burnCostPerHour: 0, hourly: [], topProjects: [],
+            models: [], dataQuality: [], lastRefreshAt: now)
+        let snap = WidgetSnapshotBuilder.build(
+            dashboard: dash, limitStates: [staleFive], enabledProviders: ["codex"])
+        let urgent = snap.mostUrgentLimit(now: now)
+        XCTAssertEqual(urgent?.window, .period)
+        XCTAssertEqual(urgent?.percent, 20)
+    }
+
     /// Regression (2026-11-19): with 7 other providers, the 8-row cap plus Cursor sorting last
     /// (api < auto by id) silently dropped "Cursor Auto". Every provider must reach the widget.
     func testBuilderKeepsBothCursorQuotaRowsAfterOtherProviders() {

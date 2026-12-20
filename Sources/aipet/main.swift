@@ -9,6 +9,7 @@ import UsageCore
 //
 // 用法:
 //   aipet status [--refresh] [--full]     顯示各 provider 的限額與今日用量(預設抑制原始路徑/錯誤)
+//   aipet usage [--json] [--schema 1]     今日用量 JSON 合約(L0:唯讀、離線、不含路徑)
 //   aipet report [--refresh] [--out FILE] [--days N]   匯出 HTML 報告(預設今日)
 //   aipet sources [--full]                說明各 adapter 讀取哪些本機檔案(預設隱藏自訂根路徑)
 //   aipet reindex                         全量重建帳本索引(寫入,持鎖)
@@ -82,6 +83,31 @@ let semaphore = DispatchSemaphore(value: 0)
 Task {
     defer { semaphore.signal() }
     switch command {
+    case "usage":
+        if wantsRefresh {
+            fputs("usage: --refresh is not supported (read-only cached state; use `aipet status --refresh` first)\n", stderr)
+            exit(2)
+        }
+        if args.contains("--schema") {
+            guard let raw = value(for: "--schema"), let schema = Int(raw), schema == UsageCLIJSON.schemaVersion else {
+                fputs("usage: --schema must be \(UsageCLIJSON.schemaVersion)\n", stderr)
+                exit(2)
+            }
+        }
+        guard args.contains("--json") else {
+            fputs("usage: requires --json (optional --schema \(UsageCLIJSON.schemaVersion))\n", stderr)
+            exit(2)
+        }
+        let dash = await coordinator.dashboard()
+        let settings = await coordinator.currentSettings()
+        let text = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: settings.enabledProviders,
+            pricesAsOf: UsageCLIJSON.defaultPricesAsOf()
+        )
+        print(text)
+        return
+
     case "status", "report", "reindex":
         let start = Date()
         let mutating = wantsRefresh || command == "reindex"
@@ -239,7 +265,7 @@ Task {
         if result.exitCode != 0 { exit(result.exitCode) }
 
     default:
-        print("usage: aipet [status|report|sources|reindex|diag|sprites|install-hook] [--refresh] [--full] [--out FILE|DIR] [--days N] [--json] [--dry-run]")
+        print("usage: aipet [status|usage|report|sources|reindex|diag|sprites|install-hook] [--refresh] [--full] [--out FILE|DIR] [--days N] [--json] [--schema 1] [--dry-run]")
         print("  --full   status/sources/reindex: print raw local paths and raw error text (default output suppresses them; not for public pasting either way — use `aipet diag` to share)")
     }
 }

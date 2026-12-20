@@ -49,7 +49,7 @@ Implementation: `checks/lib/verdict-parser.sh` sourced by `precommit-review-gate
 
 | Phase | Window | Product | CLI | Gates | Merge blockers |
 |-------|--------|---------|-----|-------|----------------|
-| **L0** | Week 1 | **Minimal strip** in menu popover: today totals + official/estimated limits + separate staleness for tokens vs limits; `scope: all` only | `aipet usage --json --schema 1` — **today UTC**, read-only App Support state, **no flags that touch network or rescan JSONL** | Parser + `review-verdict-fixtures.sh` via `checks/project.sh` | usagecore-tests; efficiency gate; **triple PROCEED** on this doc |
+| **L0** | Week 1 | **Minimal strip** in menu popover *(shipped: `UsageCLIJSON`, `aipet usage --json`, menu strip)*: today totals + official/estimated limits + separate staleness for tokens vs limits; `scope: all` only | `aipet usage --json --schema 1` — **today UTC**, read-only App Support state, **no flags that touch network or rescan JSONL** | Parser + `review-verdict-fixtures.sh` via `checks/project.sh` | usagecore-tests; efficiency gate; **triple PROCEED** on this doc |
 | **L1** | Weeks 2–4 | Opt-in low-quota toasts; estimate vs official badges; coding-vs-all scope; cache row; `--warn-below` | Document schema v1 in `docs/`; extended redaction suite | Golden snapshot + extra negative cases | sol + grok per PR |
 | **L2** | After **Track 3 parity** (not calendar alone) | ≤90-day rollup heatmap from **single** projection store (same Track 3 SQLite/file — no second rollups DB) | Rollup export via `aipet report` / JSON | Fuzz JSONL + dedup ledger golden | **No** `S1_BUDGET_MB=100` until IMPROVEMENT_PLAN P3; no multi-day raw scans in monitor-only RAM |
 

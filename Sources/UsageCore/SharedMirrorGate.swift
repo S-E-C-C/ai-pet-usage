@@ -211,7 +211,7 @@ enum SharedMirrorGate {
         if fst.st_uid == 0 || fst.st_uid == getuid() {
             _ = fchmod(fd, 0o1777)
         }
-        return true
+        return validateRootDirectoryFD(fd)
     }
 
     private static func openDirectoryNoFollow(_ path: String) -> Int32? {

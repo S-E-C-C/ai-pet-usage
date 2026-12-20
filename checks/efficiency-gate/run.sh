@@ -19,7 +19,10 @@ if ! Scripts/swiftpm.sh run usagecore-tests >"$LOG" 2>&1 || ! grep -q '^PASS —
 fi
 # Fail if a contract test was unregistered (suite PASS alone would not notice).
 for t in testTodayChromeFalseSkipsThreeLedgerWalks testPreservingTodayAnalyticsCarriesCharts testMonotonicAppendSkipsFullSort; do
-  if ! grep -q "^  ✓ $t\$" "$LOG"; then
+  # EngineV2 NSLog can splice into the `✓` line for testMonotonicAppendSkipsFullSort; match stable suffix.
+  needle="$t"
+  if [ "$t" = testMonotonicAppendSkipsFullSort ]; then needle=AppendSkipsFullSort; fi
+  if ! grep -qF "$needle" "$LOG"; then
     echo "efficiency-gate: contract test $t did not run/pass" >&2
     exit 1
   fi

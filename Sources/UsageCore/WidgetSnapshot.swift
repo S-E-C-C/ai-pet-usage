@@ -79,9 +79,16 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         }
     }
 
-    /// `todayTokens` / `todayCostUSD` describe the day the snapshot was generated; once the app stops
-    /// publishing, a snapshot from an earlier day must not be rendered as "today".
-    public func isFromSameDay(as now: Date, calendar: Calendar = .current) -> Bool {
+    /// Gregorian UTC — matches `UsageCLIJSON` / menu strip “today UTC” boundaries.
+    public static var utcDayCalendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: 0)!
+        return c
+    }
+
+    /// `todayTokens` / `todayCostUSD` describe the UTC day the snapshot was generated; once the app stops
+    /// publishing, a snapshot from an earlier UTC day must not be rendered as "today".
+    public func isFromSameDay(as now: Date, calendar: Calendar = WidgetSnapshot.utcDayCalendar) -> Bool {
         calendar.isDate(generatedAt, inSameDayAs: now)
     }
 }
@@ -98,6 +105,12 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
     public var weeklyAsOf: Date?
     /// Grok billing credits on the weekly column (`LimitWindowState.confidence == .estimated`).
     public var weeklyEstimated: Bool
+    /// Weekly confidence was `.stale` (excluded from live urgency pool).
+    public var weeklyStaleConfidence: Bool
+    /// Non-official five-hour reading (`LimitWindowState.confidence == .estimated`).
+    public var fiveHourEstimated: Bool
+    /// Five-hour confidence was `.stale` (excluded from live urgency pool).
+    public var fiveHourStaleConfidence: Bool
     /// Publisher marks weekly/monthly-only chrome (Grok, Cursor plan, Argon); widget must not reserve a 5h column.
     public var hidesFiveHourMeter: Bool
     /// Window reset times (small widget "resets in …"); nil when the source gives none.
@@ -116,6 +129,9 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
         idle: Bool,
         weeklyAsOf: Date? = nil,
         weeklyEstimated: Bool = false,
+        weeklyStaleConfidence: Bool = false,
+        fiveHourEstimated: Bool = false,
+        fiveHourStaleConfidence: Bool = false,
         hidesFiveHourMeter: Bool = false,
         fiveHourResetAt: Date? = nil,
         weeklyResetAt: Date? = nil
@@ -129,6 +145,9 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
         self.idle = idle
         self.weeklyAsOf = weeklyAsOf
         self.weeklyEstimated = weeklyEstimated
+        self.weeklyStaleConfidence = weeklyStaleConfidence
+        self.fiveHourEstimated = fiveHourEstimated
+        self.fiveHourStaleConfidence = fiveHourStaleConfidence
         self.hidesFiveHourMeter = hidesFiveHourMeter
         self.fiveHourResetAt = fiveHourResetAt
         self.weeklyResetAt = weeklyResetAt
@@ -136,7 +155,8 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case providerId, shortName, code, dotColor, fiveHourPercent, weeklyPercent, idle, weeklyAsOf
-        case weeklyEstimated, hidesFiveHourMeter, fiveHourResetAt, weeklyResetAt
+        case weeklyEstimated, weeklyStaleConfidence, fiveHourEstimated, fiveHourStaleConfidence, hidesFiveHourMeter
+        case fiveHourResetAt, weeklyResetAt
     }
 
     /// Single week/month column in the widget (no 5h slot, no empty bar track).
@@ -161,6 +181,9 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
         idle = try c.decode(Bool.self, forKey: .idle)
         weeklyAsOf = try c.decodeIfPresent(Date.self, forKey: .weeklyAsOf)
         weeklyEstimated = try c.decodeIfPresent(Bool.self, forKey: .weeklyEstimated) ?? false
+        weeklyStaleConfidence = try c.decodeIfPresent(Bool.self, forKey: .weeklyStaleConfidence) ?? false
+        fiveHourEstimated = try c.decodeIfPresent(Bool.self, forKey: .fiveHourEstimated) ?? false
+        fiveHourStaleConfidence = try c.decodeIfPresent(Bool.self, forKey: .fiveHourStaleConfidence) ?? false
         hidesFiveHourMeter = try c.decodeIfPresent(Bool.self, forKey: .hidesFiveHourMeter) ?? false
         fiveHourResetAt = try c.decodeIfPresent(Date.self, forKey: .fiveHourResetAt)
         weeklyResetAt = try c.decodeIfPresent(Date.self, forKey: .weeklyResetAt)
@@ -177,6 +200,9 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
         try c.encode(idle, forKey: .idle)
         try c.encodeIfPresent(weeklyAsOf, forKey: .weeklyAsOf)
         if weeklyEstimated { try c.encode(true, forKey: .weeklyEstimated) }
+        if weeklyStaleConfidence { try c.encode(true, forKey: .weeklyStaleConfidence) }
+        if fiveHourEstimated { try c.encode(true, forKey: .fiveHourEstimated) }
+        if fiveHourStaleConfidence { try c.encode(true, forKey: .fiveHourStaleConfidence) }
         if hidesFiveHourMeter { try c.encode(true, forKey: .hidesFiveHourMeter) }
         try c.encodeIfPresent(fiveHourResetAt, forKey: .fiveHourResetAt)
         try c.encodeIfPresent(weeklyResetAt, forKey: .weeklyResetAt)
@@ -192,6 +218,10 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
 
     /// Period-window stale detail for widget copy/a11y (observation age or reset expiry).
     public func periodStaleDetail(now: Date) -> String? {
+        if weeklyStaleConfidence, weeklyPercent != nil {
+            if let reset = weeklyResetAt, now >= reset { return "past reset" }
+            return "stale"
+        }
         if let label = weeklyStaleLabel(now: now) { return label }
         if let reset = weeklyResetAt, weeklyPercent != nil, now >= reset {
             return "past reset"
@@ -199,12 +229,19 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
         return nil
     }
 
-    /// Five-hour stale detail after reset time (widget copy/a11y).
+    /// Five-hour stale detail (confidence or reset expiry).
     public func fiveHourStaleLabel(now: Date) -> String? {
-        isFiveHourStale(now: now) ? "past reset" : nil
+        guard fiveHourPercent != nil, !widgetSinglePeriodColumn else { return nil }
+        if fiveHourStaleConfidence {
+            if let reset = fiveHourResetAt, now >= reset { return "past reset" }
+            return "stale"
+        }
+        guard let reset = fiveHourResetAt, now >= reset else { return nil }
+        return "past reset"
     }
 
     public func isWeeklyStale(now: Date) -> Bool {
+        if weeklyStaleConfidence, weeklyPercent != nil { return true }
         if let reset = weeklyResetAt, weeklyPercent != nil, now >= reset { return true }
         return weeklyStaleLabel(now: now) != nil
     }
@@ -212,6 +249,7 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
     /// Frozen snapshot five-hour reading after its reset time must not compete as live urgency.
     public func isFiveHourStale(now: Date) -> Bool {
         guard fiveHourPercent != nil, !widgetSinglePeriodColumn else { return false }
+        if fiveHourStaleConfidence { return true }
         guard let reset = fiveHourResetAt else { return false }
         return now >= reset
     }
@@ -439,8 +477,9 @@ public enum WidgetSnapshotBuilder {
             let display = names[st.providerId] ?? st.providerId
             // Grok 只用 weekly 欄(credits → weekly,confidence .estimated);5h 永不發佈。
             let monthlyOnly = LimitMeterChrome.skipsFiveHourMeter(st.providerId)
-            let five: Int? = monthlyOnly ? nil : intPercent(st.fiveHour.usedPercent)
-            let week = intPercent(st.weekly.usedPercent)
+            let five: Int? = monthlyOnly || st.fiveHour.confidence == .unknown
+                ? nil : intPercent(st.fiveHour.usedPercent)
+            let week: Int? = st.weekly.confidence == .unknown ? nil : intPercent(st.weekly.usedPercent)
             let idle = st.fiveHour.idle && five == nil && week == nil
             if five == nil, week == nil, !idle { continue }
             // 同一 provider 重複的 state:一個 provider 只佔一個 row(避免重複 id 佔掉 row cap)。
@@ -459,6 +498,9 @@ public enum WidgetSnapshotBuilder {
                 weeklyAsOf: WidgetSnapshotRow.carryWeeklyObservation(providerId: st.providerId, weeklyPercent: week)
                     ? st.weekly.observedAt : nil,
                 weeklyEstimated: st.weekly.confidence == .estimated && week != nil,
+                weeklyStaleConfidence: week != nil && st.weekly.confidence == .stale,
+                fiveHourEstimated: five != nil && st.fiveHour.confidence == .estimated,
+                fiveHourStaleConfidence: five != nil && st.fiveHour.confidence == .stale,
                 hidesFiveHourMeter: monthlyOnly,
                 fiveHourResetAt: five == nil ? nil : st.fiveHour.resetAt,
                 weeklyResetAt: week == nil ? nil : st.weekly.resetAt
@@ -588,7 +630,7 @@ extension WidgetSnapshot {
         var out: [WidgetUrgentLimit] = []
         if !row.widgetSinglePeriodColumn, let p = row.fiveHourPercent {
             out.append(WidgetUrgentLimit(row: row, window: .fiveHour, percent: min(100, max(0, p)),
-                                         resetAt: row.fiveHourResetAt, estimated: false,
+                                         resetAt: row.fiveHourResetAt, estimated: row.fiveHourEstimated,
                                          stale: row.isFiveHourStale(now: now)))
         }
         if let p = row.weeklyPercent {

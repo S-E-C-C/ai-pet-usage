@@ -1415,7 +1415,8 @@ public actor UsageCoordinator {
     /// `todayChrome: false` skips Today-tab-only aggregates (hourly chart, top projects, model table).
     /// Limits, snapshots, today totals/cost, and burn rates stay accurate for menu bar / pet / widget.
     public func dashboard(now: Date = Date(), todayChrome: Bool = true) -> DashboardState {
-        let today = DateInterval.today(now: now)
+        // L0 contract: menu strip, widget today line, and `aipet usage --json` share UTC day bounds.
+        let today = DateInterval.today(now: now, calendar: WidgetSnapshot.utcDayCalendar)
         // 單趟累加今日總量 / 成本 / 逐 provider 分量(原本 materialize 全日事件陣列後
         // 再逐 provider filter + 重複計價;成本逐筆累加 ≡ cost(of: [events]))。
         struct ProviderAcc { var tokens = TokenBreakdown.zero; var cost = CostResult.zero }

@@ -33,6 +33,12 @@ SECURITY_PATHS=(
   Sources/UsageCore/GrokQuota.swift
   Extensions/AIPetUsageWidget/UsageTimelineProvider.swift
 )
+# L0 CLI / tests — always embed full file when new or changed (untracked files omit from git diff HEAD).
+L0_PACKET_PATHS=(
+  Sources/UsageCore/UsageCLIJSON.swift
+  Sources/usagecore-tests/UsageCLIJSONTests.swift
+)
+PACKET_FOCUS_PATHS=("${SECURITY_PATHS[@]}" "${L0_PACKET_PATHS[@]}")
 if git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
   DIFF_RANGE="${BASE_REF}...HEAD"
   DIFF_HEAD="$(git diff --name-only "$DIFF_RANGE" 2>/dev/null | head -80 || true)"
@@ -52,7 +58,7 @@ else
 fi
 
 SECURITY_DIFF=""
-for path in "${SECURITY_PATHS[@]}"; do
+for path in "${PACKET_FOCUS_PATHS[@]}"; do
   if [ ! -e "$path" ]; then continue; fi
   if git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then
   chunk="$(git diff "$DIFF_RANGE" -- "$path" 2>/dev/null || true)"
@@ -72,12 +78,13 @@ WORKTREE_STAT="$(git diff HEAD --stat 2>/dev/null || true)"
 WORKTREE_PATCH="$(git diff HEAD 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
 
 SUPPLEMENT=""
-for path in "${SECURITY_PATHS[@]}"; do
+for path in "${PACKET_FOCUS_PATHS[@]}"; do
   [ -f "$path" ] || continue
   worktree_diff="$(git diff HEAD -- "$path" 2>/dev/null || true)"
+  cached_diff="$(git diff --cached HEAD -- "$path" 2>/dev/null || true)"
   tracked=0
   git ls-files --error-unmatch "$path" >/dev/null 2>&1 && tracked=1
-  if [ -n "$worktree_diff" ] || { [ "$tracked" -eq 0 ] && [ -f "$path" ]; }; then
+  if [ -n "$worktree_diff" ] || [ -n "$cached_diff" ] || { [ "$tracked" -eq 0 ] && [ -f "$path" ]; }; then
     SUPPLEMENT="${SUPPLEMENT}
 
 ### Full file: \`${path}\` (working tree; branch diff may be empty)
@@ -86,6 +93,21 @@ $(cat "$path")
 \`\`\`"
   fi
 done
+
+UNTRACKED_SWIFT=""
+while IFS= read -r path; do
+  [ -z "$path" ] || [ ! -f "$path" ] && continue
+  case "$path" in
+    *.swift)
+      UNTRACKED_SWIFT="${UNTRACKED_SWIFT}
+
+### Untracked: \`${path}\`
+\`\`\`swift
+$(cat "$path")
+\`\`\`"
+      ;;
+  esac
+done < <(git ls-files --others --exclude-standard 2>/dev/null || true)
 
 GATE_NOTES="Phase 1 defaults: SKIP_USAGE_TESTS_RUN=${SKIP_USAGE_TESTS_RUN:-1}, SKIP_APP_BUILD=${SKIP_APP_BUILD:-1} (override for full suite: SKIP_USAGE_TESTS_RUN=0)."
 
@@ -128,6 +150,7 @@ ${WORKTREE_PATCH:-"(no uncommitted diff)"}
 
 ## Security focus — full files (when absent from branch diff)
 ${SUPPLEMENT:-"(included in diffs above)"}
+${UNTRACKED_SWIFT:-}
 
 ## Review contract
 First standalone line must be exactly \`PROCEED\` or \`FIX\` (gate scans body; preamble above that line is OK).
@@ -223,7 +246,7 @@ if [ "${PANEL_REVIEW:-0}" = "1" ]; then
     echo "  panel $tag → $verdict"
   done <<'PANEL'
 codex|gpt-5.6-luna|panel-codex|Codex implementer
-agy|gemini-3.8-flash-medium|panel-agy|Antigravity agy
+agy|gemini-4-neon-high|panel-agy|Antigravity agy (findings)
 grok|grok-4.7|panel-grok|Grok
 opencode|opencode/glm-5.3-flash-free|panel-opencode|OpenCode
 nim|nvidia/z-ai/glm-5.3-flash|panel-nim|NIM

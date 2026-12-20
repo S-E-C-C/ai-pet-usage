@@ -28,6 +28,17 @@ runSuite("CursorIdeAvailabilityTests", [
     ("testUnreadableSiblingDoesNotStopSearch", cursorAvailability.testUnreadableSiblingDoesNotStopSearch),
 ])
 
+let usageCLIJSON = UsageCLIJSONTests()
+runSuite("UsageCLIJSONTests", [
+    ("testSchema1RedactionAndShape", usageCLIJSON.testSchema1RedactionAndShape),
+    ("testEmptyDashboardEncodes", usageCLIJSON.testEmptyDashboardEncodes),
+    ("testExpiredWeeklyFallsBackToLiveFiveHour", usageCLIJSON.testExpiredWeeklyFallsBackToLiveFiveHour),
+    ("testNonFinitePercentOmitsUsedPercent", usageCLIJSON.testNonFinitePercentOmitsUsedPercent),
+    ("testUnknownConfidenceOmitsPercent", usageCLIJSON.testUnknownConfidenceOmitsPercent),
+    ("testPriorUtcDayZerosTokenTotals", usageCLIJSON.testPriorUtcDayZerosTokenTotals),
+    ("testSkipsFiveHourMeterForGrokWeeklyOnly", usageCLIJSON.testSkipsFiveHourMeterForGrokWeeklyOnly),
+])
+
 let trends = TrendsDataTests()
 runSuite("TrendsDataTests", [
     ("testDailyBucketsAggregateByLocalDay", trends.testDailyBucketsAggregateByLocalDay),
@@ -1537,6 +1548,9 @@ runSuite("WidgetSnapshotTests", [
     ("testBuilderCarriesResetTimes", widgetSnapshot.testBuilderCarriesResetTimes),
     ("testLegendNamesMonthlyColumn", widgetSnapshot.testLegendNamesMonthlyColumn),
     ("testBuilderIgnoresNonFinitePercents", widgetSnapshot.testBuilderIgnoresNonFinitePercents),
+    ("testBuilderMarksEstimatedFiveHour", widgetSnapshot.testBuilderMarksEstimatedFiveHour),
+    ("testStaleFiveHourDoesNotBeatLivePeriodUrgency", widgetSnapshot.testStaleFiveHourDoesNotBeatLivePeriodUrgency),
+    ("testBuilderOmitsUnknownConfidencePercents", widgetSnapshot.testBuilderOmitsUnknownConfidencePercents),
     ("testBuilderKeepsBothCursorQuotaRowsAfterOtherProviders", widgetSnapshot.testBuilderKeepsBothCursorQuotaRowsAfterOtherProviders),
     ("testUnknownProviderEmptyNameFallsBackToId", widgetSnapshot.testUnknownProviderEmptyNameFallsBackToId),
     ("testIsPopulatedRejectsEmptyPreviewShapedSnapshot", widgetSnapshot.testIsPopulatedRejectsEmptyPreviewShapedSnapshot),

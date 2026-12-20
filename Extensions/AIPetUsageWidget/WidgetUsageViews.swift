@@ -421,7 +421,8 @@ private struct WidgetRowCompact: View {
     }
 
     private var fiveHourText: String {
-        row.fiveHourPercent.map { "\(min(100, max(0, $0)))%" } ?? "—"
+        let base = row.fiveHourPercent.map { "\(min(100, max(0, $0)))%" } ?? "—"
+        return row.fiveHourEstimated ? "~\(base)" : base
     }
 
     private var weeklyText: String {
@@ -441,10 +442,11 @@ private struct WidgetRowCompact: View {
         }
         let a = row.fiveHourPercent.map { "\(min(100, max(0, $0))) percent" } ?? "no data"
         let fiveAge = row.fiveHourStaleLabel(now: now).map { " (\($0))" } ?? ""
+        let fivePrefix = row.fiveHourEstimated ? "5 hour about \(a) estimated" : "5 hour \(a)"
         if row.weeklyEstimated {
-            return "5 hour \(a)\(fiveAge), billing period about \(b) estimated\(periodAge)"
+            return "\(fivePrefix)\(fiveAge), billing period about \(b) estimated\(periodAge)"
         }
-        return "5 hour \(a)\(fiveAge), week \(b)\(periodAge)"
+        return "\(fivePrefix)\(fiveAge), week \(b)\(periodAge)"
     }
 }
 

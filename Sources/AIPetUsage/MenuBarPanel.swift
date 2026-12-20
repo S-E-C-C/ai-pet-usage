@@ -22,6 +22,7 @@ struct MenuBarPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             PanelHeader()
+            UsageNowStrip()
             PanelDivider()
 
             PanelActionRow(title: "Open Dashboard", trailing: "⌘D", shortcut: "d") {
@@ -72,6 +73,162 @@ struct MenuBarPanel: View {
         .padding(6)
         // 寬度 = MenuPanelMetrics.panelWidth(≥340;窗欄按實測 worst-case 配寬,100% 三位數不截)。
         .frame(width: MenuPanelMetrics.panelWidth)
+    }
+}
+
+// MARK: - L0 usage strip (T3_HERDR_LEARNINGS_PLAN)
+
+private struct UsageNowStrip: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let dash = model.dashboard
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            let todayFresh = utcSameDay(dash.generatedAt, ctx.date)
+            let t = todayFresh ? dash.todayTotals : .zero
+            let snap = limitSnapshot(
+                states: model.orderedChromeLimitStatesForMenu,
+                reported: dash.reportedLimits,
+                now: ctx.date
+            )
+            let tokStale = tokenStaleLabel(dash: dash, now: ctx.date, todayFresh: todayFresh)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(todayLine(totals: t, todayFresh: todayFresh))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(limitLine(snap: snap, tokenStale: tokStale))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 4)
+            .padding(.bottom, 4)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private struct LimitSnap {
+        var five: Int?
+        var period: Int?
+        var periodTag: String
+        var kind: String
+        var limitStale: String?
+    }
+
+    private func formatTokens(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000) }
+        if n >= 10_000 { return String(format: "%.0fk", Double(n) / 1000) }
+        if n >= 1000 { return String(format: "%.1fk", Double(n) / 1000) }
+        return "\(n)"
+    }
+
+    private func utcSameDay(_ a: Date, _ b: Date) -> Bool {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal.isDate(a, inSameDayAs: b)
+    }
+
+    private func todayLine(totals: TokenBreakdown, todayFresh: Bool) -> String {
+        let core = "Today · \(formatTokens(totals.total)) tok · \(formatTokens(totals.input)) in · \(formatTokens(totals.output)) out"
+        return todayFresh ? core : "\(core) · prior UTC day"
+    }
+
+    private func tokenStaleLabel(dash: DashboardState, now: Date, todayFresh: Bool) -> String? {
+        if !todayFresh { return "prior-day" }
+        guard let at = dash.lastRefreshAt ?? (dash.generatedAt == .distantPast ? nil : dash.generatedAt) else { return nil }
+        guard let sec = safeStaleSeconds(now.timeIntervalSince(at)) else { return nil }
+        if sec < 120 { return "fresh" }
+        if sec < 3600 { return "\(sec / 60)m" }
+        return "\(sec / 3600)h"
+    }
+
+    private func windowQuotaLive(_ window: LimitWindowState, now: Date) -> Bool {
+        if let reset = window.resetAt, reset <= now { return false }
+        return window.usedPercent != nil
+    }
+
+    private func intPercent(_ value: Double?) -> Int? {
+        guard let value, value.isFinite else { return nil }
+        return Int(min(100, max(0, value.rounded())))
+    }
+
+    private func limitConfidenceDisplayable(_ confidence: Confidence) -> Bool {
+        switch confidence {
+        case .high, .estimated, .stale: return true
+        case .unknown: return false
+        }
+    }
+
+    private func limitKindLabel(for confidences: [Confidence]) -> String {
+        if confidences.isEmpty { return "unavailable" }
+        if confidences.allSatisfy({ $0 == .high }) { return "official" }
+        if confidences.contains(where: { $0 == .estimated || $0 == .stale || $0 == .high }) {
+            return "estimated"
+        }
+        return "unavailable"
+    }
+
+    private func limitSnapshot(
+        states: [ProviderLimitState],
+        reported: [ProviderReportedLimits],
+        now: Date
+    ) -> LimitSnap {
+        var bestFive: (pct: Int, conf: Confidence, observed: Date?)?
+        var bestPeriod: (pct: Int, conf: Confidence, observed: Date?, tag: String)?
+        for state in states {
+            let rep = reported.first { $0.providerId == state.providerId }
+            if LimitMeterChrome.showsFiveHourLimitUI(providerId: state.providerId, reported: rep),
+               windowQuotaLive(state.fiveHour, now: now),
+               limitConfidenceDisplayable(state.fiveHour.confidence),
+               let p = intPercent(state.fiveHour.usedPercent) {
+                if bestFive == nil || p > bestFive!.pct {
+                    bestFive = (p, state.fiveHour.confidence, state.fiveHour.observedAt)
+                }
+            }
+            if windowQuotaLive(state.weekly, now: now),
+               limitConfidenceDisplayable(state.weekly.confidence),
+               let p = intPercent(state.weekly.usedPercent) {
+                let tag = LimitMeterChrome.periodLimitLabel(providerId: state.providerId) == "monthly" ? "mo" : "wk"
+                if bestPeriod == nil || p > bestPeriod!.pct {
+                    bestPeriod = (p, state.weekly.confidence, state.weekly.observedAt, tag)
+                }
+            }
+        }
+        var confidences: [Confidence] = []
+        if let bestFive { confidences.append(bestFive.conf) }
+        if let bestPeriod { confidences.append(bestPeriod.conf) }
+        let kind = limitKindLabel(for: confidences)
+        let observed = [bestFive?.observed, bestPeriod?.observed].compactMap { $0 }
+        let limitStale = observed.min().map { staleShort(now.timeIntervalSince($0)) }
+        return LimitSnap(
+            five: bestFive?.pct,
+            period: bestPeriod?.pct,
+            periodTag: bestPeriod?.tag ?? "wk",
+            kind: kind,
+            limitStale: limitStale
+        )
+    }
+
+    private func safeStaleSeconds(_ interval: TimeInterval) -> Int? {
+        guard interval.isFinite else { return nil }
+        if interval <= 0 { return 0 }
+        if interval >= Double(Int.max) { return Int.max }
+        return Int(interval)
+    }
+
+    private func staleShort(_ sec: TimeInterval) -> String {
+        guard let s = safeStaleSeconds(sec) else { return "—" }
+        if s < 120 { return "fresh" }
+        if s < 3600 { return "\(s / 60)m" }
+        return "\(s / 3600)h"
+    }
+
+    private func limitLine(snap: LimitSnap, tokenStale: String?) -> String {
+        var parts = ["scope all", snap.kind]
+        if let five = snap.five { parts.append("5h \(five)%") }
+        if let period = snap.period { parts.append("\(snap.periodTag) \(period)%") }
+        if let tokenStale { parts.append("tokens \(tokenStale)") }
+        if let limitStale = snap.limitStale { parts.append("limits \(limitStale)") }
+        return parts.joined(separator: " · ")
     }
 }
 

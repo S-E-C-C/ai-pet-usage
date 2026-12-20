@@ -1,0 +1,210 @@
+import Foundation
+@testable import UsageCore
+
+final class UsageCLIJSONTests: XCTestCase {
+    private func minimalDash(at now: Date, limits: [ProviderLimitState]) -> DashboardState {
+        DashboardState(
+            generatedAt: now,
+            snapshots: [],
+            limitStates: limits,
+            todayTotals: .zero,
+            todayCost: .zero,
+            todayByProvider: [],
+            burnRateTokensPerHour: 0,
+            burnCostPerHour: 0,
+            hourly: [],
+            topProjects: [],
+            models: [],
+            dataQuality: [],
+            lastRefreshAt: now
+        )
+    }
+
+    func testSchema1RedactionAndShape() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var five = LimitWindowState(windowMinutes: 300, confidence: .high, observedAt: now.addingTimeInterval(-120))
+        five.usedPercent = 42
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .estimated, observedAt: now.addingTimeInterval(-300))
+        weekly.usedPercent = 18
+        let limits = ProviderLimitState(
+            providerId: "codex",
+            fiveHour: five,
+            weekly: weekly,
+            lastEventAt: now.addingTimeInterval(-60),
+            lastSourceDescription: "/Users/secret/path rollout.jsonl"
+        )
+        let dash = DashboardState(
+            generatedAt: now,
+            snapshots: [],
+            limitStates: [limits],
+            todayTotals: TokenBreakdown(input: 1000, output: 500, cacheRead: 200),
+            todayCost: .zero,
+            todayByProvider: [
+                ProviderDaySummary(providerId: "codex", displayName: "Codex", tokens: TokenBreakdown(input: 1000, output: 500, cacheRead: 200), cost: .zero),
+            ],
+            burnRateTokensPerHour: 0,
+            burnCostPerHour: 0,
+            hourly: [],
+            topProjects: [],
+            models: [],
+            dataQuality: ["/Users/secret should never appear"],
+            lastRefreshAt: now
+        )
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["codex"],
+            pricesAsOf: "2026-12-01",
+            now: now
+        )
+        XCTAssertFalse(json.contains("/Users"))
+        XCTAssertFalse(json.contains("rollout"))
+        XCTAssertFalse(json.contains("secret"))
+        XCTAssertTrue(json.contains("\"schema_version\":1"))
+        XCTAssertTrue(json.contains("\"scope\":\"all\""))
+        XCTAssertTrue(json.contains("\"used_percent\":18"))
+        let data = json.data(using: .utf8)!
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        XCTAssertEqual(obj["schema_version"] as? Int, 1)
+        let providers = obj["providers"] as! [[String: Any]]
+        XCTAssertEqual(providers.first?["id"] as? String, "codex")
+    }
+
+    func testEmptyDashboardEncodes() {
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: .empty,
+            enabledProviders: ["codex"],
+            pricesAsOf: "2026-01-01"
+        )
+        XCTAssertTrue(json.contains("\"input\":0"))
+        XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
+    }
+
+    func testExpiredWeeklyFallsBackToLiveFiveHour() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now.addingTimeInterval(-60))
+        weekly.usedPercent = 90
+        weekly.resetAt = now.addingTimeInterval(-10)
+        var five = LimitWindowState(windowMinutes: 300, confidence: .high, observedAt: now.addingTimeInterval(-30))
+        five.usedPercent = 12
+        five.resetAt = now.addingTimeInterval(3600)
+        let limits = ProviderLimitState(
+            providerId: "codex",
+            fiveHour: five,
+            weekly: weekly,
+            lastEventAt: now,
+            lastSourceDescription: ""
+        )
+        let dash = minimalDash(at: now, limits: [limits])
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["codex"],
+            pricesAsOf: "2026-01-01",
+            now: now
+        )
+        XCTAssertTrue(json.contains("\"used_percent\":12"))
+        XCTAssertFalse(json.contains("\"used_percent\":90"))
+    }
+
+    func testNonFinitePercentOmitsUsedPercent() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
+        weekly.usedPercent = .nan
+        let limits = ProviderLimitState(
+            providerId: "codex",
+            fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+            weekly: weekly,
+            lastEventAt: now,
+            lastSourceDescription: ""
+        )
+        let dash = minimalDash(at: now, limits: [limits])
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["codex"],
+            pricesAsOf: "2026-01-01",
+            now: now
+        )
+        XCTAssertFalse(json.contains("used_percent"))
+        XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
+    }
+
+    func testSkipsFiveHourMeterForGrokWeeklyOnly() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var five = LimitWindowState(windowMinutes: 300, confidence: .estimated, observedAt: now)
+        five.usedPercent = 77
+        let weekly = LimitWindowState(windowMinutes: 10_080, confidence: .unknown, observedAt: now)
+        let limits = ProviderLimitState(
+            providerId: "grok-code",
+            fiveHour: five,
+            weekly: weekly,
+            lastEventAt: now,
+            lastSourceDescription: ""
+        )
+        let dash = minimalDash(at: now, limits: [limits])
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["grok-code"],
+            pricesAsOf: "2026-01-01",
+            now: now
+        )
+        XCTAssertFalse(json.contains("77"))
+        XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
+    }
+
+    func testPriorUtcDayZerosTokenTotals() {
+        let now = Date(timeIntervalSince1970: 1_735_392_000) // 2024-12-28T00:00:00Z
+        let stale = now.addingTimeInterval(-86400)
+        let dash = DashboardState(
+            generatedAt: stale,
+            snapshots: [],
+            limitStates: [],
+            todayTotals: TokenBreakdown(input: 9999, output: 1),
+            todayCost: .zero,
+            todayByProvider: [
+                ProviderDaySummary(
+                    providerId: "codex",
+                    displayName: "Codex",
+                    tokens: TokenBreakdown(input: 9999, output: 1),
+                    cost: .zero
+                ),
+            ],
+            burnRateTokensPerHour: 0,
+            burnCostPerHour: 0,
+            hourly: [],
+            topProjects: [],
+            models: [],
+            dataQuality: [],
+            lastRefreshAt: stale
+        )
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["codex"],
+            pricesAsOf: "2026-01-01",
+            now: now
+        )
+        XCTAssertTrue(json.contains("\"date_utc\":\"2024-12-28\""))
+        XCTAssertTrue(json.contains("\"input\":0"))
+        XCTAssertFalse(json.contains("9999"))
+    }
+
+    func testUnknownConfidenceOmitsPercent() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .unknown, observedAt: now)
+        weekly.usedPercent = 50
+        let limits = ProviderLimitState(
+            providerId: "codex",
+            fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+            weekly: weekly,
+            lastEventAt: now,
+            lastSourceDescription: ""
+        )
+        let dash = minimalDash(at: now, limits: [limits])
+        let json = UsageCLIJSON.renderSchema1(
+            dashboard: dash,
+            enabledProviders: ["codex"],
+            pricesAsOf: "2026-01-01",
+            now: now
+        )
+        XCTAssertFalse(json.contains("used_percent"))
+        XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
+    }
+}

@@ -20,12 +20,19 @@ struct UsageTimelineProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<UsageEntry>) -> Void) {
         let snap = WidgetSnapshotStore.read(from: .widgetExtension) ?? .empty
         let now = Date()
-        var entries = [UsageEntry(date: now, snapshot: snap)]
-        // Re-render at midnight too: the view hides "today" totals from an earlier day by `entry.date`.
-        if let midnight = Calendar.current.nextDate(after: now, matching: DateComponents(hour: 0, minute: 0, second: 0),
-                                                     matchingPolicy: .nextTime) {
-            entries.append(UsageEntry(date: midnight, snapshot: snap))
+        var entryDates: [Date] = [now]
+        // Re-render at UTC midnight and limit resets so expiry uses `entry.date`, not only reload policy.
+        let utc = WidgetSnapshot.utcDayCalendar
+        if let midnight = utc.nextDate(after: now, matching: DateComponents(hour: 0, minute: 0, second: 0),
+                                        matchingPolicy: .nextTime) {
+            entryDates.append(midnight)
         }
+        for row in snap.rows {
+            if let reset = row.fiveHourResetAt, reset > now { entryDates.append(reset) }
+            if let reset = row.weeklyResetAt, reset > now { entryDates.append(reset) }
+        }
+        entryDates.sort()
+        let entries = entryDates.map { UsageEntry(date: $0, snapshot: snap) }
         let next = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
         completion(Timeline(entries: entries, policy: .after(next)))
     }

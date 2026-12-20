@@ -36,7 +36,7 @@ final class DashboardTodayChromeTests: XCTestCase {
 
     func testTodayChromeFalseSkipsThreeLedgerWalks() {
         let now = date("2026-08-15T12:00:00Z")
-        let todayStart = DateInterval.today(now: now).start
+        let todayStart = DateInterval.today(now: now, calendar: WidgetSnapshot.utcDayCalendar).start
         let events = (0..<8).map { dtcEvent("e\($0)", at: todayStart.addingTimeInterval(Double($0) * 120), input: 100 + $0) }
         let coord = dtcCoordinator(events: events)
 
