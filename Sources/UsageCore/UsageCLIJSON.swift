@@ -122,21 +122,23 @@ public enum UsageCLIJSON {
         reported: [ProviderReportedLimits],
         now: Date
     ) -> ProviderLimitState? {
-        // Highest eligible value across the provider's root and its expanded rows (claude-code-*,
-        // antigravity-*), like the strip's max; with none eligible, fall back to the root for staleness.
+        // Across the provider's root and its expanded rows (claude-code-*, antigravity-*), the highest live
+        // weekly/monthly value wins; only with none anywhere, the highest 5h. Never compares one row's 5h
+        // against another row's period window. With nothing eligible, fall back to the root for staleness.
         let family = states.filter { chromeRootId($0.providerId) == enabledId }
-        let best = family.max(by: {
-            eligibleLimitScore($0, reported: reported, now: now) < eligibleLimitScore($1, reported: reported, now: now)
-        })
-        if let best, eligibleLimitScore(best, reported: reported, now: now) >= 0 { return best }
-        return exact[enabledId] ?? best
-    }
-
-    /// Score for picking among scoped chrome ids — only readings `preferredWindow` would publish.
-    private static func eligibleLimitScore(_ state: ProviderLimitState, reported: [ProviderReportedLimits],
-                                           now: Date) -> Int {
-        guard let picked = preferredWindow(state, reported: reported, now: now) else { return -1 }
-        return L0Limits.intPercent(picked.window.usedPercent) ?? -1
+        func best(_ percent: (ProviderLimitState) -> Int?) -> ProviderLimitState? {
+            var top: (state: ProviderLimitState, pct: Int)?
+            for st in family {
+                guard let p = percent(st) else { continue }
+                if top == nil || p > top!.pct { top = (st, p) }   // first maximum wins ties (root before rows)
+            }
+            return top?.state
+        }
+        if let st = best({ L0Limits.periodPercent($0, now: now) }) { return st }
+        if let st = best({ L0Limits.fiveHourPercent($0, reported: L0Limits.reported(for: $0, in: reported), now: now) }) {
+            return st
+        }
+        return exact[enabledId] ?? family.first
     }
 
     private static func tokensToday(

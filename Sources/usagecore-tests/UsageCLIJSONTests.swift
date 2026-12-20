@@ -445,4 +445,45 @@ final class UsageCLIJSONTests: XCTestCase {
         unknownWindow.usedPercent = 50
         XCTAssertNil(L0Limits.displayablePercent(unknownWindow, now: Date(timeIntervalSince1970: 0)))
     }
+
+    /// Across a provider family the weekly/monthly window wins over another row's 5h, like each row's own
+    /// "weekly first when live" rule: root weekly expired + root 5h 80, Fable weekly 41 → 41 "week".
+    func testFamilyPrefersPeriodWindowOverAnotherRowsFiveHour() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
+        weekly.usedPercent = 90
+        weekly.resetAt = now.addingTimeInterval(-10)              // expired
+        var five = LimitWindowState(windowMinutes: 300, confidence: .high, observedAt: now)
+        five.usedPercent = 80
+        five.resetAt = now.addingTimeInterval(3600)
+        var state = ProviderLimitState(providerId: "claude-code", fiveHour: five, weekly: weekly,
+                                       lastEventAt: now, lastSourceDescription: "")
+        state.modelScopedWeekly = [ModelScopedLimitWindow(displayName: "Fable", usedPercent: 41, resetsAt: nil,
+                                                          observedAt: now.addingTimeInterval(-60))]
+        let json = UsageCLIJSON.renderSchema1(dashboard: minimalDash(at: now, limits: [state]),
+                                              enabledProviders: ["claude-code"], pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(usedPercent(json, provider: "claude-code") as? Int, 41)
+        XCTAssertEqual(window(json, provider: "claude-code") as? String, "week")
+    }
+
+    /// With no live weekly/monthly anywhere in the family, the highest 5h across its rows is used.
+    func testFamilyFallsBackToHighestFiveHour() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let root = ProviderLimitState(providerId: "antigravity",
+                                      fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                      weekly: LimitWindowState(windowMinutes: 10_080, confidence: .unknown),
+                                      lastEventAt: now, lastSourceDescription: "")
+        var dash = minimalDash(at: now, limits: [root])
+        func fiveOnly(_ id: String, _ pct: Double) -> AntigravityQuotaBucket {
+            AntigravityQuotaBucket(id: id, label: "Five Hour", windowMinutes: 300, usedPercent: pct,
+                                   remainingPercent: 100 - pct, resetsAt: now.addingTimeInterval(3600))
+        }
+        dash.antigravityQuota = AntigravityQuotaSnapshot(fetchedAt: now.addingTimeInterval(-60), groups: [
+            AntigravityQuotaGroup(name: "Gemini Models", buckets: [fiveOnly("g5", 20)]),
+            AntigravityQuotaGroup(name: "Claude and GPT models", buckets: [fiveOnly("c5", 60)])])
+        let json = UsageCLIJSON.renderSchema1(dashboard: dash, enabledProviders: ["antigravity"],
+                                              pricesAsOf: "2026-01-01", now: now)
+        XCTAssertEqual(usedPercent(json, provider: "antigravity") as? Int, 60)
+        XCTAssertEqual(window(json, provider: "antigravity") as? String, "5h")
+    }
 }
