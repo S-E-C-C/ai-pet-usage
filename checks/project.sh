@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+echo "project: review verdict parser fixtures"
+bash checks/review-verdict-fixtures.sh
+
 echo "project: swift build (UsageCore + CLI + tests)"
 Scripts/swiftpm.sh build --product aipet
 Scripts/swiftpm.sh build --product usagecore-tests

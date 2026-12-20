@@ -129,5 +129,6 @@ All commits below are on `local/integration` and in upstream PR #161 (which now 
 
 - OpenBot: [openbot.run](https://openbot.run) — rail vs analytics split.
 - Local scripts: `Scripts/measure-s1-footprint.sh`, `checks/precommit-review-gate.sh`, `checks/efficiency-gate/`.
+- T3/Herdr borrow plan (L0–L2): [T3_HERDR_LEARNINGS_PLAN.md](T3_HERDR_LEARNINGS_PLAN.md).
 
 `PLAN_COMPLETE`

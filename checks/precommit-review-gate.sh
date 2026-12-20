@@ -9,6 +9,8 @@
 #   codex, agy, grok, opencode, nim, typesafe — set PANEL_REVIEW=1 with dispatch.py on PATH.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/verdict-parser.sh
+source "$ROOT/checks/lib/verdict-parser.sh"
 ART="$ROOT/checks/.artifacts"
 mkdir -p "$ART"
 cd "$ROOT"
@@ -208,19 +210,7 @@ PROMPT
   fi
 
   local verdict
-  verdict="$(awk '
-    {
-      if ($0 ~ /^[[:space:]]*$/) next
-      line = $0
-      gsub(/^[[:space:]]+/, "", line)
-      gsub(/[[:space:]]+$/, "", line)
-      sub(/\.$/, "", line)
-      l = tolower(line)
-      if (l == "proceed") { print "proceed"; exit }
-      if (l == "fix") { print "fix"; exit }
-      print "fix"; exit
-    }
-  ' "$body")"
+  verdict="$(parse_verdict <"$body")"
   echo "${verdict:-fix}"
 }
 
