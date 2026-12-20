@@ -41,7 +41,8 @@ public enum UsageCLIJSON {
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encode(kind, forKey: .kind)
-            if let used_percent { try c.encode(used_percent, forKey: .used_percent) }
+            // Schema 1: `used_percent` is always present — 0–100 integer or null (docs/T3_HERDR_LEARNINGS_PLAN.md).
+            if let used_percent { try c.encode(used_percent, forKey: .used_percent) } else { try c.encodeNil(forKey: .used_percent) }
             if let token_staleness_sec { try c.encode(token_staleness_sec, forKey: .token_staleness_sec) }
             if let limit_observed_staleness_sec {
                 try c.encode(limit_observed_staleness_sec, forKey: .limit_observed_staleness_sec)

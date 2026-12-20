@@ -2,6 +2,24 @@ import Foundation
 @testable import UsageCore
 
 final class UsageCLIJSONTests: XCTestCase {
+    /// Each provider's `limit` object, keyed by provider id (parsed, not substring-matched).
+    private func limitsById(_ json: String) -> [String: [String: Any]] {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let providers = obj["providers"] as? [[String: Any]] else { return [:] }
+        var out: [String: [String: Any]] = [:]
+        for p in providers {
+            if let id = p["id"] as? String, let limit = p["limit"] as? [String: Any] { out[id] = limit }
+        }
+        return out
+    }
+
+    /// Schema 1: `used_percent` is present and JSON null for this provider.
+    private func assertUsedPercentNull(_ json: String, provider: String, line: UInt = #line) {
+        let limit = limitsById(json)[provider]
+        XCTAssertNotNil(limit?.index(forKey: "used_percent"), "\(provider): used_percent key must be present", line: line)
+        XCTAssertTrue(limit?["used_percent"] is NSNull, "\(provider): used_percent must be null", line: line)
+    }
+
     private func minimalDash(at now: Date, limits: [ProviderLimitState]) -> DashboardState {
         DashboardState(
             generatedAt: now,
@@ -86,6 +104,9 @@ final class UsageCLIJSONTests: XCTestCase {
         )
         XCTAssertTrue(json.contains("\"input\":0"))
         XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
+        let limits = limitsById(json)
+        XCTAssertFalse(limits.isEmpty)
+        for id in limits.keys { assertUsedPercentNull(json, provider: id) }
     }
 
     func testExpiredWeeklyFallsBackToLiveFiveHour() {
@@ -114,7 +135,7 @@ final class UsageCLIJSONTests: XCTestCase {
         XCTAssertFalse(json.contains("\"used_percent\":90"))
     }
 
-    func testNonFinitePercentOmitsUsedPercent() {
+    func testNonFinitePercentEncodesNullUsedPercent() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .high, observedAt: now)
         weekly.usedPercent = .nan
@@ -132,7 +153,8 @@ final class UsageCLIJSONTests: XCTestCase {
             pricesAsOf: "2026-01-01",
             now: now
         )
-        XCTAssertFalse(json.contains("used_percent"))
+        // Schema 1: `used_percent` is always present — an integer or explicit null, never omitted.
+        assertUsedPercentNull(json, provider: "codex")
         XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
     }
 
@@ -253,7 +275,7 @@ final class UsageCLIJSONTests: XCTestCase {
         XCTAssertFalse(json.contains("9999"))
     }
 
-    func testUnknownConfidenceOmitsPercent() {
+    func testUnknownConfidenceEncodesNullPercent() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         var weekly = LimitWindowState(windowMinutes: 10_080, confidence: .unknown, observedAt: now)
         weekly.usedPercent = 50
@@ -271,7 +293,7 @@ final class UsageCLIJSONTests: XCTestCase {
             pricesAsOf: "2026-01-01",
             now: now
         )
-        XCTAssertFalse(json.contains("used_percent"))
+        assertUsedPercentNull(json, provider: "codex")   // an unknown-confidence reading must not leak its value
         XCTAssertTrue(json.contains("\"kind\":\"unavailable\""))
     }
 }
