@@ -774,9 +774,10 @@ final class WidgetSnapshotTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         return DashboardState(
             generatedAt: now, snapshots: [], limitStates: limits,
-            todayTotals: .zero, todayCost: cost, todayByProvider: [],
+            todayTotals: TokenBreakdown(input: 111), todayCost: .zero, todayByProvider: [],
             burnRateTokensPerHour: 0, burnCostPerHour: 0, hourly: [],
-            topProjects: [], models: [], dataQuality: [], lastRefreshAt: now
+            topProjects: [], models: [], dataQuality: [], lastRefreshAt: now,
+            todayUTC: TodayUTCTotals(totals: TokenBreakdown(input: 22), cost: cost, tokensByProvider: [:])
         )
     }
 
@@ -854,6 +855,7 @@ final class WidgetSnapshotTests: XCTestCase {
             limitStates: [], enabledProviders: []
         )
         XCTAssertEqual(finite.todayCostUSD, 12.5)
+        XCTAssertEqual(finite.todayTokens, 22, "widget today line reads the UTC day, not local todayTotals (111)")
         _ = try JSONEncoder().encode(finite)
     }
 }

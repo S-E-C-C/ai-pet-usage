@@ -61,13 +61,13 @@ public enum UsageCLIJSON {
         let dayLabel = Self.utcDayFormatter.string(from: todayUtc)
         let generated = Self.isoFormatter.string(from: dashboard.generatedAt)
         let todayFresh = utc.isDate(dashboard.generatedAt, inSameDayAs: now)
-        let totals = totalsPayload(todayFresh ? dashboard.todayTotals : .zero)
+        let totals = totalsPayload(todayFresh ? dashboard.todayUTC.totals : .zero)
 
         var providers: [Provider] = []
         let limitById = firstLimitsByProviderId(dashboard.limitStates)
         for id in enabledProviders.sorted() {
             let state = limitState(forEnabled: id, exact: limitById, states: dashboard.limitStates, now: now)
-            let toks = tokensToday(forEnabled: id, from: dashboard.todayByProvider, todayFresh: todayFresh)
+            let toks = tokensToday(forEnabled: id, from: dashboard.todayUTC.tokensByProvider, todayFresh: todayFresh)
             providers.append(Provider(
                 id: id,
                 limit: limitPayload(state: state, now: now),
@@ -126,13 +126,13 @@ public enum UsageCLIJSON {
 
     private static func tokensToday(
         forEnabled enabledId: String,
-        from rows: [ProviderDaySummary],
+        from byProvider: [String: TokenBreakdown],
         todayFresh: Bool
     ) -> TokenBreakdown {
         guard todayFresh else { return .zero }
         var acc = TokenBreakdown.zero
-        for row in rows where row.providerId == enabledId || chromeRootId(row.providerId) == enabledId {
-            acc = acc + row.tokens
+        for (providerId, tokens) in byProvider where providerId == enabledId || chromeRootId(providerId) == enabledId {
+            acc = acc + tokens
         }
         return acc
     }

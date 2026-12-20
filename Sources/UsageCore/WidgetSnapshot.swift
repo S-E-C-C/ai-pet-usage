@@ -537,10 +537,11 @@ public enum WidgetSnapshotBuilder {
             ))
         }
 
-        let cost = dashboard.todayCost
+        // L0: the widget's today line is the UTC day (matches `isFromSameDay` and `aipet usage --json`).
+        let cost = dashboard.todayUTC.cost
         return WidgetSnapshot(
             generatedAt: dashboard.generatedAt,
-            todayTokens: dashboard.todayTotals.total,
+            todayTokens: dashboard.todayUTC.totals.total,
             todayCostUSD: cost.knownUSD.isFinite ? cost.knownUSD : nil,
             todayCostIsEstimated: cost.isEstimated,
             rows: rows,

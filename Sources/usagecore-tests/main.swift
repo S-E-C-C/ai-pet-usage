@@ -646,6 +646,7 @@ runSuite("RetentionObservabilityCharacterizationTests", [
 
 let dashboardTodayChrome = DashboardTodayChromeTests()
 runSuite("DashboardTodayChromeTests", [
+    ("testTodayTotalsUseLocalDayAndTodayUTCUsesUTCDay", dashboardTodayChrome.testTodayTotalsUseLocalDayAndTodayUTCUsesUTCDay),
     ("testTodayChromeFalseSkipsThreeLedgerWalks", dashboardTodayChrome.testTodayChromeFalseSkipsThreeLedgerWalks),
     ("testPreservingTodayAnalyticsCarriesCharts", dashboardTodayChrome.testPreservingTodayAnalyticsCarriesCharts),
     ("testMonotonicAppendSkipsFullSort", dashboardTodayChrome.testMonotonicAppendSkipsFullSort),

@@ -85,7 +85,7 @@ private struct UsageNowStrip: View {
         let dash = model.dashboard
         TimelineView(.periodic(from: .now, by: 30)) { ctx in
             let todayFresh = utcSameDay(dash.generatedAt, ctx.date)
-            let t = todayFresh ? dash.todayTotals : .zero
+            let t = todayFresh ? dash.todayUTC.totals : .zero
             let snap = limitSnapshot(
                 states: model.orderedChromeLimitStatesForMenu,
                 reported: dash.reportedLimits,

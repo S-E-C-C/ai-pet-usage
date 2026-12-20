@@ -48,7 +48,10 @@ final class UsageCLIJSONTests: XCTestCase {
             topProjects: [],
             models: [],
             dataQuality: ["/Users/secret should never appear"],
-            lastRefreshAt: now
+            lastRefreshAt: now,
+            todayUTC: TodayUTCTotals(totals: TokenBreakdown(input: 7, output: 3),
+                                     cost: .zero,
+                                     tokensByProvider: ["codex": TokenBreakdown(input: 7, output: 3)])
         )
         let json = UsageCLIJSON.renderSchema1(
             dashboard: dash,
@@ -67,6 +70,12 @@ final class UsageCLIJSONTests: XCTestCase {
         XCTAssertEqual(obj["schema_version"] as? Int, 1)
         let providers = obj["providers"] as! [[String: Any]]
         XCTAssertEqual(providers.first?["id"] as? String, "codex")
+        // Totals come from the UTC day (`todayUTC`), not the local-day `todayTotals` (1000/500).
+        let root = obj["totals"] as? [String: Any]
+        XCTAssertEqual(root?["input"] as? Int, 7)
+        XCTAssertEqual(root?["output"] as? Int, 3)
+        let codexTokens = providers.first?["tokens_today"] as? [String: Any]
+        XCTAssertEqual(codexTokens?["input"] as? Int, 7)
     }
 
     func testEmptyDashboardEncodes() {
@@ -228,7 +237,10 @@ final class UsageCLIJSONTests: XCTestCase {
             topProjects: [],
             models: [],
             dataQuality: [],
-            lastRefreshAt: stale
+            lastRefreshAt: stale,
+            todayUTC: TodayUTCTotals(totals: TokenBreakdown(input: 9999, output: 1),
+                                     cost: .zero,
+                                     tokensByProvider: ["codex": TokenBreakdown(input: 9999, output: 1)])
         )
         let json = UsageCLIJSON.renderSchema1(
             dashboard: dash,
