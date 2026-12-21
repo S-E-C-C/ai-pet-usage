@@ -8,6 +8,13 @@ if ProcessInfo.processInfo.environment["AIPET_P2_BENCH"] == "1" {
 
 // 手動註冊(無 XCTest runtime 探索可用)。新增測試方法時記得加進對應清單。
 
+let checkerFetch = CheckerFetchTests()
+runSuite("CheckerFetchTests", [
+    ("testSessionIsEphemeralCookielessUncachedAndRefusesRedirects", checkerFetch.testSessionIsEphemeralCookielessUncachedAndRefusesRedirects),
+    ("testBodyCapRejectsAboveLimitAndKeepsExactLimit", checkerFetch.testBodyCapRejectsAboveLimitAndKeepsExactLimit),
+    ("testCappedFileRejectsMissingDirectoryAndOversized", checkerFetch.testCappedFileRejectsMissingDirectoryAndOversized),
+])
+
 let iso = ISO8601Tests()
 runSuite("ISO8601Tests", [
     ("testParseVariants", iso.testParseVariants),

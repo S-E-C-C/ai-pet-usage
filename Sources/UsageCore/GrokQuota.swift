@@ -157,9 +157,6 @@ public enum GrokQuotaEngine {
         return request
     }
 
-    /// redirect 一律拒絕(Authorization 絕不跟轉址走;同 OpenRouter 既審決策)。
-    public static func redirectDecision() -> URLRequest? { nil }
-
     /// 回應必須仍來自唯一 host(縱深防禦;redirect 已拒,此為第二道)。
     public static func isTrustedResponse(url: URL?) -> Bool {
         url?.host == host && url?.scheme == "https"
