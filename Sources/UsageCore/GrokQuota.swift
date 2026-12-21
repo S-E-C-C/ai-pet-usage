@@ -7,22 +7,6 @@ import Foundation
 // 硬線:token 永不寫回/refresh(Grok refresh 會輪替並弄掉使用者 CLI 登入)、
 // 永不持久化、錯誤封閉詞彙、consume 類端點不存在於本 provider。
 
-// MARK: - ISO8601(容忍含/不含小數秒)
-
-/// 真實 Grok 時戳帶微秒(如 `2026-08-13T13:58:47.849415+00:00`);預設 `ISO8601DateFormatter`
-/// 不含 `.withFractionalSeconds` 會把它解成 nil。每次呼叫新建 formatter —— 無共享可變狀態
-/// (避免資料競爭);此路徑低頻,配置成本可忽略。現由 auth 的 expires_at 選擇解析使用(Track A)。
-fileprivate enum GrokISO8601 {
-    static func date(from s: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFraction.date(from: s) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: s)
-    }
-}
-
 // MARK: - Key 解碼(narrow;真實 `~/.grok/auth.json` = OIDC 憑證庫,token 巢狀)
 
 public enum GrokKeyParser {
@@ -70,7 +54,7 @@ public enum GrokKeyParser {
         for (account, wrap) in store {
             guard let e = wrap.entry, let k = e.key, !k.isEmpty else { continue }
             candidates.append(Candidate(account: account, key: k,
-                                        expiry: e.expiresAt.flatMap(GrokISO8601.date(from:))))
+                                        expiry: e.expiresAt.flatMap(ISO8601.parseInternetDateTime)))
         }
         guard let best = candidates.min(by: { sortKey($0, now: now) < sortKey($1, now: now) }) else {
             return .formatUnrecognized   // 合法物件但無可用 key(含空 {})→ 格式不符(非 transient)
@@ -173,9 +157,6 @@ public enum GrokQuotaEngine {
         return request
     }
 
-    /// redirect 一律拒絕(Authorization 絕不跟轉址走;同 OpenRouter 既審決策)。
-    public static func redirectDecision() -> URLRequest? { nil }
-
     /// 回應必須仍來自唯一 host(縱深防禦;redirect 已拒,此為第二道)。
     public static func isTrustedResponse(url: URL?) -> Bool {
         url?.host == host && url?.scheme == "https"
@@ -244,7 +225,7 @@ public enum GrokQuotaEngine {
         if endStr == nil, let period = config["currentPeriod"] as? [String: Any] {
             endStr = period["end"] as? String
         }
-        let end = endStr.flatMap(GrokISO8601.date(from:))
+        let end = endStr.flatMap(ISO8601.parseInternetDateTime)
         return GrokQuotaSnapshot(usedPercent: used, reportedPercentOverflow: overflow,
                                  periodStart: nil, periodEnd: end, planName: nil, fetchedAt: now)
     }

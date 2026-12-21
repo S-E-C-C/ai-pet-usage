@@ -73,6 +73,42 @@ final class ISO8601Tests: XCTestCase {
         XCTAssertNotNil(ISO8601.parse("2020-01-01T00:00:00+99:99"))
         XCTAssertNotNil(ISO8601.parse("2020-01-01T99:00:00Z"))
     }
+
+    /// `format` / `parseInternetDateTime` share configured formatters; results must equal the
+    /// per-call formatters they replaced (Grok expiry, Cursor agent-host, CLI/diagnostic stamps),
+    /// also under concurrent use.
+    func testSharedFormatterHelpersMatchFreshFormatters() {
+        func fresh(_ s: String) -> Date? {
+            let a = ISO8601DateFormatter()
+            a.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = a.date(from: s) { return d }
+            let b = ISO8601DateFormatter()
+            b.formatOptions = [.withInternetDateTime]
+            return b.date(from: s)
+        }
+        let inputs = ["", "garbage", "2026-08-13T13:58:47.849415+00:00", "2026-08-13T13:58:47.849Z",
+                      "2026-08-13T13:58:47Z", "2026-08-13T13:58:47+08:00", "2026-08-13T13:58:47",
+                      "2026-08-13", "2026-02-30T00:00:00Z", "2026-08-13T13:58:47.Z"]
+        for s in inputs { XCTAssertEqual(ISO8601.parseInternetDateTime(s), fresh(s), s) }
+        XCTAssertNotNil(ISO8601.parseInternetDateTime("2026-08-13T13:58:47.849415+00:00"))
+        XCTAssertNil(ISO8601.parseInternetDateTime("2026-08-13T13:58:47"), "no time zone → nil")
+        let utc = ISO8601DateFormatter()
+        utc.timeZone = TimeZone(identifier: "UTC")
+        utc.formatOptions = [.withInternetDateTime]
+        let dates = [Date(timeIntervalSince1970: 0), Date(timeIntervalSince1970: 1_798_000_000.75)]
+        for d in dates { XCTAssertEqual(ISO8601.format(d), utc.string(from: d)) }
+        XCTAssertEqual(ISO8601.format(Date(timeIntervalSince1970: 0)), "1970-01-01T00:00:00Z")
+        let expected = inputs.map(fresh)
+        let lock = NSLock()
+        var mismatches = 0
+        DispatchQueue.concurrentPerform(iterations: 400) { i in
+            let k = i % inputs.count
+            let ok = ISO8601.parseInternetDateTime(inputs[k]) == expected[k]
+                && ISO8601.format(dates[i % 2]) == utc.string(from: dates[i % 2])
+            if !ok { lock.lock(); mismatches += 1; lock.unlock() }
+        }
+        XCTAssertEqual(mismatches, 0, "concurrent use")
+    }
 }
 
 // MARK: - JSONL scanner

@@ -45,16 +45,7 @@ final class GrokQuotaChecker {
     private var manualFetchTask: Task<Void, Never>?
     private static let pollInterval: TimeInterval = 15 * 60
 
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: config, delegate: GrokRedirectBlocker(), delegateQueue: nil)
-    }()
+    private let session = CheckerFetch.makeSession()
 
     /// 開關唯一入口。`isUserAction = false` 表示 app 啟動 bootstrap(r3 三鏡:啟動也是
     /// off→on,不得誤標成契約的「手動 re-enable」—— 否則 same-version 重啟會 probe 一次
@@ -246,15 +237,8 @@ final class GrokQuotaChecker {
                 }
                 return outcome
             }
-            var data = Data()
-            data.reserveCapacity(1024)
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > GrokQuotaEngine.maxResponseBytes {
-                    bytes.task.cancel()
-                    return .badReply
-                }
-            }
+            guard let data = try await CheckerFetch.body(bytes, maxBytes: GrokQuotaEngine.maxResponseBytes,
+                                                         reserve: 1024) else { return .badReply }
             var outcome = GrokQuotaEngine.parseResponse(statusCode: http.statusCode, data: data, now: Date())
             if case .rateLimited = outcome {
                 // Retry-After 有效才帶值(無效/缺 → nil,退避用預設;契約 §5)
@@ -304,25 +288,12 @@ final class GrokQuotaChecker {
         let url = authFileURL()
         guard FileManager.default.fileExists(atPath: url.path) else { return .fileMissing }
         // 檔在:讀取失敗 = unreadable(transientError,絕不顯重登;契約 §4)
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
-              values.isRegularFile == true,
-              let handle = try? FileHandle(forReadingFrom: url) else { return .unreadable }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: GrokKeyParser.maxAuthFileBytes + 1),
-              data.count <= GrokKeyParser.maxAuthFileBytes else { return .unreadable }
+        guard let data = CheckerFetch.cappedFile(url, maxBytes: GrokKeyParser.maxAuthFileBytes) else { return .unreadable }
         // narrow parse(真實巢狀 shape + deterministic selector);三分見 GrokKeyParser.Result。
         switch GrokKeyParser.parse(data: data, now: now) {
         case .key(let key):        return .key(key)
         case .malformed:           return .unreadable              // 壞/超限/非物件 → transient
         case .formatUnrecognized:  return .authFormatUnrecognized  // 合法但格式不符 → schemaBreaking
         }
-    }
-}
-
-private final class GrokRedirectBlocker: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? {
-        GrokQuotaEngine.redirectDecision()
     }
 }

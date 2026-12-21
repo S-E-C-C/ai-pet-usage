@@ -1850,8 +1850,6 @@ public actor UsageCoordinator {
 
     // MARK: 計價
 
-    public func pricingEntries() -> [ModelPrice] { pricing.entries }
-
     public func modelsSeenWithPricing(days: Int = 30, now: Date = Date()) -> [(model: ModelUsageSummary, price: ModelPrice?)] {
         // §5/D1:pricing-override 面板列出「可定價的模型」。`.unattributed` 是無模型可定價的桶
         // (override 無法為 nil-model 定價),故排除 —— 亦確保絕不出現舊 `?? "unknown"` 偽模型列。

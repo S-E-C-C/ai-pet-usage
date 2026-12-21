@@ -63,7 +63,7 @@ public enum UsageCLIJSON {
         let utc = utcCalendar
         let todayUtc = utc.startOfDay(for: now)
         let dayLabel = Self.utcDayFormatter.string(from: todayUtc)
-        let generated = Self.isoFormatter.string(from: dashboard.generatedAt)
+        let generated = ISO8601.format(dashboard.generatedAt)
         let todayFresh = utc.isDate(dashboard.generatedAt, inSameDayAs: now)
         let totals = totalsPayload(todayFresh ? dashboard.todayUTC.totals : .zero)
 
@@ -212,12 +212,6 @@ public enum UsageCLIJSON {
         c.timeZone = TimeZone(secondsFromGMT: 0)!
         return c
     }
-
-    private static let isoFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
 
     private static let utcDayFormatter: DateFormatter = {
         let f = DateFormatter()

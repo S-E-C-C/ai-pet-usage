@@ -112,7 +112,6 @@ final class GrokQuotaTests: XCTestCase {
         XCTAssertEqual(auth?.count, "Bearer ".count + "tok-abc".count, "header 僅含前綴+token")
         XCTAssertEqual(r.value(forHTTPHeaderField: "X-XAI-Token-Auth"), "xai-grok-cli")
         XCTAssertNil(r.httpBody, "GET 無 body:零用量資料上行")
-        XCTAssertNil(GrokQuotaEngine.redirectDecision(), "redirect 一律拒絕")
         XCTAssertFalse(GrokQuotaEngine.isTrustedResponse(url: URL(string: "https://evil.example/v1")),
                        "非唯一 host 的回應不可信")
         XCTAssertFalse(GrokQuotaEngine.isTrustedResponse(url: URL(string: "http://cli-chat-proxy.grok.com/x")),

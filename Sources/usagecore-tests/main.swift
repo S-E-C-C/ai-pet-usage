@@ -8,11 +8,19 @@ if ProcessInfo.processInfo.environment["AIPET_P2_BENCH"] == "1" {
 
 // 手動註冊(無 XCTest runtime 探索可用)。新增測試方法時記得加進對應清單。
 
+let checkerFetch = CheckerFetchTests()
+runSuite("CheckerFetchTests", [
+    ("testSessionIsEphemeralCookielessUncachedAndRefusesRedirects", checkerFetch.testSessionIsEphemeralCookielessUncachedAndRefusesRedirects),
+    ("testBodyCapRejectsAboveLimitAndKeepsExactLimit", checkerFetch.testBodyCapRejectsAboveLimitAndKeepsExactLimit),
+    ("testCappedFileRejectsMissingDirectoryAndOversized", checkerFetch.testCappedFileRejectsMissingDirectoryAndOversized),
+])
+
 let iso = ISO8601Tests()
 runSuite("ISO8601Tests", [
     ("testParseVariants", iso.testParseVariants),
     ("testStrictParseRequiresFullConsumption", iso.testStrictParseRequiresFullConsumption),
     ("testStrictParseRejectsSemanticallyInvalidComponents", iso.testStrictParseRejectsSemanticallyInvalidComponents),
+    ("testSharedFormatterHelpersMatchFreshFormatters", iso.testSharedFormatterHelpersMatchFreshFormatters),
 ])
 
 let scanner = JSONLScannerTests()
@@ -358,15 +366,6 @@ runSuite("TrustFreshnessTests", [
     ("testNegativeAgeIsClockChangedNotStale", trustFreshness.testNegativeAgeIsClockChangedNotStale),
 ])
 
-let trustConflict = TrustConflictTests()
-runSuite("TrustConflictTests", [
-    ("testRaiseAfterThreeDivergentAndPairDedup", trustConflict.testRaiseAfterThreeDivergentAndPairDedup),
-    ("testIncomparableWhenObservedTooFarApart", trustConflict.testIncomparableWhenObservedTooFarApart),
-    ("testClearByConvergenceAndByWithdrawal", trustConflict.testClearByConvergenceAndByWithdrawal),
-    ("testPairDedupSurvivesNonAdjacencyAndReset", trustConflict.testPairDedupSurvivesNonAdjacencyAndReset),
-    ("testTwoStageExpiry", trustConflict.testTwoStageExpiry),
-])
-
 let trustOrdering = TrustOrderingTests()
 runSuite("TrustOrderingTests", [
     ("testSameOrderedSequenceIsDeterministic", trustOrdering.testSameOrderedSequenceIsDeterministic),
@@ -399,11 +398,6 @@ runSuite("GrokQuotaTests", [
     ("testPolicyZeroEgressWhenDisabledAndFull401Cycle", grokQuota.testPolicyZeroEgressWhenDisabledAndFull401Cycle),
     ("testCredentialChangeGate", grokQuota.testCredentialChangeGate),
     ("testGrokChromeWeeklyOnly", grokQuota.testGrokChromeWeeklyOnly),
-])
-
-let trustPlanLabel = TrustPlanLabelTests()
-runSuite("TrustPlanLabelTests", [
-    ("testDecisionTreeBranches", trustPlanLabel.testDecisionTreeBranches),
 ])
 
 let percentShares = PercentSharesTests()

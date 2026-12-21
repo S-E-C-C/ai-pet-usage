@@ -307,11 +307,6 @@ public enum WidgetSnapshotPaths {
         AppPaths.dataDirectory().appendingPathComponent(fileName, isDirectory: false)
     }
 
-    /// Ad-hoc builds: per-UID mirror so multi-user Macs do not clobber each other's snapshots.
-    public static func sharedMirrorDirectoryURL() -> URL {
-        URL(fileURLWithPath: SharedMirrorGate.uidDirectoryPath(), isDirectory: true)
-    }
-
     /// Refuse symlinks / wrong-owner paths under the shared mirror root.
     static func sharedPathOwnedByCurrentUser(_ url: URL) -> Bool {
         SharedMirrorGate.sharedPathOwnedByCurrentUser(url)

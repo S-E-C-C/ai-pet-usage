@@ -429,19 +429,12 @@ public extension DiagnosticReport {
 // MARK: - Render(text / JSON);最後一律過一次 [[Redaction]].scrub 當安全網
 
 public extension DiagnosticReport {
-    static func isoUTC() -> ISO8601DateFormatter {
-        let f = ISO8601DateFormatter()
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }
-
     func renderJSON(home: String) -> String {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         enc.dateEncodingStrategy = .custom { date, encoder in
             var c = encoder.singleValueContainer()
-            try c.encode(DiagnosticReport.isoUTC().string(from: date))
+            try c.encode(ISO8601.format(date))
         }
         guard let data = try? enc.encode(self), let raw = String(data: data, encoding: .utf8) else {
             return "{}"
@@ -455,7 +448,7 @@ public extension DiagnosticReport {
     func renderText(home: String) -> String {
         var L: [String] = []
         L.append("AI Pet Usage — diagnostic (schema \(schemaVersion), redacted)")
-        L.append("generated: \(DiagnosticReport.isoUTC().string(from: generatedAt))")
+        L.append("generated: \(ISO8601.format(generatedAt))")
         L.append("app: \(app.version ?? "unknown")\(app.channel.map { " (\($0))" } ?? "")   os: \(app.os)")
         L.append("settings: enabled=[\(settings.enabledProviders.joined(separator: ", "))] warn=\(settings.warnPercent)% danger=\(settings.dangerPercent)% budgets=\(settings.budgetsConfigured ? "set" : "none")")
         L.append(String(repeating: "─", count: 60))

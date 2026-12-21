@@ -99,10 +99,6 @@ public enum OpenRouterCreditsEngine {
         return req
     }
 
-    /// redirect 一律拒絕(session delegate 委派到此;帶著 Authorization 跟隨轉址
-    /// 是 key 外洩路徑 —— R1 兩家審查一致)。
-    public static func redirectDecision() -> URLRequest? { nil }
-
     /// 回應必須仍是 https://openrouter.ai,否則整包丟棄(縱深防禦;理論上 redirect 已被拒)。
     public static func isTrustedResponse(url: URL?) -> Bool {
         guard let url else { return false }

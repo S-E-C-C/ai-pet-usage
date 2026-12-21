@@ -27,17 +27,7 @@ final class OpenRouterCreditsChecker {
     private var manualFetchTask: Task<Void, Never>?
     private static let pollInterval: TimeInterval = 15 * 60
 
-    /// 專用 session:ephemeral(記憶體 only)、無 cookie、不寫任何快取、拒絕 redirect。
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: config, delegate: RedirectBlocker(), delegateQueue: nil)
-    }()
+    private let session = CheckerFetch.makeSession()
 
     /// 設定開關的唯一入口(AppModel 於啟動與設定變更時呼叫)。冪等。
     func setEnabled(_ on: Bool) {
@@ -132,15 +122,8 @@ final class OpenRouterCreditsChecker {
             }
             // 於下載期即強制回應大小上限(R2 grok F5):超限立即斷線,
             // 不先整包緩衝(parseResponse 內的檢查保留作縱深防禦)。
-            var data = Data()
-            data.reserveCapacity(1024)
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > OpenRouterCreditsEngine.maxResponseBytes {
-                    bytes.task.cancel()
-                    return .badReply
-                }
-            }
+            guard let data = try await CheckerFetch.body(bytes, maxBytes: OpenRouterCreditsEngine.maxResponseBytes,
+                                                         reserve: 1024) else { return .badReply }
             return OpenRouterCreditsEngine.parseResponse(statusCode: http.statusCode, data: data, now: Date())
         } catch is CancellationError {
             return nil
@@ -166,25 +149,9 @@ final class OpenRouterCreditsChecker {
     }
 
     nonisolated private static func loadKey() -> String? {
-        let url = authFileURL()
-        // capped read(R2 codex F3):非 regular file 拒讀;以 FileHandle 讀「上限 + 1」
-        // bytes 界定實際讀取量 —— stat-then-read 的競態(讀取瞬間檔案長大)無從繞過。
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
-              values.isRegularFile == true,
-              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: OpenRouterKeyParser.maxAuthFileBytes + 1),
-              data.count <= OpenRouterKeyParser.maxAuthFileBytes else { return nil }
+        // capped read(R2 codex F3):非 regular file 拒讀;讀「上限 + 1」bytes 界定實際讀取量。
+        guard let data = CheckerFetch.cappedFile(authFileURL(), maxBytes: OpenRouterKeyParser.maxAuthFileBytes)
+        else { return nil }
         return OpenRouterKeyParser.parse(data: data)   // 整檔 bytes 進、僅 openrouter 項被解碼
-    }
-}
-
-/// session delegate:redirect 決策委派給 UsageCore 純函式(一律 nil = 拒絕)。
-/// 分離的 nonisolated class —— delegate 回呼不在 MainActor。
-private final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? {
-        OpenRouterCreditsEngine.redirectDecision()
     }
 }

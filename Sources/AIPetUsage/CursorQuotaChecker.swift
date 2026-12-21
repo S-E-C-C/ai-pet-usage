@@ -25,16 +25,7 @@ final class CursorQuotaChecker {
     private var rateLimitedUntil: Date?
     private static let pollInterval: TimeInterval = 15 * 60
 
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: config, delegate: CursorRedirectBlocker(), delegateQueue: nil)
-    }()
+    private let session = CheckerFetch.makeSession()
 
     func setBearerFilePath(_ path: String?) {
         let t = path?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,15 +161,8 @@ final class CursorQuotaChecker {
                 }
                 return outcome
             }
-            var data = Data()
-            data.reserveCapacity(2048)
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > CursorQuotaEngine.maxResponseBytes {
-                    bytes.task.cancel()
-                    return .badReply
-                }
-            }
+            guard let data = try await CheckerFetch.body(bytes, maxBytes: CursorQuotaEngine.maxResponseBytes,
+                                                         reserve: 2048) else { return .badReply }
             var outcome = CursorQuotaEngine.parseResponse(statusCode: http.statusCode, data: data, now: Date())
             if case .rateLimited = outcome {
                 let ra = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
@@ -192,14 +176,5 @@ final class CursorQuotaChecker {
         } catch {
             return Task.isCancelled ? nil : .networkError
         }
-    }
-}
-
-private final class CursorRedirectBlocker: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }

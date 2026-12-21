@@ -68,7 +68,6 @@ final class OpenRouterCreditsTests: XCTestCase {
     // MARK: Redirect / host 信任(縱深防禦契約)
 
     func testRedirectAlwaysRefusedAndTrustedResponseHost() {
-        XCTAssertNil(OpenRouterCreditsEngine.redirectDecision(), "redirect 一律拒絕")
         XCTAssertTrue(OpenRouterCreditsEngine.isTrustedResponse(url: URL(string: "https://openrouter.ai/api/v1/credits")))
         XCTAssertFalse(OpenRouterCreditsEngine.isTrustedResponse(url: URL(string: "http://openrouter.ai/api/v1/credits")), "非 https 不信任")
         XCTAssertFalse(OpenRouterCreditsEngine.isTrustedResponse(url: URL(string: "https://api.openrouter.ai/x")), "子網域不信任")

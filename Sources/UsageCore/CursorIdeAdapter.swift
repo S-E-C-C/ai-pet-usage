@@ -522,20 +522,10 @@ public struct CursorIdeAdapter: ProviderAdapter {
         return structuredLogTimestampFormatter.date(from: prefix)
     }
 
-    private static let agentHostTimestampFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-
     static func parseAgentHostLogTimestamp(_ line: Data) -> Date? {
         guard let text = String(data: line, encoding: .utf8),
               let end = text.firstIndex(of: " ") else { return nil }
-        let stamp = String(text[..<end])
-        if let d = agentHostTimestampFormatter.date(from: stamp) { return d }
-        let whole = ISO8601DateFormatter()
-        whole.formatOptions = [.withInternetDateTime]
-        return whole.date(from: stamp)
+        return ISO8601.parseInternetDateTime(String(text[..<end]))
     }
 }
 
