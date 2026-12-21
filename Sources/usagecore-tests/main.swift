@@ -658,6 +658,7 @@ let dashboardTodayChrome = DashboardTodayChromeTests()
 runSuite("DashboardTodayChromeTests", [
     ("testTodayTotalsUseLocalDayAndTodayUTCUsesUTCDay", dashboardTodayChrome.testTodayTotalsUseLocalDayAndTodayUTCUsesUTCDay),
     ("testTodayChromeFalseSkipsThreeLedgerWalks", dashboardTodayChrome.testTodayChromeFalseSkipsThreeLedgerWalks),
+    ("testUsageJSONIdenticalWithoutTodayChrome", dashboardTodayChrome.testUsageJSONIdenticalWithoutTodayChrome),
     ("testPreservingTodayAnalyticsCarriesCharts", dashboardTodayChrome.testPreservingTodayAnalyticsCarriesCharts),
     ("testMonotonicAppendSkipsFullSort", dashboardTodayChrome.testMonotonicAppendSkipsFullSort),
 ])

@@ -98,6 +98,36 @@ final class DashboardTodayChromeTests: XCTestCase {
                       "full dashboard must pay at least hourly + projects + models walks")
     }
 
+    /// `aipet usage --json` builds its dashboard with `todayChrome: false`; the JSON must not depend on chart data.
+    /// The fixture carries both today's tokens and a live limit reading, so both payloads are compared.
+    func testUsageJSONIdenticalWithoutTodayChrome() {
+        let now = date("2026-08-15T12:00:00Z")
+        let dir = dtcTempDir()
+        _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
+            .append((0..<4).map { dtcEvent("u\($0)", at: now.addingTimeInterval(-Double($0 + 1) * 600), input: 50 + $0) })
+        var settings = CoreSettings(enabledProviders: ["codex"])
+        settings.retentionDays = 3650
+        let reading = RateLimitReading(
+            providerId: "codex", observedAt: now.addingTimeInterval(-300),
+            primary: RateLimitWindowReading(usedPercent: 30, windowMinutes: 300, resetsAt: now.addingTimeInterval(3600)),
+            secondary: RateLimitWindowReading(usedPercent: 42, windowMinutes: 10080, resetsAt: now.addingTimeInterval(2 * 86400)))
+        _ = LimitEngine(stateURL: dir.appendingPathComponent("limits-state.json"))
+            .ingest(readings: [reading], settings: settings, now: now.addingTimeInterval(-300), reconcilingProvider: "codex")
+        // Limits are reported per configured adapter; the read-only dashboard never calls refreshUsage.
+        let adapter = MockAdapter("codex") { _ in fatalError("dashboard must not refresh") }
+        let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [adapter], readOnly: true)
+        func json(_ chrome: Bool) -> String {
+            UsageCLIJSON.renderSchema1(dashboard: dtcDashboard(coord, now: now, todayChrome: chrome),
+                                       enabledProviders: ["codex"], pricesAsOf: "2026-08-01", now: now)
+        }
+        let lite = json(false)
+        XCTAssertTrue(lite.contains(#""tokens_today":{"cache_read":0,"cache_write":0,"input":206,"output":0}"#),
+                      "fixture must carry codex's tokens for today (50+51+52+53): \(lite)")
+        XCTAssertTrue(lite.contains(#""used_percent":42"#) && lite.contains(#""window":"week""#),
+                      "fixture must carry codex's live weekly limit: \(lite)")
+        XCTAssertEqual(lite, json(true))
+    }
+
     func testPreservingTodayAnalyticsCarriesCharts() {
         let now = date("2026-08-15T12:00:00Z")
         let full = DashboardState(

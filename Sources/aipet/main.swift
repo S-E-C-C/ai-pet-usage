@@ -98,7 +98,8 @@ Task {
             fputs("usage: requires --json (optional --schema \(UsageCLIJSON.schemaVersion))\n", stderr)
             exit(2)
         }
-        let dash = await coordinator.dashboard()
+        // The JSON never emits Today-tab charts (hourly, projects, models), so skip building them.
+        let dash = await coordinator.dashboard(todayChrome: false)
         let settings = await coordinator.currentSettings()
         let text = UsageCLIJSON.renderSchema1(
             dashboard: dash,
