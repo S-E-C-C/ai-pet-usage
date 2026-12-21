@@ -254,7 +254,7 @@ public enum ClaudeUsageProbe {
         var out: [String: Any] = [
             "schema_version": 1,
             "source": "usage-probe",
-            "captured_at": isoUTC(capturedAt),
+            "captured_at": ISO8601.format(capturedAt),
             "rate_limits": rl,
         ]
         if !p.scoped.isEmpty {
@@ -298,13 +298,6 @@ public enum ClaudeUsageProbe {
             unlink(temp)
             throw error
         }
-    }
-
-    static func isoUTC(_ d: Date) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        f.timeZone = TimeZone(identifier: "UTC")
-        return f.string(from: d)
     }
 
     /// 各 statusline 來源的讀數時間,與 `ClaudeCodeAdapter` 同規則:`captured_at`,缺鍵才退檔案 mtime

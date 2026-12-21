@@ -13,6 +13,7 @@ runSuite("ISO8601Tests", [
     ("testParseVariants", iso.testParseVariants),
     ("testStrictParseRequiresFullConsumption", iso.testStrictParseRequiresFullConsumption),
     ("testStrictParseRejectsSemanticallyInvalidComponents", iso.testStrictParseRejectsSemanticallyInvalidComponents),
+    ("testSharedFormatterHelpersMatchFreshFormatters", iso.testSharedFormatterHelpersMatchFreshFormatters),
 ])
 
 let scanner = JSONLScannerTests()
