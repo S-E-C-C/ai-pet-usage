@@ -1167,12 +1167,6 @@ struct AgentCard: View {
         return false
     }
 
-    /// 四態單行文字(主文,次行非空時接 ` · 次行`);載體缺席時 `—`(A3 佔位,不縮行)。
-    private func reportedInline(_ kp: KeyPath<ProviderReportedLimits, ReportedLimitField>) -> String {
-        guard let reported else { return "—" }
-        return ReportedLimitText.inline(field: reported[keyPath: kp], cue: reported.cue, now: now)
-    }
-
     /// Today 卡第 7 行:claude 至少一窗 active → estimate 文字;非 claude / 載體缺席 → `—`。
     private var estimateLine: String {
         guard let reported, let limit else { return "—" }

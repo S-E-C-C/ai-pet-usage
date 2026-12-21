@@ -390,20 +390,3 @@ public enum PlanLabelResolver {
         }
     }
 }
-
-// MARK: - Folded-value provenance 接點(契約 §2)
-
-/// 引擎折疊值的出處:最後造成 folded 值變更那筆 reading 的 (sourceId, observedAt)。
-/// LimitEngine 是既有元件;此型別是 F17 的顯示接點,folded 值本身的語義不變
-/// (「引擎折疊值」與「源直接值」是兩類;源撤回不隱藏、不降值)。
-public struct FoldProvenance: Equatable, Codable, Sendable {
-    public var sourceId: String
-    public var observedAt: Date
-    public var sourceNowOff: Bool       // 採納源事後 disabled/killed → 顯示註記(值保留)
-
-    public init(sourceId: String, observedAt: Date, sourceNowOff: Bool = false) {
-        self.sourceId = sourceId
-        self.observedAt = observedAt
-        self.sourceNowOff = sourceNowOff
-    }
-}
