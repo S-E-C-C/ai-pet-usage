@@ -53,7 +53,7 @@ final class ReindexSummaryTests: XCTestCase {
     func testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone() throws {
         let logs = try makeLogs(), dir = makeTempDir()
         let ledger = dir.appendingPathComponent("ledger.jsonl")
-        func rows() -> [String] { UsageLedger(fileURL: ledger).events.map(\.id).sorted() }
+        func rows() -> [UsageEvent] { UsageLedger(fileURL: ledger).events.sorted { $0.id < $1.id } }
         _ = refresh(dir, logs.root, full: false)
         let before = rows()
         XCTAssertEqual(before.count, 4)
@@ -66,6 +66,21 @@ final class ReindexSummaryTests: XCTestCase {
         XCTAssertEqual(refresh(dir, logs.root, full: true)?.providerOutcomes["claude-code"],
                        .preservedHistoryMismatch(retained: 4, missing: 1, changed: 0, duplicates: 0, canonicalizationErrors: 0))
         XCTAssertEqual(try Data(contentsOf: ledger), bytes, "a refused reindex leaves the ledger untouched")
+    }
+
+    func testMessageSplitAcrossTwoRefreshesCountsOnce() throws {
+        let root = makeTempDir(), dir = makeTempDir()
+        let log = root.appendingPathComponent("a.jsonl"), ledger = dir.appendingPathComponent("ledger.jsonl")
+        try Data(line("m1", uuid: "1", second: 0).utf8).write(to: log)
+        _ = refresh(dir, root, full: false)
+        let handle = try FileHandle(forWritingTo: log)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(line("m1", uuid: "2", second: 1, output: 9).utf8))
+        try handle.close()
+        _ = refresh(dir, root, full: false)
+        XCTAssertEqual(UsageLedger(fileURL: ledger).events.map(\.tokens.total), [15], "the first line wins")
+        XCTAssertEqual(refresh(dir, root, full: true)?.providerOutcomes["claude-code"], .replaced)
+        XCTAssertEqual(UsageLedger(fileURL: ledger).events.map(\.tokens.total), [15])
     }
 
     func testSummaryWording() {
@@ -81,7 +96,16 @@ final class ReindexSummaryTests: XCTestCase {
         ])
         XCTAssertEqual(ReindexSummary.text(mismatch(0, 1)), "history kept: 1 saved entry differs from its logs.")
         XCTAssertEqual(ReindexSummary.text(mismatch(0, 0, duplicates: 2)), "history kept: its logs could not be compared safely.")
-        XCTAssertEqual(ReindexSummary.lines(outcomes: ["a": .notAttempted], skipped: true, name: { $0 }).count, 1)
+        XCTAssertEqual(ReindexSummary.lines(outcomes: ["a": .notAttempted], skipped: true, name: { $0 }),
+                       ["Reindex did not run. Your history is unchanged; try again in a moment."])
+        XCTAssertEqual([.appendedCumulative, .preservedIncomplete, .preservedUnavailable, .notAttempted, .failedBeforeCommit]
+            .map(ReindexSummary.text), [
+            "history kept; new usage added.",
+            "history kept: some of its logs could not be read.",
+            "history kept: no logs found.",
+            "history kept: not reindexed this time.",
+            "history kept: the reindex failed.",
+        ])
         XCTAssertEqual(ReindexSummary.lines(outcomes: [:], name: { $0 }), [])
     }
 }

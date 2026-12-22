@@ -79,6 +79,7 @@ struct TrendsView: View {
     private func dayCountLabel(_ n: Int) -> String { "\(n) day\(n == 1 ? "" : "s")" }
 
     private func weekDeltaCaption(_ t: TrendsData) -> String? {
+        guard t.lastWeekComplete else { return nil }
         guard t.lastWeekTokens > 0 else { return t.thisWeekTokens > 0 ? "new activity" : nil }
         let delta = Double(t.thisWeekTokens - t.lastWeekTokens) / Double(t.lastWeekTokens) * 100
         let rounded = Int(delta.rounded())

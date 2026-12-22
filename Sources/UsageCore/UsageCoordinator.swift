@@ -202,9 +202,11 @@ public struct TrendsData: Sendable {
     public var streak: UsageStreak
     public var thisWeekTokens: Int     // 最近 7 天
     public var lastWeekTokens: Int     // 前一個 7 天
+    /// False when retention cuts into the previous 7 days: `lastWeekTokens` is then partial, not comparable.
+    public var lastWeekComplete: Bool
 
     public init(rangeDays: Int, startDay: Date, endDay: Date, daily: [DayBucket],
-                streak: UsageStreak, thisWeekTokens: Int, lastWeekTokens: Int) {
+                streak: UsageStreak, thisWeekTokens: Int, lastWeekTokens: Int, lastWeekComplete: Bool = true) {
         self.rangeDays = rangeDays
         self.startDay = startDay
         self.endDay = endDay
@@ -212,6 +214,7 @@ public struct TrendsData: Sendable {
         self.streak = streak
         self.thisWeekTokens = thisWeekTokens
         self.lastWeekTokens = lastWeekTokens
+        self.lastWeekComplete = lastWeekComplete
     }
 }
 
@@ -1721,6 +1724,8 @@ public actor UsageCoordinator {
         //     ≤ 最舊事件 ⇒ 下界不切任何事件 ⇒ 事件集相同(穩態恆命中;有過期未壓縮事件的
         //     暫態保守重算,收斂時點不得由 compaction timing 決定)。
         let retained = UsageLedger.retainedInterval(retentionDays: settings.retentionDays, now: now)
+        let lastWeekStart = cal.date(byAdding: .day, value: -13, to: today) ?? today
+        let lastWeekComplete = retained.start <= lastWeekStart
         let oldest = ledger.events.first?.timestamp
         if let c = cachedTrends, c.revision == ledger.revision, c.pricingStamp == pricingStamp,
            c.days == days, c.day == today,
@@ -1728,7 +1733,9 @@ public actor UsageCoordinator {
            (ledger.newestEvent()?.timestamp ?? .distantPast) < c.computedAt,
            c.timeZoneID == TimeZone.current.identifier,
            (oldest.map { c.cutoff <= $0 && retained.start <= $0 } ?? true) {
-            return c.data
+            var data = c.data
+            data.lastWeekComplete = lastWeekComplete   // follows retentionDays, which the cache key does not cover
+            return data
         }
         trendsRecomputeCount += 1
         let start = cal.date(byAdding: .day, value: -(max(1, days) - 1), to: today) ?? today
@@ -1737,7 +1744,6 @@ public actor UsageCoordinator {
         let daily = ledger.dailyBuckets(in: dailyInterval, pricing: pricing)
         let streak = ledger.usageStreak(in: retained, now: now)   // v3.3 §1:streak 綁 retained window
         let thisWeekStart = cal.date(byAdding: .day, value: -6, to: today) ?? today
-        let lastWeekStart = cal.date(byAdding: .day, value: -13, to: today) ?? today
         let thisWeekInterval = UsageLedger.clampToRetained(DateInterval(start: thisWeekStart, end: now),
                                                            retentionDays: settings.retentionDays, now: now)
         let lastWeekInterval = UsageLedger.clampToRetained(DateInterval(start: lastWeekStart, end: thisWeekStart),
@@ -1745,7 +1751,8 @@ public actor UsageCoordinator {
         let thisWeek = ledger.totals(in: thisWeekInterval).total
         let lastWeek = ledger.totals(in: lastWeekInterval).total
         let data = TrendsData(rangeDays: days, startDay: start, endDay: today, daily: daily,
-                              streak: streak, thisWeekTokens: thisWeek, lastWeekTokens: lastWeek)
+                              streak: streak, thisWeekTokens: thisWeek, lastWeekTokens: lastWeek,
+                              lastWeekComplete: lastWeekComplete)
         cachedTrends = (ledger.revision, pricingStamp, days, today, now, TimeZone.current.identifier,
                         retained.start, data)
         return data

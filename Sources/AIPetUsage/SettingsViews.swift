@@ -903,7 +903,7 @@ struct DataPrivacySettings: View {
                 ForEach(model.reindexSummary, id: \.self) { line in
                     Text(line).font(.caption)
                 }
-                Text("Full reindex rebuilds the local ledger from provider logs. If a provider has deleted or changed logs that your saved history came from, its history is kept as it is. It is the only operation allowed to lower a usage percent inside an active window; any such correction is labelled in the UI and reports.")
+                Text("Full reindex rebuilds the local ledger from provider logs. If a provider has deleted or changed logs that your saved history came from, its history is kept as it is. Full reindex is the only operation allowed to lower a usage percent inside an active window; any such correction is labelled in the UI and reports.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Scheduled export") {

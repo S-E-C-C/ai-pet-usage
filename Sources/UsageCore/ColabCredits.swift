@@ -46,7 +46,7 @@ public enum ColabCreditsEngine {
         }
         if text.contains("connection refused") || text.contains("network is unreachable")
             || text.contains("failed to establish") || text.contains("name or service not known")
-            || text.contains("nodename nor servname") || text.contains("failed to resolve")
+            || text.contains("nodename nor servname") || text.contains("failed to resolve '")
             || text.contains("nameresolutionerror") || text.contains("temporary failure in name resolution")
             || text.contains("no route to host") || text.contains("connection reset")
             || text.contains("service unavailable") || text.contains("bad gateway")

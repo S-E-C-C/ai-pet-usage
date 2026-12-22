@@ -180,13 +180,14 @@ Task {
         print(StatusRenderer.statusText(dashboard: dash, headline: headline, full: wantsFull, now: dash.generatedAt))
 
         // #48 §7:reindex 因 monotonic gate 阻擋而 preserve 任一 requested provider 時,
-        // 回傳**文件化、可區分**的非零狀態(exit 3;1=export 失敗、2=install-hook 用法)。
+        // 回傳**文件化、可區分**的非零狀態(exit 3;1=export 失敗、2=install-hook 用法、4=重建未執行)。
         // 輸出僅 count-only(細節在 data-quality notes 的固定樣板)。
         if command == "reindex", mutating {
             if let outcome = outcomeForExit {
                 let names = Dictionary(dash.snapshots.map { ($0.providerId, $0.displayName) }, uniquingKeysWith: { a, _ in a })
                 ReindexSummary.lines(outcomes: outcome.providerOutcomes, skipped: outcome.skipped) { names[$0] ?? $0 }
                     .forEach { print($0) }
+                if outcome.skipped { exit(4) }   // nothing ran (lock held, refresh in progress, unreadable state)
             }
             let blocked = outcomeForExit?.providerOutcomes.values.filter {
                 if case .preservedHistoryMismatch = $0 { return true } else { return false }
@@ -264,7 +265,7 @@ Task {
         // (與 adapter 同一慣例);home 用真實家目錄(getpwuid 系,非 $HOME)。
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let configDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
-            .flatMap { $0.isEmpty ? nil : $0 } ?? (home + "/.claude")
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? (home + "/.claude")
         let result = InstallHook.run(configDir: configDir, dataDir: dataDir.path, home: home,
                                      dryRun: args.contains("--dry-run"))
         print(result.output)

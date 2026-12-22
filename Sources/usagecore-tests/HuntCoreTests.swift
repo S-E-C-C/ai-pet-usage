@@ -88,6 +88,47 @@ final class HuntCoreTests: XCTestCase {
         XCTAssertEqual(trends?.rangeDays, 7)
     }
 
+    func testTrendsWeekComparisonNeedsAFullPreviousWeek() throws {
+        // Noon, so the 13-day cutoff falls inside the first of the previous seven days.
+        let now = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)).addingTimeInterval(12 * 3600)
+        let dir = makeTempDir()
+        try raw([event("a", provider: "codex", at: now.addingTimeInterval(-3600), input: 5)])
+            .write(to: dir.appendingPathComponent("ledger.jsonl"))
+        var settings = CoreSettings()
+        settings.retentionDays = 14
+        let coordinator = UsageCoordinator(dataDir: dir, settings: settings, adapters: [])
+        var short = settings
+        short.retentionDays = 13
+        let shorter = short, longer = settings
+        let sem = DispatchSemaphore(value: 0)
+        var seen: [Bool] = [], recomputes = 0
+        Task {
+            seen.append(await coordinator.trendsData(days: 7, now: now).lastWeekComplete)
+            await coordinator.updateSettings(shorter)
+            seen.append(await coordinator.trendsData(days: 7, now: now.addingTimeInterval(1)).lastWeekComplete)
+            await coordinator.updateSettings(longer)
+            seen.append(await coordinator.trendsData(days: 7, now: now.addingTimeInterval(2)).lastWeekComplete)
+            recomputes = await coordinator.trendsRecomputeCount
+            sem.signal()
+        }
+        sem.wait()
+        XCTAssertEqual(seen, [true, false, true])
+        XCTAssertEqual(recomputes, 1, "the later answers come from the cache, with the flag brought up to date")
+    }
+
+    func testCodexLookupIgnoresBlankCodexHome() throws {
+        let home = makeTempDir()
+        let binary = home.appendingPathComponent(".codex/packages/standalone/current/bin/codex")
+        try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        for blank in ["", "  "] {
+            XCTAssertEqual(CodexAppServerLimits.discoverCodexBinary(env: ["CODEX_HOME": blank], home: home, globalPaths: [])?.path,
+                           binary.path)
+        }
+        XCTAssertNil(CodexAppServerLimits.discoverCodexBinary(env: ["CODEX_HOME": "/nonexistent"], home: home, globalPaths: []))
+    }
+
     private func calendar(_ timeZone: String) -> Calendar {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: timeZone)!

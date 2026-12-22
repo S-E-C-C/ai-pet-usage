@@ -188,7 +188,9 @@ public enum CodexAppServerLimits {
         // 明確覆寫(測試/進階使用者):CODEX_BIN 指向執行檔本身。
         if let bin = env["CODEX_BIN"], bin.hasPrefix("/") { candidates.append(URL(fileURLWithPath: bin)) }
         // CODEX_HOME(= 資料目錄,如 ~/.codex)下的 standalone 安裝。
-        let codexHome = env["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
+        let codexHome = env["CODEX_HOME"]
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
         candidates.append(codexHome.appendingPathComponent("packages/standalone/current/bin/codex"))
         candidates.append(home.appendingPathComponent(".local/bin/codex"))
         candidates.append(contentsOf: globalPaths)

@@ -453,15 +453,15 @@ final class AppModel {
             } else {
                 dashboard = outcome.dashboard.preservingTodayAnalytics(from: dashboard)
             }
-            if dashboard.lastRefreshAt != nil {
-                widgetSnapshotPublishAllowed = true
-            }
             activeMinutesToday = await coordinator.activeMinutesToday()
             sourceStatuses = await assembleSourceStatuses()   // F17 信任層(local + API 分列)
 
             handleTransitions(outcome.transitions)
 
             syncPetAfterDashboard()
+            if dashboard.lastRefreshAt != nil {
+                widgetSnapshotPublishAllowed = true
+            }
             publishWidgetSnapshot()
 
             // 任何範圍(含 custom)都要跟著刷新,否則專案表會停留在舊資料。

@@ -100,6 +100,8 @@ final class HuntAdapterTests: XCTestCase {
         // Order preserved: timeout still wins before network errors, and unknown defaults to .authFailed.
         XCTAssertEqual(ColabCreditsEngine.classifyFailure(stderr: Data("timed out: bad gateway".utf8), exitCode: 1),
                        .timedOut)
+        XCTAssertEqual(ColabCreditsEngine.classifyFailure(stderr: Data("failed to resolve credentials".utf8), exitCode: 1),
+                       .authFailed)
         XCTAssertEqual(ColabCreditsEngine.classifyFailure(stderr: Data("unexpected failure".utf8), exitCode: 1),
                        .authFailed)
     }

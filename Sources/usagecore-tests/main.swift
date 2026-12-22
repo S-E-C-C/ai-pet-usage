@@ -1726,6 +1726,8 @@ runSuite("HuntCoreTests", [
     ("testLegacyProviderGatePassMissingAndChanged", huntCore.testLegacyProviderGatePassMissingAndChanged),
     ("testLegacyProviderFileReplaceCanonicalizesAndPreservesForeignBytes", huntCore.testLegacyProviderFileReplaceCanonicalizesAndPreservesForeignBytes),
     ("testTrendsClampExpiredIntervalsToZero", huntCore.testTrendsClampExpiredIntervalsToZero),
+    ("testTrendsWeekComparisonNeedsAFullPreviousWeek", huntCore.testTrendsWeekComparisonNeedsAFullPreviousWeek),
+    ("testCodexLookupIgnoresBlankCodexHome", huntCore.testCodexLookupIgnoresBlankCodexHome),
     ("testDSTIntervalsUseNextLocalDay", huntCore.testDSTIntervalsUseNextLocalDay),
     ("testClassifyLineAcceptsOnlyObjectResult", huntCore.testClassifyLineAcceptsOnlyObjectResult),
     ("testWriteToExitedChildFailsWithoutKillingUs", huntCore.testWriteToExitedChildFailsWithoutKillingUs),
@@ -1758,6 +1760,7 @@ let reindexSummary = ReindexSummaryTests()
 runSuite("ReindexSummaryTests", [
     ("testClaudeRepeatedLinesBecomeOneEvent", reindexSummary.testClaudeRepeatedLinesBecomeOneEvent),
     ("testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone", reindexSummary.testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone),
+    ("testMessageSplitAcrossTwoRefreshesCountsOnce", reindexSummary.testMessageSplitAcrossTwoRefreshesCountsOnce),
     ("testSummaryWording", reindexSummary.testSummaryWording),
 ])
 
