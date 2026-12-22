@@ -152,7 +152,8 @@ public enum CodexAppServerLimits {
     static func classifyLine(_ obj: [String: Any]) -> LineOutcome {
         guard (obj["id"] as? Int) == 2 else { return .ignore }
         let hasError = obj["error"] != nil && !(obj["error"] is NSNull)
-        if !hasError, let result = obj["result"], let rd = try? JSONSerialization.data(withJSONObject: result) {
+        if !hasError, let result = obj["result"] as? [String: Any],
+           let rd = try? JSONSerialization.data(withJSONObject: result) {
             return .result(rd)
         }
         return .rpcError
@@ -257,11 +258,18 @@ public enum CodexAppServerLimits {
             self.clientVersion = clientVersion
         }
 
+        /// Writing to a child that already exited must fail with EPIPE, not kill this process with SIGPIPE.
+        static func makeStdinPipe() -> Pipe {
+            let pipe = Pipe()
+            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            return pipe
+        }
+
         public func fetchRateLimitsResult(timeout: TimeInterval) throws -> Data {
             let proc = Process()
             proc.executableURL = binary
             proc.arguments = ["app-server"]
-            let inPipe = Pipe(); let outPipe = Pipe()
+            let inPipe = Self.makeStdinPipe(); let outPipe = Pipe()
             proc.standardInput = inPipe
             proc.standardOutput = outPipe
             proc.standardError = FileHandle.nullDevice   // 丟棄 stderr:我方不讀 → 不會因 stderr 滿而死鎖

@@ -43,6 +43,10 @@ public enum StatusRenderer {
         s.count >= width ? s : s + String(repeating: " ", count: width - s.count)
     }
 
+    private static func padLeft(_ s: String, _ width: Int) -> String {
+        s.count >= width ? s : String(repeating: " ", count: width - s.count) + s
+    }
+
     /// provider-reported 窗的 CLI cell(封閉文案,`lowercased()`;§2.5 D28)。
     /// provided → `NN.N% (片段…[· corrected])`;非 provided → `主文`,次行非空才接 ` — 次行`;`corrected` 恆為括號內最後片段(chrome)。
     static func cliReportedCell(_ field: ReportedLimitField, cue: ReportedLimitCue, now: Date) -> String {
@@ -134,9 +138,9 @@ public enum StatusRenderer {
                 let name = PrivacyRedaction.displayProjectName(
                     projectName: stripTerminalControls(p.projectName),
                     projectId: stripTerminalControls(p.projectId))
-                lines.append(String(format: "  %-32s %10s  %6s", (name as NSString).utf8String!,
-                                    (ReportGenerator.fmtTokens(p.tokens.total) as NSString).utf8String!,
-                                    (ReportGenerator.milleLabel(mille[i], nonZero: p.tokens.total > 0) as NSString).utf8String!))
+                let tok = ReportGenerator.fmtTokens(p.tokens.total)
+                let share = ReportGenerator.milleLabel(mille[i], nonZero: p.tokens.total > 0)
+                lines.append("  \(padTo(name, 32)) \(padLeft(tok, 10))  \(padLeft(share, 6))")
             }
         }
         if !dash.dataQuality.isEmpty {

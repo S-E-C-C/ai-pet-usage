@@ -107,7 +107,10 @@ public enum CursorQuotaEngine {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return .invalidBody
         }
-        guard let plan = root["planUsage"] as? [String: Any] else {
+        let rawPlan: Any? = (root["planUsage"] != nil && !(root["planUsage"] is NSNull))
+            ? root["planUsage"]
+            : root["plan_usage"]
+        guard let plan = rawPlan as? [String: Any] else {
             // A JSON `null` decodes as NSNull, not nil: count only a real value, in either key spelling.
             let hasCycleEnd = [root["billingCycleEnd"], root["billing_cycle_end"]].contains { $0 != nil && !($0 is NSNull) }
             if hasCycleEnd { return .noUsageData }
@@ -128,21 +131,28 @@ public enum CursorQuotaEngine {
     }
 
     private static func percentField(_ raw: Any?) -> Double? {
-        switch raw {
-        case let n as Double where n.isFinite: return n
-        case let n as Int: return Double(n)
-        case let s as String: return Double(s)
-        default: return nil
+        let value: Double?
+        if let n = raw as? NSNumber {
+            if CFGetTypeID(n as CFTypeRef) == CFBooleanGetTypeID() { return nil }
+            value = n.doubleValue
+        } else if let s = raw as? String {
+            value = Double(s)
+        } else {
+            value = nil
         }
+        guard let value, value.isFinite else { return nil }
+        return value
     }
 
     private static func millisDate(_ raw: Any?) -> Date? {
         let ms: Double?
-        switch raw {
-        case let n as Double: ms = n
-        case let n as Int: ms = Double(n)
-        case let s as String: ms = Double(s)
-        default: ms = nil
+        if let n = raw as? NSNumber {
+            if CFGetTypeID(n as CFTypeRef) == CFBooleanGetTypeID() { return nil }
+            ms = n.doubleValue
+        } else if let s = raw as? String {
+            ms = Double(s)
+        } else {
+            ms = nil
         }
         // Reject implausible dates (past 2100-01-01): downstream labels convert intervals with `Int(_:)`,
         // which traps on a far-future value such as `1e30`.

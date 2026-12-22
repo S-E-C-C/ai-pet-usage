@@ -31,6 +31,8 @@ final class GrokQuotaChecker {
 
     private(set) var status = Status()
 
+    var onDidUpdate: (() -> Void)?
+
     private var enabled = false
     private var policy = GrokQuotaPolicy()
     private var wasStale = false
@@ -69,6 +71,7 @@ final class GrokQuotaChecker {
         } else {
             status = Status()          // 清空:停用後 UI 不得殘留額度
             policy = GrokQuotaPolicy() // 門檻/狀態機一併重置(off→on 從乾淨態開始)
+            onDidUpdate?()
         }
     }
 
@@ -214,6 +217,7 @@ final class GrokQuotaChecker {
         }
         if policy.machine.health == .schemaKilled { next.snapshot = nil }   // ×3 升級到 kill 也清
         status = next
+        onDidUpdate?()
     }
 
     private func performFetch(key: String) async -> GrokQuotaOutcome? {

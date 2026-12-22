@@ -45,7 +45,12 @@ public enum ColabCreditsEngine {
             return .timedOut
         }
         if text.contains("connection refused") || text.contains("network is unreachable")
-            || text.contains("failed to establish") || text.contains("name or service not known") {
+            || text.contains("failed to establish") || text.contains("name or service not known")
+            || text.contains("nodename nor servname") || text.contains("failed to resolve")
+            || text.contains("nameresolutionerror") || text.contains("temporary failure in name resolution")
+            || text.contains("no route to host") || text.contains("connection reset")
+            || text.contains("service unavailable") || text.contains("bad gateway")
+            || text.contains("gateway timeout") {
             return .networkError
         }
         if text.contains("no valid default credentials")
@@ -137,6 +142,7 @@ public enum ColabCreditsFetcher {
         proc.executableURL = shell
         proc.arguments = ["-l", "-c", "command -v \(name)"]
         let out = Pipe()
+        proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = out
         proc.standardError = FileHandle.nullDevice
         let collected = CollectedOutput(maxBytes: 4096)
@@ -155,8 +161,11 @@ public enum ColabCreditsFetcher {
         }
         _ = collected.eof.wait(timeout: .now() + 1)
         guard proc.terminationStatus == 0, !collected.didOverflow else { return nil }
-        guard let line = String(data: collected.snapshot(), encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let output = String(data: collected.snapshot(), encoding: .utf8),
+              let line = output
+                  .split(whereSeparator: \.isNewline)
+                  .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                  .last(where: { !$0.isEmpty }),
               line.hasPrefix("/"), line.count < 512 else { return nil }
         return URL(fileURLWithPath: line)
     }
@@ -193,6 +202,7 @@ public enum ColabCreditsFetcher {
         proc.arguments = ["usage"]
         let out = Pipe()
         let err = Pipe()
+        proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = out
         proc.standardError = err
         let collected = CollectedOutput(maxBytes: ColabCreditsEngine.maxOutputBytes)

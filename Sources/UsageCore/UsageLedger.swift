@@ -681,7 +681,7 @@ public final class UsageLedger {
                   let pid = obj["providerId"] as? String, let lineID = obj["id"] as? String else {
                 throw CocoaError(.fileWriteUnknown)   // 防禦性:gate 已 canonicalize 成功;解析失敗即拒絕(不重寫)
             }
-            if pid != providerId {
+            if UsageEvent.canonicalProviderId(pid) != providerId {
                 newData.append(contentsOf: line)
                 newData.append(0x0A)
                 preservedForeignIDs.insert(lineID)
@@ -1196,7 +1196,9 @@ public extension DateInterval {
 
     static func day(containing date: Date, calendar: Calendar = .current) -> DateInterval {
         let start = calendar.startOfDay(for: date)
-        return DateInterval(start: start, duration: 86400)
+        let next = calendar.date(byAdding: .day, value: 1, to: start)
+            .map { calendar.startOfDay(for: $0) } ?? start.addingTimeInterval(86400)
+        return DateInterval(start: start, end: next)
     }
 
     static func trailing(days: Int, now: Date = Date()) -> DateInterval {

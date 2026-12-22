@@ -108,7 +108,7 @@ public enum ClaudeScopedDisplay {
             usedPercent: row.usedPercent,
             resetAt: row.resetsAt,
             windowMinutes: 10_080,
-            confidence: .high,
+            confidence: base.weekly.confidence == .stale ? .stale : .high,
             idle: false,
             observedAt: row.observedAt)
         let five = LimitWindowState(windowMinutes: 300, confidence: .high, idle: true)

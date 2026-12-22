@@ -628,9 +628,13 @@ public actor UsageCoordinator {
             return .preserve(retained: 0, missing: 0, changed: 0,
                              duplicates: f.duplicateIDs, canonicalizationErrors: canonErrors(f))
         case .success(let whole):
-            let b = CanonicalLedgerV1.Slice(events: whole.events.filter {
-                $0.value.fields["providerId"] == .string(providerId)
-            })
+            let b = CanonicalLedgerV1.Slice(events: Dictionary(uniqueKeysWithValues: whole.events.compactMap { event in
+                guard case .string(let rawProviderId) = event.value.fields["providerId"],
+                      UsageEvent.canonicalProviderId(rawProviderId) == providerId else { return nil }
+                var fields = event.value.fields
+                fields["providerId"] = .string(providerId)
+                return (event.key, CanonicalLedgerV1.Event(id: event.value.id, fields: fields))
+            }))
             // gate-r1 luna L4:candidate 只准含本 provider 的事件——壞 adapter 夾帶他 provider
             // 事件會在 replace 時被整批注入(污染而非遺失,但同屬未授權寫入)⇒ fail closed。
             guard candidate.allSatisfy({ $0.providerId == providerId }) else {
@@ -1728,12 +1732,18 @@ public actor UsageCoordinator {
         }
         trendsRecomputeCount += 1
         let start = cal.date(byAdding: .day, value: -(max(1, days) - 1), to: today) ?? today
-        let daily = ledger.dailyBuckets(in: DateInterval(start: start, end: now), pricing: pricing)
+        let dailyInterval = UsageLedger.clampToRetained(DateInterval(start: start, end: now),
+                                                        retentionDays: settings.retentionDays, now: now)
+        let daily = ledger.dailyBuckets(in: dailyInterval, pricing: pricing)
         let streak = ledger.usageStreak(in: retained, now: now)   // v3.3 §1:streak 綁 retained window
         let thisWeekStart = cal.date(byAdding: .day, value: -6, to: today) ?? today
         let lastWeekStart = cal.date(byAdding: .day, value: -13, to: today) ?? today
-        let thisWeek = ledger.totals(in: DateInterval(start: thisWeekStart, end: now)).total
-        let lastWeek = ledger.totals(in: DateInterval(start: lastWeekStart, end: thisWeekStart)).total
+        let thisWeekInterval = UsageLedger.clampToRetained(DateInterval(start: thisWeekStart, end: now),
+                                                           retentionDays: settings.retentionDays, now: now)
+        let lastWeekInterval = UsageLedger.clampToRetained(DateInterval(start: lastWeekStart, end: thisWeekStart),
+                                                           retentionDays: settings.retentionDays, now: now)
+        let thisWeek = ledger.totals(in: thisWeekInterval).total
+        let lastWeek = ledger.totals(in: lastWeekInterval).total
         let data = TrendsData(rangeDays: days, startDay: start, endDay: today, daily: daily,
                               streak: streak, thisWeekTokens: thisWeek, lastWeekTokens: lastWeek)
         cachedTrends = (ledger.revision, pricingStamp, days, today, now, TimeZone.current.identifier,

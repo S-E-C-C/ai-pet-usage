@@ -143,19 +143,11 @@ public enum ReportGenerator {
 
         // 模型與計價假設
         html += "<section><h2>Model pricing assumptions</h2><table><thead><tr><th>Model</th><th>Tokens</th><th>Est. cost</th><th>Input $/M</th><th>Output $/M</th><th>Cache read $/M</th><th>Source</th><th>Effective</th></tr></thead><tbody>"
+        let pricing = PricingRegistry(entries: data.pricingRows)
         for m in data.models {
-            // modelId 現為 String?(unattributed → nil):價目查找僅對歸屬模型進行。
-            // 顯示用價目列:精確 > 最長匹配前綴(對齊 PricingRegistry.price 的選取語意)。
-            // 舊 `.first` 在重疊 glob(如 claude-opus-5* 與 claude-opus-5-5*)下會依 pricingRows
-            // 迭代順序顯示較短前綴的價 —— 成本計算正確,但顯示錯。longest-prefix 使顯示與順序無關。
-            // 回歸由 ReportPricingDisplayTests 釘死(falsified:還原 .first 會 RED)。
-            let price = m.modelId.flatMap { mid -> ModelPrice? in
-                let rows = data.pricingRows.filter { $0.providerId == m.providerId }
-                if let exact = rows.first(where: { $0.modelId == mid }) { return exact }
-                return rows
-                    .filter { $0.modelId.hasSuffix("*") && mid.hasPrefix(String($0.modelId.dropLast())) }
-                    .max { $0.modelId.count < $1.modelId.count }
-            }
+            // modelId 現為 String?(unattributed → nil):委派 PricingRegistry.price 統一
+            // 精確 > 前綴與 userOverride > 最長前綴規則(回歸由 ReportPricingDisplayTests 釘死)。
+            let price = pricing.price(providerId: m.providerId, modelId: m.modelId)
             // sink 防護(codex SEV1):模型名走封閉 modelLabel(絕對路徑形 → basename;`.unattributed`
             // → "unattributed";`""` → "empty model id";合法 `vendor/model` 相對形不受影響)。
             // source / effectiveFrom 是使用者覆寫檔可攜任意字串的描述性標籤 → safeLabel。
@@ -458,7 +450,7 @@ public enum ReportGenerator {
         // 否則熱圖會多出一個範圍外的空格。取 end 前一瞬的當日即最後一個可能有事件的日。
         let lastDay = cal.startOfDay(for: data.period.end.addingTimeInterval(-1))
         // 熱圖最多顯示約一年,避免超長期間(如 all-time)產生巨大格點。
-        let yearAgo = cal.date(byAdding: .day, value: -370, to: lastDay) ?? lastDay
+        let yearAgo = cal.startOfDay(for: cal.date(byAdding: .day, value: -370, to: lastDay) ?? lastDay)
         let firstDay = max(cal.startOfDay(for: data.period.start), yearAgo)
         let leadingPad = (cal.component(.weekday, from: firstDay) - cal.firstWeekday + 7) % 7
         let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
@@ -469,7 +461,9 @@ public enum ReportGenerator {
             let tokens = byDay[d] ?? 0
             let title = "\(df.string(from: d)) · \(fmtTokens(tokens)) tokens"
             html += "<span class=\"l\(heatLevel(tokens, maxV: maxV))\" title=\"\(esc(title))\"></span>"
-            guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+            guard let stepped = cal.date(byAdding: .day, value: 1, to: d) else { break }
+            let next = cal.startOfDay(for: stepped)
+            guard next > d else { break }
             d = next
         }
         html += "</div></div>"

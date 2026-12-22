@@ -43,6 +43,9 @@ final class AppModel {
     /// 當前可見分頁(僅 onChange 更新 —— 不掛在 DashboardRoot.body 以免 RAM-P0 TabView 洩漏)。
     private(set) var dashboardVisibleTab: DashboardTab = .today
 
+    /// Checker 回調補發 widget 前,須等首輪 dashboard 落地(避免 `.empty` 把 widget 刷白)。
+    private var widgetSnapshotPublishAllowed = false
+
     // 內部
     let coordinator: UsageCoordinator
     /// OpenRouter credits 監控(opt-in;獨立 15 分鐘節奏,刻意不掛 FSEvents 刷新風暴)。
@@ -127,10 +130,16 @@ final class AppModel {
         }
         if settings.notificationsEnabled { Notifier.requestAuthorization() }
         orCredits.setEnabled(settings.openRouterCreditsEnabled)
+        let publishCheckerWidget = { [weak self] in
+            guard let self, self.widgetSnapshotPublishAllowed else { return }
+            self.publishWidgetSnapshot()
+        }
         colabCredits.onDidUpdate = { [weak self] in
-            self?.publishWidgetSnapshot()
+            publishCheckerWidget()
             self?.bumpMenuBarChromePresentation()
         }
+        grokQuota.onDidUpdate = publishCheckerWidget
+        cursorQuota.onDidUpdate = publishCheckerWidget
         colabCredits.setEnabled(settings.colabCreditsEnabled)
         grokQuota.killedAtVersion = (
             get: { [weak self] in self?.settings.grokQuotaKilledAtVersion },
@@ -442,6 +451,9 @@ final class AppModel {
             } else {
                 dashboard = outcome.dashboard.preservingTodayAnalytics(from: dashboard)
             }
+            if dashboard.lastRefreshAt != nil {
+                widgetSnapshotPublishAllowed = true
+            }
             activeMinutesToday = await coordinator.activeMinutesToday()
             sourceStatuses = await assembleSourceStatuses()   // F17 信任層(local + API 分列)
 
@@ -686,6 +698,7 @@ final class AppModel {
             || oldBadgeOverrides != settings.chromeBadgeLabelOverrides {
             bumpMenuBarChromePresentation()
         }
+        // Checker setEnabled 在 settingsStore.update 之後執行,onDidUpdate 讀到的是新開關值。
         // OpenRouter credits 開關:啟用即抓一次 + 開始 15 分鐘輪詢;停用即取消並清空狀態。
         if oldGrokQuota != settings.grokQuotaEnabled {
             grokQuota.setEnabled(settings.grokQuotaEnabled)

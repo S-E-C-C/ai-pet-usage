@@ -846,12 +846,15 @@ struct LimitsPricingSettings: View {
         // .unattributed(nil modelId)無模型可定價 —— D1 已將其自清單過濾,此 guard 為防禦性兜底。
         guard let modelId = m.modelId else { return }
         guard let input = Double(inputPrice), let output = Double(outputPrice) else { return }
-        let price = ModelPrice(
-            providerId: m.providerId, modelId: modelId, displayName: modelId,
-            inputPerMillion: input, outputPerMillion: output,
-            cacheReadPerMillion: Double(cachePrice),
-            effectiveFrom: PetStateData.dayKey(for: Date()),
-            source: "user override", userOverride: true
+        let existing = seenModels.first { $0.model.id == m.id }?.price
+        let price = ModelPrice.userOverride(
+            basedOn: existing,
+            providerId: m.providerId,
+            modelId: modelId,
+            input: input,
+            output: output,
+            cacheRead: Double(cachePrice),
+            effectiveFrom: PetStateData.dayKey(for: Date())
         )
         editingModel = nil
         Task {

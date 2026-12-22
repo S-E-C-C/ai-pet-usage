@@ -16,6 +16,8 @@ final class CursorQuotaChecker {
 
     private(set) var status = Status()
 
+    var onDidUpdate: (() -> Void)?
+
     private var enabled = false
     private var bearerFilePath: String?
     private var gate = OpenRouterFetchGate()
@@ -29,7 +31,17 @@ final class CursorQuotaChecker {
 
     func setBearerFilePath(_ path: String?) {
         let t = path?.trimmingCharacters(in: .whitespacesAndNewlines)
-        bearerFilePath = (t?.isEmpty == false) ? t : nil
+        let next = (t?.isEmpty == false) ? t : nil
+        guard next != bearerFilePath else { return }
+        bearerFilePath = next
+        // Another file can mean another account: drop its numbers and any fetch still running for it.
+        gate.bumpGeneration()
+        manualFetchTask?.cancel()
+        manualFetchTask = nil
+        status = Status()
+        machine = SourceHealthMachine.State()
+        rateLimitedUntil = nil
+        onDidUpdate?()
     }
 
     func setEnabled(_ on: Bool) {
@@ -51,6 +63,7 @@ final class CursorQuotaChecker {
             status = Status()
             machine = SourceHealthMachine.State()
             rateLimitedUntil = nil
+            onDidUpdate?()
         }
     }
 
@@ -140,6 +153,7 @@ final class CursorQuotaChecker {
             break
         }
         status = next
+        onDidUpdate?()
     }
 
     private func performFetch(key: String) async -> CursorQuotaOutcome? {

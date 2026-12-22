@@ -34,6 +34,7 @@ final class ColabCreditsChecker {
             }
         } else {
             status = ColabCreditsStatus()
+            onDidUpdate?()
         }
     }
 

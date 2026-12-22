@@ -46,7 +46,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
             self.candidateRoots = roots
         } else {
             var candidates = [home.appendingPathComponent(".claude/projects")]
-            if let cfg = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
+            if let cfg = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"],
+               !cfg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 candidates.append(URL(fileURLWithPath: cfg).appendingPathComponent("projects"))
             }
             candidates.append(home.appendingPathComponent(".config/claude/projects"))
@@ -304,7 +305,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         guard let util = dict["utilization"] as? Double ?? (dict["utilization"] as? Int).map(Double.init) else {
             return nil
         }
-        if dict["used_percentage"] != nil || dict["used_percent"] != nil { return nil }
+        if [dict["used_percentage"], dict["used_percent"]].contains(where: { $0 != nil && !($0 is NSNull) }) { return nil }
         return abs(util) <= 1.0 ? util * 100 : util
     }
 
@@ -343,7 +344,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
 
     static func defaultConfigFiles() -> [URL] {
         var candidates: [URL] = []
-        if let cfg = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
+        if let cfg = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"],
+           !cfg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             candidates.append(URL(fileURLWithPath: cfg).appendingPathComponent(".claude.json"))
         }
         candidates.append(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json"))

@@ -45,6 +45,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
         // GROK_HOME 存在時「取代」整個 ~/.grok 根目錄(工作階段在 $GROK_HOME/sessions)。
         let home = FileManager.default.homeDirectoryForCurrentUser
         let grokHome = ProcessInfo.processInfo.environment["GROK_HOME"]
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
             .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".grok")
         self.candidateRoots = roots ?? [grokHome.appendingPathComponent("sessions")]
         self.billingLogFiles = billingLogFiles ?? [grokHome.appendingPathComponent("logs/unified.jsonl")]

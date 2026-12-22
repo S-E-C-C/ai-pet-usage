@@ -1721,4 +1721,37 @@ runSuite("ReviewFixTests", [
     ("testCursorAgentHostOverrideIsCustomRoot", reviewFix.testCursorAgentHostOverrideIsCustomRoot),
 ])
 
+let huntCore = HuntCoreTests()
+runSuite("HuntCoreTests", [
+    ("testLegacyProviderGatePassMissingAndChanged", huntCore.testLegacyProviderGatePassMissingAndChanged),
+    ("testLegacyProviderFileReplaceCanonicalizesAndPreservesForeignBytes", huntCore.testLegacyProviderFileReplaceCanonicalizesAndPreservesForeignBytes),
+    ("testTrendsClampExpiredIntervalsToZero", huntCore.testTrendsClampExpiredIntervalsToZero),
+    ("testDSTIntervalsUseNextLocalDay", huntCore.testDSTIntervalsUseNextLocalDay),
+    ("testClassifyLineAcceptsOnlyObjectResult", huntCore.testClassifyLineAcceptsOnlyObjectResult),
+    ("testWriteToExitedChildFailsWithoutKillingUs", huntCore.testWriteToExitedChildFailsWithoutKillingUs),
+    ("testExitedTransportThrowsRepeatedly", huntCore.testExitedTransportThrowsRepeatedly),
+])
+
+let huntPricing = HuntPricingTests()
+runSuite("HuntPricingTests", [
+    ("testUserOverridePreservesWildcardRatesAndExactModelId", huntPricing.testUserOverridePreservesWildcardRatesAndExactModelId),
+    ("testUserOverrideNilBaseUsesUsdDefaults", huntPricing.testUserOverrideNilBaseUsesUsdDefaults),
+    ("testUserOverrideKeepsCacheWriteCostWhenReSavingDisplayedRates", huntPricing.testUserOverrideKeepsCacheWriteCostWhenReSavingDisplayedRates),
+])
+
+let huntAdapter = HuntAdapterTests()
+runSuite("HuntAdapterTests", [
+    ("testEmptyOrWhitespaceEnvOverridesAreIgnored", huntAdapter.testEmptyOrWhitespaceEnvOverridesAreIgnored),
+    ("testClaudeScopedPercentTreatsJSONNullAsAbsent", huntAdapter.testClaudeScopedPercentTreatsJSONNullAsAbsent),
+    ("testColabClassifyFailureOfflineMacOSErrors", huntAdapter.testColabClassifyFailureOfflineMacOSErrors),
+    ("testColabWhichViaLoginShellUsesLastNonEmptyLine", huntAdapter.testColabWhichViaLoginShellUsesLastNonEmptyLine),
+    ("testSubprocessStdInIsNullDevice", huntAdapter.testSubprocessStdInIsNullDevice),
+    ("testCursorQuotaRejectsNonFiniteAndBooleansAndReadsSnakeCasePlan", huntAdapter.testCursorQuotaRejectsNonFiniteAndBooleansAndReadsSnakeCasePlan),
+    ("testReportPricingTableUserWildcardBeatsLongerBuiltin", huntAdapter.testReportPricingTableUserWildcardBeatsLongerBuiltin),
+    ("testStatusRendererTopProjectsNonASCIIAndLongNames", huntAdapter.testStatusRendererTopProjectsNonASCIIAndLongNames),
+    ("testReportActivitySectionDSTSpringForwardSantiago", huntAdapter.testReportActivitySectionDSTSpringForwardSantiago),
+    ("testClaudeScopedDisplayPropagatesStaleConfidence", huntAdapter.testClaudeScopedDisplayPropagatesStaleConfidence),
+    ("testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale", huntAdapter.testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale),
+])
+
 finishTestRun()

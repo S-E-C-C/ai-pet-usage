@@ -174,6 +174,7 @@ public enum AntigravityQuotaFetcher {
         proc.executableURL = executableURL
         proc.arguments = ["-p", "/usage", "--output-format", "json"]
         let out = Pipe()
+        proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = out
         proc.standardError = FileHandle.nullDevice   // never read; an undrained pipe would block the child
         // Drain stdout as it arrives (a child that fills the ~64 KB pipe buffer would block until killed),

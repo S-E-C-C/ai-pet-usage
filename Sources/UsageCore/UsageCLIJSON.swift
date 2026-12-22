@@ -217,6 +217,7 @@ public enum UsageCLIJSON {
         let f = DateFormatter()
         f.calendar = utcCalendar
         f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f
     }()

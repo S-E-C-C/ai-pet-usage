@@ -32,6 +32,7 @@ public struct CodexAdapter: ProviderAdapter {
         } else {
             let home = FileManager.default.homeDirectoryForCurrentUser
             let codexHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
+                .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
                 .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
             let candidates = [
                 codexHome.appendingPathComponent("sessions"),
