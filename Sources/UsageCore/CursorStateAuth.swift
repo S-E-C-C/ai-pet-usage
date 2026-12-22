@@ -9,23 +9,23 @@ public enum CursorStateAuth {
     private static let maxTokenLength = 8192
 
     /// Reads `cursorAuth/accessToken` from Cursor's `state.vscdb` (read-only; authorizer deny-by-default).
-    public static func loadAccessToken() -> String? {
+    /// The database is copied only when it is locked; `onCopy` lets tests observe that.
+    public static func loadAccessToken() -> String? { loadAccessToken(onCopy: {}) }
+
+    static func loadAccessToken(onCopy: () -> Void) -> String? {
         let source = stateDbURL()
         guard FileManager.default.fileExists(atPath: source.path) else { return nil }
 
-        if let token = readAccessToken(atDbPath: source.path) { return token }
+        switch queryAccessToken(dbPath: source.path) {
+        case .token(let raw): return resolveStoredAccessToken(raw)
+        case .failed: return nil
+        case .busy: break
+        }
+        onCopy()
         guard let copied = copyStateStoreToTemp(source: source) else { return nil }
         defer { try? FileManager.default.removeItem(at: copied.directory) }
-        return readAccessToken(atDbPath: copied.dbPath)
-    }
-
-    private static func readAccessToken(atDbPath path: String) -> String? {
-        switch queryAccessToken(dbPath: path) {
-        case .token(let raw):
-            return resolveStoredAccessToken(raw)
-        case .busy, .failed:
-            return nil
-        }
+        guard case .token(let raw) = queryAccessToken(dbPath: copied.dbPath) else { return nil }
+        return resolveStoredAccessToken(raw)
     }
 
     /// Keychain-free: plaintext JWT only. Modern Cursor encrypts at rest (`cursor-safe-storage:v1:`) — not read here.
@@ -67,8 +67,9 @@ public enum CursorStateAuth {
 
         let sql = "SELECT value FROM ItemTable WHERE key = ?"
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return .failed
+        let prepareRC = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)   // reads the schema, so a lock shows up here first
+        guard prepareRC == SQLITE_OK, let stmt else {
+            return isBusy(prepareRC) ? .busy : .failed
         }
         defer { sqlite3_finalize(stmt) }
 

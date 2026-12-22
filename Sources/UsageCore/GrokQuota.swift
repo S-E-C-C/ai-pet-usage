@@ -369,7 +369,8 @@ public enum GrokChromeDisplay {
         var s = state
         // Grok 無 5h 配額:不論有無官方 credits,5h 一律清空(契約:永不發佈 5h %)
         s.fiveHour = LimitWindowState(windowMinutes: 300, confidence: .unknown)
-        if let q = officialQuota {
+        // An ended billing period says nothing about the current one: fall back to the log reading.
+        if let q = officialQuota, q.periodEnd.map({ $0 > now }) ?? true {
             // Billing credits (`creditUsagePercent`) — not Grok's 5h/weekly rate-limit windows (Track A memo 2026-08-10).
             // Rendered on the weekly chrome column as a billing-period meter (docs/DATA_SOURCES.md); always estimated.
             s.weekly = LimitWindowState(usedPercent: q.usedPercent,

@@ -120,7 +120,7 @@ PYTHON_BIN="${AIPET_STATUSLINE_PYTHON:-/usr/bin/python3}"
 # 印出狀態列文字。寫檔例外時自行 unlink 半成品,確保永不落地壞檔。
 # python 內只用雙引號,整段以單引號交給 bash。
 PY_EXTRACT='
-import json, math, os, stat, sys
+import json, math, os, stat, sys, time
 from datetime import datetime, timezone
 
 # 數值白名單:bool/NaN/Inf 之外,整數也限制在 IEEE double 可精確表示的範圍 ——
@@ -250,6 +250,9 @@ if rl and not model_scoped_out and dest_path and os.path.isfile(dest_path):
                 e = scoped_entry(item)
                 seen_at = iso_utc(item.get("observed_at")) if isinstance(item, dict) else None
                 seen_at = seen_at or prev_captured
+                # 視窗已結束的舊值不代表目前視窗 → 不沿用、不顯示。
+                if e is not None and e.get("resets_at") is not None and e["resets_at"] <= time.time():
+                    continue
                 if e is not None and seen_at is not None:
                     e["observed_at"] = seen_at
                     model_scoped_out.append(e)

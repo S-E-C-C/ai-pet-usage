@@ -261,6 +261,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         func add(name: String, percent: Double, resetsAt: Date?, entryObservedAt: Date? = nil) {
             let key = name.lowercased()
             guard let stamp = entryObservedAt ?? observedAt, !key.isEmpty, !seen.contains(key) else { return }
+            // An ended window says nothing about the current one (the hook may carry an entry for days).
+            if let resetsAt, resetsAt <= now { return }
             seen.insert(key)
             out.append(ModelScopedLimitWindow(displayName: name, usedPercent: percent, resetsAt: resetsAt,
                                             observedAt: stamp))

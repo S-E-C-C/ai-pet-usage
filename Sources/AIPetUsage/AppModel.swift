@@ -256,12 +256,14 @@ final class AppModel {
     /// One-time welcome: local-first by default; network only after explicit Provider opt-in + consent.
     private func presentFirstRunWelcomeIfNeeded() {
         guard !settings.usageMonitorWelcomeAcknowledged else { return }
-        DispatchQueue.main.async { [weak self] in
+        Self.presentModalLater { [weak self] in
             guard let self, !self.settings.usageMonitorWelcomeAcknowledged else { return }
             let alert = NSAlert()
             alert.messageText = "Welcome to AI Pet Usage"
             alert.informativeText = """
-            By default the app only reads local usage logs on this Mac — your data is not uploaded.
+            The app reads local usage logs on this Mac — your data is not uploaded. To show current limits it \
+            also runs your installed `codex app-server` and `claude /usage` (which starts a short Claude Code \
+            session); turn a provider off under Settings → Providers to stop that.
 
             Optional features (Cursor plan %, Grok quota, OpenRouter credits, and similar) call provider \
             APIs only after you turn them on under Settings → Providers and confirm when asked.
@@ -273,13 +275,24 @@ final class AppModel {
         }
     }
 
+    /// Runs a modal alert from the run loop, not from a main-queue block: `runModal()` inside such a block holds the
+    /// main queue until the alert closes, so no refresh result could be shown meanwhile.
+    private static func presentModalLater(_ body: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                NSApp.activate(ignoringOtherApps: true)
+                body()
+            }
+        }
+    }
+
     /// Plan % toggle on without consent (e.g. pre-consent settings) — network fetch stays off until Allow.
     private func presentCursorPlanQuotaConsentRepairIfNeeded() {
         guard settings.usageMonitorWelcomeAcknowledged else { return }
         guard settings.core.enabledProviders.contains("cursor-ide"),
               settings.cursorQuotaEnabled,
               !settings.cursorPlanQuotaNetworkConsentGiven else { return }
-        DispatchQueue.main.async { [weak self] in
+        Self.presentModalLater { [weak self] in
             guard let self,
                   self.settings.cursorQuotaEnabled,
                   !self.settings.cursorPlanQuotaNetworkConsentGiven else { return }

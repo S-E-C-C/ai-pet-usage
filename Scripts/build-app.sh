@@ -225,12 +225,6 @@ sign_app_bundle() {
                         codesign --force --sign - "$widget_appex" || return 1
                     fi
                 fi
-                local ent_main="$ROOT/Extensions/AIPetUsage/AIPetUsage.entitlements"
-                if [ -f "$ent_main" ]; then
-                    codesign --force --sign - --entitlements "$ent_main" "$app/Contents/MacOS/AIPetUsage" || return 1
-                else
-                    codesign --force --sign - "$app/Contents/MacOS/AIPetUsage" || return 1
-                fi
                 codesign --force --sign - "$app/Contents/MacOS/aipet" || return 1
                 codesign --force --sign - "$app" || return 1
                 codesign --verify --deep --strict "$app" || return 1
@@ -241,14 +235,6 @@ sign_app_bundle() {
                     else
                         codesign --force --sign - "$widget_appex" 2>/dev/null || true
                     fi
-                fi
-                local ent_main="$ROOT/Extensions/AIPetUsage/AIPetUsage.entitlements"
-                if [ -f "$ent_main" ]; then
-                    if ! codesign --force --sign - --entitlements "$ent_main" "$app/Contents/MacOS/AIPetUsage" 2>&1; then
-                        echo "sign: warning — AIPetUsage entitlements (App Group) not applied; widget may miss group container" >&2
-                    fi
-                else
-                    codesign --force --sign - "$app/Contents/MacOS/AIPetUsage" 2>/dev/null || true
                 fi
                 codesign --force --sign - "$app/Contents/MacOS/aipet" 2>/dev/null || true
                 codesign --force --sign - "$app" 2>/dev/null || true

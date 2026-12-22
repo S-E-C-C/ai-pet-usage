@@ -290,7 +290,8 @@ public struct AgyAdapter: ProviderAdapter {
 
         let input = rec.input_tokens ?? 0
         let output = rec.output_tokens ?? 0
-        let cacheRead = cacheReadDelta(raw: rec.cache_read_tokens ?? 0, ctx: &ctx)
+        // The quick filter also matches lines that only mention `input_tokens`: no field, no change to the baseline.
+        let cacheRead = rec.cache_read_tokens.map { cacheReadDelta(raw: max(0, $0), ctx: &ctx) } ?? 0
         let tokens = TokenBreakdown(input: input, output: output, cacheRead: cacheRead)
         guard tokens.total > 0 else { return }
 

@@ -1706,4 +1706,19 @@ runSuite("GrokIdleRefreshTests", [
     ("testIdleCoordinatorRefreshRewritesNoStateFiles", grokIdle.testIdleCoordinatorRefreshRewritesNoStateFiles),
 ])
 
+let reviewFix = ReviewFixTests()
+runSuite("ReviewFixTests", [
+    ("testAgyLineWithoutCacheFieldKeepsBaseline", reviewFix.testAgyLineWithoutCacheFieldKeepsBaseline),
+    ("testCursorRotationKeepsEveryRequestOnce", reviewFix.testCursorRotationKeepsEveryRequestOnce),
+    ("testCursorRotationDuringScanLosesNothing", reviewFix.testCursorRotationDuringScanLosesNothing),
+    ("testExpiredModelScopedLimitIsDropped", reviewFix.testExpiredModelScopedLimitIsDropped),
+    ("testGrokEndedBillingPeriodIsUnknown", reviewFix.testGrokEndedBillingPeriodIsUnknown),
+    ("testColabHugeAssignmentCountIsBadReply", reviewFix.testColabHugeAssignmentCountIsBadReply),
+    ("testColabShellLookupIsBounded", reviewFix.testColabShellLookupIsBounded),
+    ("testTimedOutHelperIsKilledWithDescendantIgnoringTerm", reviewFix.testTimedOutHelperIsKilledWithDescendantIgnoringTerm),
+    ("testKillTreeReachesDescendantAfterParentExited", reviewFix.testKillTreeReachesDescendantAfterParentExited),
+    ("testCursorStateCopiedOnlyWhenLocked", reviewFix.testCursorStateCopiedOnlyWhenLocked),
+    ("testCursorAgentHostOverrideIsCustomRoot", reviewFix.testCursorAgentHostOverrideIsCustomRoot),
+])
+
 finishTestRun()

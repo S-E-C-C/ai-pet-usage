@@ -437,7 +437,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         """
         let scopedFile = dir.appendingPathComponent("scoped.json")
         try scopedPayload.data(using: .utf8)!.write(to: scopedFile)
-        let scoped = ClaudeCodeAdapter.readModelScopedLimits(from: [scopedFile])
+        let scoped = ClaudeCodeAdapter.readModelScopedLimits(from: [scopedFile], now: Date(timeIntervalSince1970: 1_789_000_000))
         XCTAssertEqual(scoped.count, 1)
         XCTAssertEqual(scoped[0].displayName, "Fable")
         XCTAssertEqual(scoped[0].usedPercent, 38.5, accuracy: 0.0001)
@@ -3208,11 +3208,11 @@ final class CursorIdeAdapterTests: XCTestCase {
     }
 
     func testDaemonMarkIsDroppedOnlyWhenBothInodesDifferKnown() {
-        XCTAssertTrue(CursorIdeAdapter.daemonMarkStillApplies(savedInode: nil, currentInode: "1"))
-        XCTAssertTrue(CursorIdeAdapter.daemonMarkStillApplies(savedInode: "1", currentInode: nil),
+        XCTAssertTrue(CursorIdeAdapter.markStillApplies(savedInode: nil, currentInode: "1"))
+        XCTAssertTrue(CursorIdeAdapter.markStillApplies(savedInode: "1", currentInode: nil),
                       "an unreadable inode is unknown, not a new file")
-        XCTAssertTrue(CursorIdeAdapter.daemonMarkStillApplies(savedInode: "1", currentInode: "1"))
-        XCTAssertFalse(CursorIdeAdapter.daemonMarkStillApplies(savedInode: "1", currentInode: "2"))
+        XCTAssertTrue(CursorIdeAdapter.markStillApplies(savedInode: "1", currentInode: "1"))
+        XCTAssertFalse(CursorIdeAdapter.markStillApplies(savedInode: "1", currentInode: "2"))
     }
 
     func testMoltenUnreadableTokenLinesCountAsParseErrors() throws {
@@ -3248,7 +3248,7 @@ final class CursorIdeAdapterTests: XCTestCase {
     }
 
     func testStructuredIdsDoNotDependOnScanState() throws {
-        // Ids come from the file name and offset only, so a re-read with lost scan state (or a full reindex)
+        // Ids come from the file name, line time and offset only, so a re-read with lost scan state (or a full reindex)
         // reproduces the ids the ledger already holds and the ledger drops the repeats.
         let root = try writeLog(lines: [
             tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1),
@@ -3259,13 +3259,13 @@ final class CursorIdeAdapterTests: XCTestCase {
         let stem = log.deletingPathExtension().lastPathComponent
         let (r1, s1) = try adapter.refreshUsage(state: ScanState())
         let second = r1.events.map(\.id)[1]
-        XCTAssertEqual(r1.events.map(\.id), ["cu:\(stem):0", second])
+        XCTAssertEqual(r1.events.map(\.id), ["cu:\(stem):20261205070000000:0", second])
         XCTAssertTrue(second.hasPrefix("cu:\(stem):"))
         let (r2, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(r2.events.map(\.id), r1.events.map(\.id), "lost scan state must not change ids")
         try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1) + "\n").data(using: .utf8)!.write(to: log)
         let (r3, _) = try adapter.refreshUsage(state: s1)
-        XCTAssertEqual(r3.events.map(\.id), ["cu:\(stem):0"], "a surviving line keeps its id after a shrink re-read")
+        XCTAssertEqual(r3.events.map(\.id), ["cu:\(stem):20261205070000000:0"], "a surviving line keeps its id after a shrink re-read")
     }
 
     func testAgentHostMetaIgnoresKeysInsideQuotedValues() {

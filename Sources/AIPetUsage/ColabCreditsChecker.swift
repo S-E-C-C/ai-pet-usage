@@ -46,7 +46,7 @@ final class ColabCreditsChecker {
         let presence: SourcePresence
         if !enabled {
             presence = .disabled
-        } else if ColabCreditsFetcher.resolveColabBinary() == nil {
+        } else if status.lastOutcome == .cliMissing {   // never look the binary up here: main actor, every refresh
             presence = .unavailable(.notInstalled)
         } else if status.lastOutcome == .notLoggedIn || status.lastOutcome == .authFailed {
             presence = .unavailable(.notLoggedIn)

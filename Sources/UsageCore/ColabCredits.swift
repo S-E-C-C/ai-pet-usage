@@ -102,7 +102,7 @@ public enum ColabCreditsEngine {
     private static func firstInteger(afterLabel line: String, suffix: String?) -> Int? {
         guard let d = firstNumber(afterLabel: line, suffix: suffix) else { return nil }
         guard d.isFinite, d >= 0, d.rounded() == d else { return nil }
-        return Int(d)
+        return Int(exactly: d)
     }
 }
 
@@ -127,21 +127,35 @@ public enum ColabCreditsFetcher {
     }
 
     /// GUI apps inherit a minimal `PATH`; login-shell `command -v` matches Terminal.
-    private static func whichViaLoginShell(_ name: String) -> URL? {
+    /// A login profile can hang or print a lot: output is drained while it runs, and it is killed after `timeout`.
+    static func whichViaLoginShell(_ name: String, shell: URL = URL(fileURLWithPath: "/bin/zsh"),
+                                   timeout: TimeInterval = 5) -> URL? {
         guard name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
             return nil
         }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.executableURL = shell
         proc.arguments = ["-l", "-c", "command -v \(name)"]
         let out = Pipe()
         proc.standardOutput = out
         proc.standardError = FileHandle.nullDevice
+        let collected = CollectedOutput(maxBytes: 4096)
+        let reader = out.fileHandleForReading
+        reader.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty { handle.readabilityHandler = nil; collected.finish() } else { collected.append(chunk) }
+        }
+        defer { reader.readabilityHandler = nil }
+        let exited = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in exited.signal() }
         guard (try? proc.run()) != nil else { return nil }
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        guard let line = String(data: data, encoding: .utf8)?
+        guard exited.wait(timeout: .now() + timeout) == .success else {
+            proc.killTree()
+            return nil
+        }
+        _ = collected.eof.wait(timeout: .now() + 1)
+        guard proc.terminationStatus == 0, !collected.didOverflow else { return nil }
+        guard let line = String(data: collected.snapshot(), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               line.hasPrefix("/"), line.count < 512 else { return nil }
         return URL(fileURLWithPath: line)
@@ -202,7 +216,7 @@ public enum ColabCreditsFetcher {
         try proc.run()
         let deadline = DispatchTime.now() + .seconds(25)
         if exited.wait(timeout: deadline) == .timedOut {
-            proc.terminate()
+            proc.killTree()
             throw NSError(domain: "ColabCreditsFetcher", code: -1)
         }
         let drainDeadline = min(deadline, DispatchTime.now() + .seconds(2))
@@ -250,6 +264,19 @@ public enum ColabCreditsFetcher {
             if first { eof.signal() }
         }
         func snapshot() -> Data { lock.lock(); defer { lock.unlock() }; return data }
+    }
+}
+
+extension Process {
+    /// SIGKILL a timed-out child together with its descendants (Foundation starts each child as its own process
+    /// group). Call it right at the timeout; no SIGTERM first, since a descendant that ignores it would outlive a
+    /// parent that obeys it. The child may have exited just before the call: its group is then still signalled,
+    /// because descendants can be left in it. An empty group is a harmless ESRCH.
+    func killTree() {
+        let pid = processIdentifier
+        guard pid > 1 else { return }                   // never launched
+        let group = getpgid(pid)                        // -1 once the child has exited
+        if group == pid || group == -1 { kill(-pid, SIGKILL) } else { kill(pid, SIGKILL) }
     }
 }
 

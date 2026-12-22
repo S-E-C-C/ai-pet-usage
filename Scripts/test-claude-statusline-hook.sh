@@ -185,6 +185,17 @@ assert d["model_scoped"][0]["used_percentage"] == 41
 PYEOF
 then ok "T04c nested model_scoped + account windows"; else bad "T04c nested" "$(cat "$LANDED")"; fi
 
+# ---- 4d. carried model_scoped: an ended window is dropped, a live one is kept ----
+sandbox
+landed
+mkdir -p "$DATA_DIR"
+printf '%s' '{"schema_version":1,"captured_at":"2026-01-15T00:00:00Z","rate_limits":{"seven_day":{"used_percentage":1}},"model_scoped":[{"display_name":"Fable","used_percentage":97,"resets_at":1768000000},{"display_name":"Live","used_percentage":41,"resets_at":4102444800}]}' > "$LANDED"
+printf '%s' '{"rate_limits":{"five_hour":{"used_percentage":3},"seven_day":{"used_percentage":4}}}' > "$SB/payload-carry.json"
+run_hook "$SB/payload-carry.json"
+assert_status "T04d carry exit 0" 0
+assert_out_is "T04d ended window not shown" '🐾 Claude · 5h 3% · wk 4% · Live 41%'
+if grep -q 'Fable' "$LANDED"; then bad "T04d ended window not carried" "$(cat "$LANDED")"; else ok "T04d ended window not carried"; fi
+
 # ---- 5. wrap:stdin byte-identical(無尾端換行;\n\n 結尾) ------------------
 sandbox; write_full_payload
 make_stub "$SB/stub.sh"

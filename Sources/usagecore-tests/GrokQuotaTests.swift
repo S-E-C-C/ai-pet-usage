@@ -307,9 +307,9 @@ final class GrokQuotaTests: XCTestCase {
             fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
             weekly: LimitWindowState(windowMinutes: 10_080, confidence: .unknown),
             todayActivityPercent: 33)
-        let snap = GrokQuotaSnapshot(usedPercent: 12, periodStart: nil, periodEnd: now,
+        let snap = GrokQuotaSnapshot(usedPercent: 12, periodStart: nil, periodEnd: now.addingTimeInterval(3600),
                                       planName: "SuperGrok", fetchedAt: now)
-        let merged = GrokChromeDisplay.normalizeLimitState(base, officialQuota: snap)
+        let merged = GrokChromeDisplay.normalizeLimitState(base, officialQuota: snap, now: now)
         XCTAssertNil(merged.fiveHour.usedPercent)
         XCTAssertEqual(merged.weekly.usedPercent, 12)
         XCTAssertNil(merged.todayActivityPercent)

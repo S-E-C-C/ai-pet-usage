@@ -19,6 +19,8 @@ public struct CursorIdeAdapter: ProviderAdapter {
     private let candidateRoots: [URL]
     private let agentHostLogFile: URL?
     private let listingCache: FileListingCache
+    /// Test seam: runs after a file's inode is read and before the file is opened.
+    var beforeScan: (@Sendable (URL) -> Void)?
 
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -77,16 +79,12 @@ public struct CursorIdeAdapter: ProviderAdapter {
     }
 
     static func builtinRoots(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [(url: URL, label: String)] {
-        let agentURL = defaultAgentHostLogURL(home: home)
-        let agentLabel: String = {
-            if let custom = ProcessInfo.processInfo.environment["CURSOR_AGENT_HOST_LOG"],
-               !custom.isEmpty { return custom }
-            return "~/.grok/agent-host-daemon/daemon.log"
-        }()
+        // Fixed paths only: a `CURSOR_AGENT_HOST_LOG` override is a custom root, so its raw path stays hidden.
         return [
             (home.appendingPathComponent("Library/Application Support/Cursor/logs", isDirectory: true),
              "~/Library/Application Support/Cursor/logs"),
-            (agentURL, agentLabel),
+            (home.appendingPathComponent(".grok/agent-host-daemon/daemon.log", isDirectory: false),
+             "~/.grok/agent-host-daemon/daemon.log"),
         ]
     }
 
@@ -166,17 +164,42 @@ public struct CursorIdeAdapter: ProviderAdapter {
         let decoder = JSONDecoder()
 
         if !roots.isEmpty {
+            // Rotation renames files, so a mark is also found by the inode it was saved for.
+            let marksByInode = Dictionary(state.files.compactMap { path, mark in
+                mark.context?["inode"].map { ($0, (path: path, mark: mark)) }
+            }, uniquingKeysWith: { first, _ in first })
             for root in roots {
                 let files = structuredLogFiles(under: root)
                 structuredFileCount += files.count
-                for (url, size) in files {
+                // Oldest part first (`X.2.log`, `X.1.log`, `X.log`): the workspace is logged once, at startup, so each
+                // part starts with the context the older part ended with.
+                var streamContext: [String: [String: String]] = [:]
+                let parts = files.map { (url: $0.url, size: $0.size, part: Self.rotationPart(of: $0.url)) }
+                    .sorted { $0.part.number > $1.part.number }
+                for (url, size, part) in parts {
                     let key = url.path
-                    let mark = state.files[key]
-                    if let mark, mark.size == size, mark.offset == size { continue }
+                    let inode = Self.inode(of: url)
+                    var saved = state.files[key]
+                    // Rotation puts another file at this path: use the mark of the file itself, not of the path.
+                    if saved == nil || !Self.markStillApplies(savedInode: saved?.context?["inode"], currentInode: inode) {
+                        saved = inode.flatMap { marksByInode[$0] }
+                            .flatMap { Self.rotationPart(of: URL(fileURLWithPath: $0.path)).stream == part.stream ? $0.mark : nil }
+                    }
+                    let mark = saved
+                    if var unchanged = mark, unchanged.size == size, unchanged.offset == size {
+                        // Nothing new to read; still record the path and the inode for the next rotation.
+                        if let inode { unchanged.context = (unchanged.context ?? [:]).merging(["inode": inode]) { $1 } }
+                        newState.files[key] = unchanged
+                        streamContext[part.stream] = unchanged.context
+                        continue
+                    }
                     scanned += 1
 
-                    var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
+                    let resumes = mark.map { $0.offset <= size } ?? false
+                    var ctx = FileContext(from: resumes ? mark?.context : streamContext[part.stream])
                     let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                    let eventsBefore = events.count, errorsBefore = parseErrors
+                    beforeScan?(url)
                     do {
                         let newOffset = try StructuredLogScanner.scan(
                             url: url, from: startOffset,
@@ -184,7 +207,18 @@ public struct CursorIdeAdapter: ProviderAdapter {
                         ) { hit in
                             Self.handleStructuredLine(hit, decoder: decoder, sourcePath: url.path, ctx: &ctx, events: &events, parseErrors: &parseErrors)
                         }
-                        newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                        // Rotated between reading the inode and opening the path: the offset belongs to another file.
+                        // Drop this read and keep the old mark; the next refresh reads both files.
+                        guard Self.inode(of: url) == inode else {
+                            events.removeSubrange(eventsBefore...)
+                            parseErrors = errorsBefore
+                            complete = false
+                            continue
+                        }
+                        var context = ctx.serialized()
+                        if let keep = Self.inodeToStore(current: inode, saved: mark?.context?["inode"]) { context["inode"] = keep }
+                        newState.files[key] = FileScanMark(offset: newOffset, size: size, context: context)
+                        streamContext[part.stream] = context
                     } catch {
                         parseErrors += 1
                         complete = false
@@ -207,7 +241,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
             // A rotated/replaced log is a new file (new inode): its saved offset means nothing, read it from 0.
             let inode = (attrs?[.systemFileNumber] as? NSNumber).map { String($0.uint64Value) }
             let savedInode = state.files[key]?.context?["inode"]
-            let mark = Self.daemonMarkStillApplies(savedInode: savedInode, currentInode: inode) ? state.files[key] : nil
+            let mark = Self.markStillApplies(savedInode: savedInode, currentInode: inode) ? state.files[key] : nil
             if attrs == nil {
                 parseErrors += 1
                 complete = false
@@ -221,6 +255,8 @@ public struct CursorIdeAdapter: ProviderAdapter {
                 scanned += 1
                 var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
                 let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                beforeScan?(hostURL)
+                // No inode re-check here: a mark saved under the replaced file's inode is dropped next time.
                 do {
                     let newOffset = try StructuredLogScanner.scan(
                         url: hostURL, from: startOffset,
@@ -248,18 +284,34 @@ public struct CursorIdeAdapter: ProviderAdapter {
                 newState)
     }
 
-    /// `cu:<file stem>:<byte offset>`: depends only on the file, never on scan state, so any re-read reproduces
-    /// the ids the ledger already holds. Cursor's log names carry a timestamp and random suffix, so stems are unique.
-    static func structuredEventId(sourcePath: String, byteOffset: Int64) -> String {
-        let stem = URL(fileURLWithPath: sourcePath).deletingPathExtension().lastPathComponent
-        return "cu:\(stem):\(byteOffset)"
+    /// `cu:<file stem>:<line time>:<byte offset>`: depends only on the line and its file, never on scan state, so any
+    /// re-read reproduces the ids the ledger already holds. Cursor rotates `X.log` to `X.1.log` at about 5 MB, so the
+    /// rotation number is left out of the stem, and the line's own time tells the new file's offsets from the old
+    /// one's. The time is the logged text, not an instant: those stamps are local, and a time-zone change must not
+    /// change the id. There is no migration from the earlier `cu:<stem>:<offset>` ids: this adapter has not been in a
+    /// release, and re-reading old marks to convert them would count those requests twice.
+    static func structuredEventId(sourcePath: String, lineTime: String, byteOffset: Int64) -> String {
+        let stem = URL(fileURLWithPath: rotationPart(of: URL(fileURLWithPath: sourcePath)).stream).lastPathComponent
+        return "cu:\(stem):\(lineTime.filter(\.isNumber)):\(byteOffset)"
+    }
+
+    /// `…/X.2.log` → (`…/X`, 2); the live `…/X.log` → (`…/X`, 0).
+    static func rotationPart(of url: URL) -> (stream: String, number: Int) {
+        let base = url.deletingPathExtension()
+        guard let number = Int(base.pathExtension), (0..<1000).contains(number) else { return (base.path, 0) }
+        return (base.deletingPathExtension().path, number)
     }
 
     /// Keep the last known inode when the current one cannot be read.
     static func inodeToStore(current: String?, saved: String?) -> String? { current ?? saved }
 
-    /// A saved daemon.log mark is discarded only when both inodes are known and differ.
-    static func daemonMarkStillApplies(savedInode: String?, currentInode: String?) -> Bool {
+    static func inode(of url: URL) -> String? {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? NSNumber)
+            .map { String($0.uint64Value) }
+    }
+
+    /// A saved mark is discarded only when both inodes are known and differ.
+    static func markStillApplies(savedInode: String?, currentInode: String?) -> Bool {
         guard let savedInode, let currentInode else { return true }
         return savedInode == currentInode
     }
@@ -349,7 +401,8 @@ public struct CursorIdeAdapter: ProviderAdapter {
             return
         }
         emitRequest(meta: meta, timestamp: ts, sourcePath: sourcePath, sourceKind: "cursor-structured-log",
-                    id: structuredEventId(sourcePath: sourcePath, byteOffset: hit.byteOffset),
+                    id: structuredEventId(sourcePath: sourcePath, lineTime: String(decoding: hit.data.prefix(23), as: UTF8.self),
+                                          byteOffset: hit.byteOffset),
                     ctx: &ctx, events: &events)
     }
 

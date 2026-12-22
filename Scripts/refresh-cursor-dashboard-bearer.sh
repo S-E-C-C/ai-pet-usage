@@ -71,7 +71,7 @@ fetch_status() {
   QUOTA_CHECK_JSON="$body"
   chmod 600 "$QUOTA_HDR" "$body"
   printf 'Authorization: Bearer %s\n' "$token" >"$QUOTA_HDR"
-  CURSOR_QUOTA_HTTP_CODE="$(curl -sS -o "$body" -w '%{http_code}' -X POST "$ENDPOINT" \
+  CURSOR_QUOTA_HTTP_CODE="$(curl -q -sS -o "$body" -w '%{http_code}' -X POST "$ENDPOINT" \
     -H @"$QUOTA_HDR" \
     -H 'Content-Type: application/json' \
     -d '{}')"

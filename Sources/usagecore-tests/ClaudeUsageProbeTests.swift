@@ -127,7 +127,7 @@ final class ClaudeUsageProbeTests: XCTestCase {
          "model_scoped":[{"display_name":"Fable","used_percentage":41,"observed_at":"2026-11-15T23:36:35Z"}]}
         """.utf8).write(to: hook)
 
-        let scoped = ClaudeCodeAdapter.readModelScopedLimits(from: [hook, probe])
+        let scoped = ClaudeCodeAdapter.readModelScopedLimits(from: [hook, probe], now: date("2026-11-16T03:00:00Z"))
         XCTAssertEqual(scoped.count, 1)
         XCTAssertEqual(scoped.first?.usedPercent, 42, "probe's Fable is newer than the carried hook entry")
         XCTAssertEqual(scoped.first?.observedAt, probeAt)

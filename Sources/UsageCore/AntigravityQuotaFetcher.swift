@@ -192,7 +192,7 @@ public enum AntigravityQuotaFetcher {
         try proc.run()
         let deadline = DispatchTime.now() + .seconds(20)
         if exited.wait(timeout: deadline) == .timedOut {
-            proc.terminate()
+            proc.killTree()
             throw CocoaError(.userCancelled, userInfo: [NSLocalizedDescriptionKey: "agy /usage timed out"])
         }
         // Child exited: give the pipe a moment to reach EOF; a descendant holding it open must not stall us.
