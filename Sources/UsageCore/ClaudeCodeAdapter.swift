@@ -111,6 +111,9 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         var parseErrors = 0
         var scanned = 0
         var complete = true   // 契約 E:列舉或任一檔內容讀取失敗 → 不完整(不得取代切片)
+        // Claude Code writes one line per content block, repeating the message's id and usage. Keep the first,
+        // as the ledger does on append; repeats would make the Full Reindex gate refuse the whole scan.
+        var seenIDs = Set<String>()
 
         for root in roots {
             let listing = listingCache.lookup(root: root)
@@ -132,7 +135,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                             parseErrors += 1
                             return
                         }
-                        if let event = Self.parseAssistantLine(line, sourcePath: url.path) {
+                        if let event = Self.parseAssistantLine(line, sourcePath: url.path),
+                           seenIDs.insert(event.id).inserted {
                             events.append(event)
                         }
                     }

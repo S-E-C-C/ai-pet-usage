@@ -20,6 +20,8 @@ final class AppModel {
     private(set) var treatsAvailable = 0
     private(set) var refreshing = false
     private(set) var reindexing = false
+    /// Result of the last Full Reindex, one line per provider (Settings → Data & Privacy).
+    private(set) var reindexSummary: [String] = []
 
     // Projects 頁狀態(Usage-M3 B:區間選擇為值型別 `RangeSelection`;Projects 與 Models **各持一份**,互不共享)
     var projectsRange = RangeSelection()
@@ -550,6 +552,7 @@ final class AppModel {
 
     func fullReindex() async {
         reindexing = true
+        reindexSummary = []
         defer { reindexing = false }
         let needTodayChrome = dashboardWindowOpen && dashboardVisibleTab == .today
         let outcome = await coordinator.refresh(fullReindex: true, todayChrome: needTodayChrome)
@@ -565,6 +568,8 @@ final class AppModel {
         // 不處理:重建是重放,不該觸發慶祝/通知。
         syncPetAfterDashboard()
         publishWidgetSnapshot()
+        reindexSummary = ReindexSummary.lines(outcomes: outcome.providerOutcomes, skipped: outcome.skipped,
+                                              name: providerName)
         if dashboardWindowOpen {
             await reloadVisibleDashboardTab()
         }

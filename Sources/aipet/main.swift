@@ -183,6 +183,11 @@ Task {
         // 回傳**文件化、可區分**的非零狀態(exit 3;1=export 失敗、2=install-hook 用法)。
         // 輸出僅 count-only(細節在 data-quality notes 的固定樣板)。
         if command == "reindex", mutating {
+            if let outcome = outcomeForExit {
+                let names = Dictionary(dash.snapshots.map { ($0.providerId, $0.displayName) }, uniquingKeysWith: { a, _ in a })
+                ReindexSummary.lines(outcomes: outcome.providerOutcomes, skipped: outcome.skipped) { names[$0] ?? $0 }
+                    .forEach { print($0) }
+            }
             let blocked = outcomeForExit?.providerOutcomes.values.filter {
                 if case .preservedHistoryMismatch = $0 { return true } else { return false }
             }.count ?? 0

@@ -311,7 +311,8 @@ version) live in macOS **UserDefaults**; the optional scheduled export writes a 
 `~/Library/LaunchAgents/` and reports to the folder you chose; launch-at-login is system-managed.
 
 **Resetting / deleting local data.** There is no one-click "erase everything" control today (Settings →
-Data & Privacy has **Full Reindex**, which *rebuilds* the ledger from your logs — it is not an erase). To
+Data & Privacy has **Full Reindex**, which *rebuilds* the ledger from your logs — it is not an erase, and it keeps a
+provider's saved history as it is when that provider's logs no longer contain all of it). To
 delete app data manually: **quit the app**, then remove `~/Library/Application Support/AIPetUsage/`.
 Caveats:
 - Deleting the folder also removes `settings.json`, so the app's own settings return to defaults — including

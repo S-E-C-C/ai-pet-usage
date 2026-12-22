@@ -1754,4 +1754,11 @@ runSuite("HuntAdapterTests", [
     ("testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale", huntAdapter.testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale),
 ])
 
+let reindexSummary = ReindexSummaryTests()
+runSuite("ReindexSummaryTests", [
+    ("testClaudeRepeatedLinesBecomeOneEvent", reindexSummary.testClaudeRepeatedLinesBecomeOneEvent),
+    ("testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone", reindexSummary.testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone),
+    ("testSummaryWording", reindexSummary.testSummaryWording),
+])
+
 finishTestRun()
