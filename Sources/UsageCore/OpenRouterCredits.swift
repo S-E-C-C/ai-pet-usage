@@ -218,7 +218,7 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
 
             guard hasCredits else {
                 // 有官方回應但沒有預付額度:固定字句,絕不渲染「$0.00 left of $0」。
-                // 這是成功取得的資料 → 泡泡用量頁照樣呈現(R2 codex F4)。
+                // 這是成功取得的資料 → 用量頁照樣呈現(R2 codex F4)。
                 return Presentation(
                     primary: "no prepaid credits", detail: nil, age: ageText, stale: stale,
                     barFraction: nil,

@@ -15,9 +15,6 @@ final class AppModel {
     private(set) var sourceStatuses: [DataSourceStatus] = []
     private(set) var settings: AppSettings
     private(set) var refreshing = false
-    private(set) var reindexing = false
-    /// Result of the last Full Reindex, one line per provider (Settings → Data & Privacy).
-    private(set) var reindexSummary: [String] = []
 
     // Projects 頁狀態(Usage-M3 B:區間選擇為值型別 `RangeSelection`;Projects 與 Models **各持一份**,互不共享)
     var projectsRange = RangeSelection()
@@ -37,7 +34,9 @@ final class AppModel {
     /// Dashboard 視窗是否開啟(DashboardRoot onAppear/onDisappear 維護)。
     /// 關閉時 refreshNow 不重算 Projects/Trends 聚合 —— FSEvents 高頻刷新下,
     /// 沒人看的 All-time 聚合是 CPU / RSS 高水位的主要來源(2026-08-08 效能修正)。
-    private(set) var dashboardWindowOpen = false
+    private var dashboardWindowOpen: Bool { openDashboards > 0 }
+    /// Counted, not a flag: after a font or colour change the rebuilt view appears before the old one disappears.
+    private var openDashboards = 0
     /// 當前可見分頁(僅 onChange 更新 —— 不掛在 DashboardRoot.body 以免 RAM-P0 TabView 洩漏)。
     private(set) var dashboardVisibleTab: DashboardTab = .today
 
@@ -66,8 +65,18 @@ final class AppModel {
     private var settingsPushTask: Task<Void, Never>?
     /// FSEvents 檔案監看:provider 記錄變更即 refresh(取代 45s 輪詢);nil = 未啟用/建立失敗。
     private var fileWatcher: FileWatcher?
-    /// refresh 進行中又有新變更 → 記錄待處理,跑完再補一次(coalesce 檔案事件突發)。
-    private var refreshPending = false
+    /// refresh 進行中又有新變更 → 記錄待處理的 provider,跑完再補一次(coalesce 檔案事件突發)。nil = 沒有。
+    private var pendingRefresh: RefreshScope?
+    /// Skipped because another process was refreshing; read with the next refresh.
+    private var missedRefresh: RefreshScope?
+    private enum RefreshScope {
+        case all, only(Set<String>)
+        func union(_ other: RefreshScope?) -> RefreshScope {
+            guard let other else { return self }
+            if case .only(let a) = self, case .only(let b) = other { return .only(a.union(b)) }
+            return .all
+        }
+    }
     /// 是否所有已啟用的 provider 都已監看到記錄目錄。false 時維持快速輪詢以儘快發現新目錄,
     /// 全部鎖定後才切到 300s 慢速 fallback。
     private var allProviderRootsWatched = false
@@ -137,6 +146,7 @@ final class AppModel {
         if ScheduledReportManager.available { applyScheduledExport() }
         // 初次刷新 → 啟動 FSEvents 檔案監看 → 慢速 fallback 迴圈(補漏事件 + 撿後來出現的目錄)。
         refreshLoop = Task { [weak self] in
+            await self?.showStoredNumbers()
             await self?.refreshNow()
             await self?.startFileWatching()
             S1FootprintReporter.scheduleAfterInitialRefresh()
@@ -159,11 +169,11 @@ final class AppModel {
         let plan = await coordinator.watchPlan()
         allProviderRootsWatched = plan.allEnabledRootsWatched
         if fileWatcher == nil {
-            fileWatcher = FileWatcher(debounce: 1.0) { [weak self] in
-                Task { @MainActor in await self?.refreshNow() }
+            fileWatcher = FileWatcher(debounce: 1.0) { [weak self] providers in
+                Task { @MainActor in await self?.refreshNow(only: providers) }
             }
         }
-        fileWatcher?.start(dirs: plan.dirs, triggers: plan.triggers)
+        fileWatcher?.start(plan)
     }
 
     /// 停止背景活動(app 終止時呼叫)。
@@ -366,7 +376,7 @@ final class AppModel {
         await coordinator.setCodexOfficialReadings(readings)   // 成功 = fresh 讀值;失敗/消失 = [] → fallback A
         // 跨 await 重 check:setCodexOfficialReadings 期間若 stop/停用,不得再 resurrect 一次 refresh。
         guard !codexStopped, settings.core.enabledProviders.contains("codex") else { return }
-        await refreshNow()                          // 經既有單一權威把 B 併入顯示(此輪 min-interval 自然跳過)
+        await refreshNow(only: [])                  // 經既有單一權威把 B 併入顯示;不重讀任何 log(此輪 min-interval 自然跳過)
     }
 
     // MARK: - Claude `/usage` 探針
@@ -401,26 +411,38 @@ final class AppModel {
             claudeProbeGate.finish(at: ProcessInfo.processInfo.systemUptime)
         }
         guard outcome == true, !codexStopped else { return }
-        await refreshNow()                             // 併入顯示(此輪閘的最小間隔自然跳過)
+        await refreshNow(only: ["claude-code"])        // 併入顯示(此輪閘的最小間隔自然跳過)
     }
 
-    func refreshNow() async {
+    /// The numbers saved by the last run, so the menu bar is filled at once and not only after the first scan.
+    private func showStoredNumbers() async {
+        let stored = await coordinator.dashboard(todayChrome: false)
+        guard dashboard.lastRefreshAt == nil else { return }
+        dashboard = stored
+    }
+
+    /// `only`: providers whose logs changed (nil = read all).
+    func refreshNow(only: Set<String>? = nil) async {
         requestClaudeUsageProbe()
         // Codex Source B hybrid(owner 2026-10-09):startup / FSEvents / 300s safety-net 全部匯流到此,
         // 故在此請求一次 off-hot-path 的 app-server 抓取(gate 做 single-flight + 60s 最小間隔,防 spawn
         // storm;抓取結束後自身會再呼叫一次 refreshNow 把 fresh B 併入顯示,屆時 min-interval 自然跳過)。
         requestCodexOfficialFetch()
         // 進行中又被要求 → 記錄待處理,由目前這輪跑完後補一次(coalesce 檔案事件突發)。
-        guard !refreshing else { refreshPending = true; return }
+        var scope: RefreshScope? = only.map { .only($0) } ?? .all
+        guard !refreshing else { pendingRefresh = scope?.union(pendingRefresh); return }
         refreshing = true
         defer { refreshing = false }
 
-        repeat {
-            refreshPending = false
+        while let requested = scope {
+            let current = requested.union(missedRefresh)
+            var providers: Set<String>?
+            if case .only(let changed) = current { providers = changed }
             dashboardTodayLoadSeq &+= 1   // cancel in-flight Today-tab chrome reload vs this refresh
 
             let needTodayChrome = dashboardWindowOpen && dashboardVisibleTab == .today
-            let outcome = await coordinator.refresh(todayChrome: needTodayChrome)
+            let outcome = await coordinator.refresh(only: providers, todayChrome: needTodayChrome)
+            missedRefresh = outcome.skipped ? current : nil
             if needTodayChrome {
                 dashboard = outcome.dashboard
             } else {
@@ -440,7 +462,10 @@ final class AppModel {
             if dashboardWindowOpen {
                 await reloadVisibleDashboardTab()
             }
-        } while refreshPending
+            scope = pendingRefresh
+            pendingRefresh = nil
+        }
+        malloc_zone_pressure_relief(nil, 0)   // hand memory used while scanning back to macOS
     }
 
     /// 重載寫回競態防護(xcheck r2 luna-ultra 提出、r3 luna-ultra 補強):任何兩條
@@ -455,14 +480,14 @@ final class AppModel {
 
     /// DashboardRoot onAppear:恢復分頁聚合並立即補一次(關窗期間的變更)。
     func dashboardOpened() {
-        dashboardWindowOpen = true
+        openDashboards += 1
         Task { [weak self] in
             await self?.reloadVisibleDashboardTab()
         }
     }
 
     func dashboardClosed() {
-        dashboardWindowOpen = false
+        openDashboards = max(0, openDashboards - 1)
     }
 
     /// DashboardRoot TabView selection changes only (not every FSEvents tick).
@@ -481,8 +506,6 @@ final class AppModel {
             guard seq == dashboardTodayLoadSeq else { return }
             dashboard = dash
             publishWidgetSnapshot()
-        case .limits:
-            break
         case .projects:
             await reloadProjectPage()
         case .models:
@@ -518,26 +541,6 @@ final class AppModel {
         }
         rows.append(colabCredits.dataSourceStatus())
         return rows
-    }
-
-    func fullReindex() async {
-        reindexing = true
-        reindexSummary = []
-        defer { reindexing = false }
-        let needTodayChrome = dashboardWindowOpen && dashboardVisibleTab == .today
-        let outcome = await coordinator.refresh(fullReindex: true, todayChrome: needTodayChrome)
-        if needTodayChrome {
-            dashboard = outcome.dashboard
-        } else {
-            dashboard = outcome.dashboard.preservingTodayAnalytics(from: dashboard)
-        }
-        sourceStatuses = await assembleSourceStatuses()   // F17:reindex 也要刷新健康態(xcheck f17-r1)
-        publishWidgetSnapshot()
-        reindexSummary = ReindexSummary.lines(outcomes: outcome.providerOutcomes, skipped: outcome.skipped,
-                                              name: providerName)
-        if dashboardWindowOpen {
-            await reloadVisibleDashboardTab()
-        }
     }
 
     private func publishWidgetSnapshot() {
@@ -891,14 +894,6 @@ final class AppModel {
         let combined = (parts + creditParts).joined(separator: " ")
         let usage = combined.isEmpty ? (menuBarShowsPlaceholder ? "—" : "") : combined
         return usage.isEmpty ? menuBarPetEmoji : "\(menuBarPetEmoji) \(usage)"
-    }
-
-    /// 依顯示名稱字母序的穩定排序(選單列、面板、儀表板一致;spec §5)。
-    var orderedLimitStates: [ProviderLimitState] {
-        dashboard.limitStates.sorted {
-            ProviderBrands.brand(for: $0.providerId).displayName.lowercased() <
-            ProviderBrands.brand(for: $1.providerId).displayName.lowercased()
-        }
     }
 
     /// Expanded limit rows before the user's menu-bar / ring selection filter.

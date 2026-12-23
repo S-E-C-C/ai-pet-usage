@@ -11,41 +11,21 @@ final class ColabCreditsChecker {
     /// Called after status changes so the menu widget snapshot can refresh.
     var onDidUpdate: (() -> Void)?
 
-    private var enabled = false
-    private var gate = OpenRouterFetchGate()
-    private var loopTask: Task<Void, Never>?
-    private var manualFetchTask: Task<Void, Never>?
-    private static let pollInterval: TimeInterval = 15 * 60
+    private let loop = CheckerLoop()
+
+    init() { loop.fetch = { [weak self] _, isCurrent in await self?.fetch(isCurrent) } }
 
     func setEnabled(_ on: Bool) {
-        guard on != enabled else { return }
-        enabled = on
-        gate.bumpGeneration()
-        loopTask?.cancel()
-        loopTask = nil
-        manualFetchTask?.cancel()
-        manualFetchTask = nil
-        if on {
-            loopTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    await self?.fetchNow()
-                    try? await Task.sleep(nanoseconds: UInt64(Self.pollInterval * 1_000_000_000))
-                }
-            }
-        } else {
-            status = ColabCreditsStatus()
-            onDidUpdate?()
-        }
+        guard loop.setEnabled(on), !on else { return }
+        status = ColabCreditsStatus()
+        onDidUpdate?()
     }
 
-    func refreshNow() {
-        guard enabled, let token = gate.tryBegin() else { return }
-        manualFetchTask = Task { await self.fetchNow(claimed: token) }
-    }
+    func refreshNow() { loop.refreshNow() }
 
     func dataSourceStatus(now: Date = Date()) -> DataSourceStatus {
         let presence: SourcePresence
-        if !enabled {
+        if !loop.enabled {
             presence = .disabled
         } else if status.lastOutcome == .cliMissing {   // never look the binary up here: main actor, every refresh
             presence = .unavailable(.notInstalled)
@@ -54,14 +34,14 @@ final class ColabCreditsChecker {
         } else {
             presence = .active
         }
-        let window = Self.pollInterval
+        let window = CheckerLoop.interval
         let lastOk = status.snapshot?.fetchedAt
         let stale = Freshness.assessObservation(lastObservedOk: lastOk, window: window,
                                                 currentlyStale: false, now: now)
         let health: SourceHealth = {
-            guard enabled, presence == .active else { return stale.isStale ? .stale : .ok }
+            guard loop.enabled, presence == .active else { return stale.isStale ? .stale : .ok }
             switch status.lastOutcome {
-            case .none: return status.snapshot == nil ? .ok : .ok
+            case .none: return .ok
             case .success: return stale.isStale ? .stale : .ok
             case .timedOut, .networkError, .badReply: return .transientError
             default: return stale.isStale ? .stale : .ok
@@ -77,33 +57,17 @@ final class ColabCreditsChecker {
             recoveryAction: HealthDisplay.recovery(for: health, presence: presence, cli: "colab"))
     }
 
-    private func fetchNow(claimed: Int? = nil) async {
-        let token: Int
-        if let claimed {
-            token = claimed
-        } else {
-            guard enabled, let t = gate.tryBegin() else { return }
-            token = t
-        }
-        defer { gate.end(token) }
-        guard enabled, gate.shouldCommit(token), !Task.isCancelled else { return }
+    private func fetch(_ isCurrent: @escaping @MainActor () -> Bool) async {
         let attemptAt = Date()
-        let outcome = await Task.detached(priority: .utility) {
-            ColabCreditsFetcher.fetch(now: attemptAt)
-        }.value
-        guard !Task.isCancelled, enabled, gate.shouldCommit(token) else { return }
-        var next = status
-        next.lastAttemptAt = attemptAt
-        next.lastOutcome = outcome
+        let outcome = await Task.detached(priority: .utility) { ColabCreditsFetcher.fetch(now: attemptAt) }.value
+        guard isCurrent() else { return }
+        status.lastAttemptAt = attemptAt
+        status.lastOutcome = outcome
         switch outcome {
-        case .success(let snap):
-            next.snapshot = snap
-        case .notLoggedIn, .authFailed, .cliMissing:
-            next.snapshot = nil
-        case .badReply, .timedOut, .networkError:
-            break
+        case .success(let snap): status.snapshot = snap
+        case .notLoggedIn, .authFailed, .cliMissing: status.snapshot = nil
+        case .badReply, .timedOut, .networkError: break
         }
-        status = next
         onDidUpdate?()
     }
 }

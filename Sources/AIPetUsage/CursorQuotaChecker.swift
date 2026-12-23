@@ -18,16 +18,12 @@ final class CursorQuotaChecker {
 
     var onDidUpdate: (() -> Void)?
 
-    private var enabled = false
+    private let loop = CheckerLoop()
+    @ObservationIgnored private lazy var session = CheckerFetch.makeSession()
     private var bearerFilePath: String?
-    private var gate = OpenRouterFetchGate()
-    private var loopTask: Task<Void, Never>?
-    private var manualFetchTask: Task<Void, Never>?
     private var machine = SourceHealthMachine.State()
-    private var rateLimitedUntil: Date?
-    private static let pollInterval: TimeInterval = 15 * 60
 
-    private let session = CheckerFetch.makeSession()
+    init() { loop.fetch = { [weak self] _, isCurrent in await self?.fetch(isCurrent) } }
 
     func setBearerFilePath(_ path: String?) {
         let t = path?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -35,41 +31,20 @@ final class CursorQuotaChecker {
         guard next != bearerFilePath else { return }
         bearerFilePath = next
         // Another file can mean another account: drop its numbers and any fetch still running for it.
-        gate.bumpGeneration()
-        manualFetchTask?.cancel()
-        manualFetchTask = nil
-        status = Status()
-        machine = SourceHealthMachine.State()
-        rateLimitedUntil = nil
-        onDidUpdate?()
+        loop.accountChanged()
+        clear()
     }
 
     func setEnabled(_ on: Bool) {
-        guard on != enabled else { return }
-        enabled = on
-        gate.bumpGeneration()
-        loopTask?.cancel()
-        loopTask = nil
-        manualFetchTask?.cancel()
-        manualFetchTask = nil
-        if on {
-            loopTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    await self?.fetchNow()
-                    try? await Task.sleep(nanoseconds: UInt64(Self.pollInterval * 1_000_000_000))
-                }
-            }
-        } else {
-            status = Status()
-            machine = SourceHealthMachine.State()
-            rateLimitedUntil = nil
-            onDidUpdate?()
-        }
+        if loop.setEnabled(on), !on { clear() }
     }
 
-    func refreshNow() {
-        guard enabled, let token = gate.tryBegin() else { return }
-        manualFetchTask = Task { await self.fetchNow(claimed: token) }
+    func refreshNow() { loop.refreshNow() }
+
+    private func clear() {
+        status = Status()
+        machine = SourceHealthMachine.State()
+        onDidUpdate?()
     }
 
     func dataSourceStatus(now: Date = Date()) -> DataSourceStatus {
@@ -77,10 +52,10 @@ final class CursorQuotaChecker {
             if case .noKey = status.lastOutcome { return true }
             return false
         }()
-        let presence: SourcePresence = enabled
+        let presence: SourcePresence = loop.enabled
             ? (notLoggedIn ? .unavailable(.notLoggedIn) : .active)
             : .disabled
-        let window = Self.pollInterval
+        let window = CheckerLoop.interval
         let lastOk = status.snapshot?.fetchedAt
         let stale = Freshness.assessObservation(lastObservedOk: lastOk, window: window,
                                                 currentlyStale: false, now: now)
@@ -97,43 +72,27 @@ final class CursorQuotaChecker {
                 cli: "Paste a dashboard JWT into the bearer file (Settings path or default), or set CURSOR_ACCESS_TOKEN"))
     }
 
-    private func fetchNow(claimed: Int? = nil) async {
-        let token: Int
-        if let claimed {
-            token = claimed
-        } else {
-            guard enabled, let t = gate.tryBegin() else { return }
-            token = t
-        }
-        defer { gate.end(token) }
-        guard enabled, gate.shouldCommit(token), !Task.isCancelled else { return }
-        if let until = rateLimitedUntil, Date() < until { return }
-
+    private func fetch(_ isCurrent: @escaping @MainActor () -> Bool) async {
         let path = bearerFilePath
-        let key = await Task.detached(priority: .utility) {
-            CursorSessionToken.loadAccessToken(bearerFilePath: path)
-        }.value
-        guard enabled, gate.shouldCommit(token), !Task.isCancelled else { return }
+        let key = await Task.detached(priority: .utility) { CursorSessionToken.loadAccessToken(bearerFilePath: path) }.value
+        guard isCurrent() else { return }
 
         let attemptAt = Date()
-        let outcome: CursorQuotaOutcome?
+        var outcome: CursorQuotaOutcome? = .noKey
         if let key {
-            outcome = await performFetch(key: key)
-        } else {
-            outcome = .noKey
-        }
-
-        guard let outcome, !Task.isCancelled, enabled, gate.shouldCommit(token) else { return }
-        machine = SourceHealthMachine.step(machine, outcome.observationEvent)
-        if case .rateLimited(let ra) = outcome {
-            if let ra, ra.isFinite, ra > 0 {
-                rateLimitedUntil = Date().addingTimeInterval(min(ra, 4 * 3600))
-            } else {
-                rateLimitedUntil = Date().addingTimeInterval(Self.pollInterval)
+            outcome = await CheckerFetch.send(
+                CursorQuotaEngine.request(token: key, appVersion: AppVersionInfo.current.displayVersion ?? "dev"),
+                session: session, isTrusted: CursorQuotaEngine.isTrustedResponse,
+                maxBytes: CursorQuotaEngine.maxResponseBytes, badReply: .badReply, networkError: .networkError
+            ) { status, data, retryAfter in
+                let outcome = CursorQuotaEngine.parseResponse(statusCode: status, data: data, now: Date())
+                if case .rateLimited = outcome { return .rateLimited(retryAfterSeconds: retryAfter) }
+                return outcome
             }
-        } else {
-            rateLimitedUntil = nil
         }
+        guard let outcome, isCurrent() else { return }
+        machine = SourceHealthMachine.step(machine, outcome.observationEvent)
+        if case .rateLimited(let seconds) = outcome { loop.pause(retryAfterSeconds: seconds) }
 
         var next = status
         next.lastAttemptAt = attemptAt
@@ -142,53 +101,13 @@ final class CursorQuotaChecker {
         switch outcome {
         case .success(let snap):
             next.snapshot = snap
-        case .keyRejected, .noKey:
+        case .keyRejected, .noKey, .noUsageData, .schemaBreaking:
             // No JWT / expired bearer: must not keep showing last official % (OpenRouter credits uses the same rule).
-            next.snapshot = nil
-        case .noUsageData:
-            next.snapshot = nil
-        case .schemaBreaking:
             next.snapshot = nil
         case .rateLimited, .invalidBody, .endpointGone, .serverError, .badReply, .networkError:
             break
         }
         status = next
         onDidUpdate?()
-    }
-
-    private func performFetch(key: String) async -> CursorQuotaOutcome? {
-        let version = AppVersionInfo.current.displayVersion ?? "dev"
-        let request = CursorQuotaEngine.request(token: key, appVersion: version)
-        do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  CursorQuotaEngine.isTrustedResponse(url: http.url) else {
-                bytes.task.cancel()
-                return .badReply
-            }
-            if http.statusCode != 200 {
-                bytes.task.cancel()
-                var outcome = CursorQuotaEngine.parseResponse(statusCode: http.statusCode, data: Data(), now: Date())
-                if case .rateLimited = outcome {
-                    let ra = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
-                    outcome = .rateLimited(retryAfterSeconds: ra)
-                }
-                return outcome
-            }
-            guard let data = try await CheckerFetch.body(bytes, maxBytes: CursorQuotaEngine.maxResponseBytes,
-                                                         reserve: 2048) else { return .badReply }
-            var outcome = CursorQuotaEngine.parseResponse(statusCode: http.statusCode, data: data, now: Date())
-            if case .rateLimited = outcome {
-                let ra = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
-                outcome = .rateLimited(retryAfterSeconds: ra)
-            }
-            return outcome
-        } catch is CancellationError {
-            return nil
-        } catch let error as URLError where error.code == .cancelled {
-            return Task.isCancelled ? nil : .networkError
-        } catch {
-            return Task.isCancelled ? nil : .networkError
-        }
     }
 }

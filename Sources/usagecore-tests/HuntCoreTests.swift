@@ -16,60 +16,6 @@ final class HuntCoreTests: XCTestCase {
         return out
     }
 
-    private func withProvider(_ data: Data, _ provider: String) throws -> Data {
-        let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\"providerId\":\"antigravity\"",
-                                                                                with: "\"providerId\":\"\(provider)\"")
-        return Data(text.utf8)
-    }
-
-    func testLegacyProviderGatePassMissingAndChanged() throws {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let baseEvent = event("agy-1", provider: "antigravity", at: now.addingTimeInterval(-3600), input: 7)
-        let legacy = try withProvider(try raw([baseEvent]), "agy")
-        let candidate = [event("agy-1", provider: "antigravity", at: baseEvent.timestamp, input: 7)]
-
-        XCTAssertEqual(UsageCoordinator.monotonicGateDecision(baselineRaw: legacy, providerId: "antigravity",
-                                                              candidate: candidate, retentionDays: 92, now: now), .pass)
-        let missing = UsageCoordinator.monotonicGateDecision(baselineRaw: legacy, providerId: "antigravity",
-                                                             candidate: [], retentionDays: 92, now: now)
-        guard case .preserve(_, let missingCount, _, _, _) = missing else {
-            XCTAssertTrue(false, "missing legacy row must preserve"); return
-        }
-        XCTAssertEqual(missingCount, 1)
-        let changed = UsageCoordinator.monotonicGateDecision(
-            baselineRaw: legacy, providerId: "antigravity",
-            candidate: [event("agy-1", provider: "antigravity", at: baseEvent.timestamp, input: 8)],
-            retentionDays: 92, now: now)
-        guard case .preserve(_, _, let changedCount, _, _) = changed else {
-            XCTAssertTrue(false, "changed legacy row must preserve"); return
-        }
-        XCTAssertEqual(changedCount, 1)
-    }
-
-    func testLegacyProviderFileReplaceCanonicalizesAndPreservesForeignBytes() throws {
-        let dir = makeTempDir()
-        let url = dir.appendingPathComponent("ledger.jsonl")
-        let antigravity = event("shared", provider: "antigravity", input: 3)
-        let foreign = event("foreign", provider: "codex", input: 11)
-        let rawData = try withProvider(try raw([antigravity, foreign]), "agy")
-        try rawData.write(to: url)
-        let ledger = UsageLedger(fileURL: url)
-        let accepted = try ledger.replaceProviderSlice("antigravity",
-                                                       with: [event("shared", provider: "antigravity", input: 4),
-                                                              event("new", provider: "antigravity", input: 5)],
-                                                       expectedRevision: ledger.loadedRevision(), preservingRaw: rawData)
-        XCTAssertEqual(accepted, 2)
-        let disk = try Data(contentsOf: url)
-        XCTAssertFalse(String(decoding: disk, as: UTF8.self).contains("\"providerId\":\"agy\""))
-        XCTAssertEqual(disk.filter { $0 == 0x0A }.count, 3)
-        let foreignLine = Data(rawData.split(separator: 0x0A)[1])
-        XCTAssertNotNil(disk.range(of: foreignLine), "foreign raw line remains byte-for-byte")
-        let reloaded = UsageLedger(fileURL: url)
-        XCTAssertEqual(reloaded.events.filter { $0.providerId == "antigravity" }.map(\.id).sorted(), ["new", "shared"])
-        XCTAssertEqual(reloaded.events.first(where: { $0.id == "foreign" })?.tokens.input, 11)
-        XCTAssertEqual(reloaded.totals(in: DateInterval(start: .distantPast, end: .distantFuture)).total, 20)
-    }
-
     func testTrendsClampExpiredIntervalsToZero() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let dir = makeTempDir()

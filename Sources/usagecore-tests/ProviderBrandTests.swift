@@ -132,7 +132,7 @@ final class HourlyBreakdownTests: XCTestCase {
                        timestamp: date(String(format: "2026-01-15T10:%02d:00Z", minute)),
                        tokens: tokens, sourceKind: "test")
         }
-        ledger.append([
+        ledger.add([
             ev("a", minute: 5, tokens: TokenBreakdown(input: 100, output: 50, cacheRead: 1000), project: "alpha"),
             ev("b", minute: 20, tokens: TokenBreakdown(input: 10, output: 5), project: "beta"),
         ])

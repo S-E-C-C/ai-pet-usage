@@ -33,66 +33,41 @@ final class GrokQuotaChecker {
 
     var onDidUpdate: (() -> Void)?
 
-    private var enabled = false
+    private let loop = CheckerLoop()
+    @ObservationIgnored private lazy var session = CheckerFetch.makeSession()
     private var policy = GrokQuotaPolicy()
     private var wasStale = false
     /// toggle off→on = 契約「手動 re-enable」:對 persisted kill 允許一次 probe
     /// (與「重啟後自動凍結」區分;r2 P7)。
     private var pendingManualReenable = false
-    /// 429 退避(契約 §5:Retry-After 有效才 honor,cap 4h;無效 → 預設下輪)。
-    private var rateLimitedUntil: Date?
-    /// 單流 + 世代守衛(shipped 泛用純件;R2/R3 語義沿用:bump 釋放佔用、晚寫丟棄)。
-    private var gate = OpenRouterFetchGate()
-    private var loopTask: Task<Void, Never>?
-    private var manualFetchTask: Task<Void, Never>?
-    private static let pollInterval: TimeInterval = 15 * 60
-
-    private let session = CheckerFetch.makeSession()
+    init() { loop.fetch = { [weak self] isManual, isCurrent in await self?.fetch(isManual: isManual, isCurrent) } }
 
     /// 開關唯一入口。`isUserAction = false` 表示 app 啟動 bootstrap(r3 三鏡:啟動也是
     /// off→on,不得誤標成契約的「手動 re-enable」—— 否則 same-version 重啟會 probe 一次
     /// 而非凍結零外呼)。使用者按 toggle 走預設 true。冪等。
     func setEnabled(_ on: Bool, isUserAction: Bool = true) {
-        guard on != enabled else { return }
-        enabled = on
-        gate.bumpGeneration()
-        loopTask?.cancel()
-        loopTask = nil
-        manualFetchTask?.cancel()
-        manualFetchTask = nil
-        if on {
-            pendingManualReenable = isUserAction && killedAtVersion.get() != nil   // 僅使用者 toggle(r3)
-            loopTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    await self?.fetchNow(isManual: false)
-                    try? await Task.sleep(nanoseconds: UInt64(Self.pollInterval * 1_000_000_000))
-                }
-            }
-        } else {
-            status = Status()          // 清空:停用後 UI 不得殘留額度
-            policy = GrokQuotaPolicy() // 門檻/狀態機一併重置(off→on 從乾淨態開始)
-            onDidUpdate?()
-        }
+        // 僅使用者 toggle(r3);必須在 loop 啟動(立即抓取)之前設好。
+        if on, !loop.enabled { pendingManualReenable = isUserAction && killedAtVersion.get() != nil }
+        guard loop.setEnabled(on), !on else { return }
+        status = Status()          // 清空:停用後 UI 不得殘留額度
+        policy = GrokQuotaPolicy() // 門檻/狀態機一併重置(off→on 從乾淨態開始)
+        onDidUpdate?()
     }
 
-    /// 手動 Refresh(僅啟用時;單流:進行中則跳過,不取消 in-flight)。
-    func refreshNow() {
-        guard enabled, let token = gate.tryBegin() else { return }
-        manualFetchTask = Task { await self.fetchNow(isManual: true, claimed: token) }
-    }
+    func refreshNow() { loop.refreshNow() }
 
     /// F17 曝露:Grok 官方額度源的 DataSourceStatus(與 grok-code 的 localLogs 源
     /// **分列**;同 provider、health/freshness/auth 各自獨立 —— owner UI 語義裁示)。
     func dataSourceStatus(now: Date = Date()) -> DataSourceStatus {
         let presence: SourcePresence
-        if !enabled {
+        if !loop.enabled {
             presence = .disabled
         } else if case .noKey = status.lastOutcome {
             presence = .unavailable(.notLoggedIn)   // 只有「檔案不存在」= 未登入
         } else {
             presence = .active                       // credentialUnreadable 是 active 軸的暫時失敗
         }
-        let window = Self.pollInterval
+        let window = CheckerLoop.interval
         let lastOk = status.snapshot?.fetchedAt
         let stale = Freshness.assessObservation(lastObservedOk: lastOk, window: window,
                                                 currentlyStale: wasStale, now: now)
@@ -112,17 +87,7 @@ final class GrokQuotaChecker {
 
     // MARK: - 抓取
 
-    private func fetchNow(isManual: Bool, claimed: Int? = nil) async {
-        let token: Int
-        if let claimed {
-            token = claimed
-        } else {
-            guard enabled, let t = gate.tryBegin() else { return }
-            token = t
-        }
-        defer { gate.end(token) }
-        guard enabled, gate.shouldCommit(token), !Task.isCancelled else { return }
-
+    private func fetch(isManual: Bool, _ isCurrent: @escaping @MainActor () -> Bool) async {
         // schemaKilled gate(r1 三鏡:kill 後常規 tick 零外呼;離開只經 reactivate ——
         // app 版本變更後自動 probe 一次,或 toggle off→on 的手動 re-enable[policy 已重置])。
         // 版本身分用 AppVersionInfo.displayVersion(release build = 完整 canonical 顯示版號,每個 prerelease
@@ -150,9 +115,6 @@ final class GrokQuotaChecker {
             guard killedAtVersion.get() != currentVersion else { return }   // 同版本:凍結,零外呼
             reactivationProbe = true                                        // 版本變 → 自動一次
         }
-        // 429 退避 honor(r1 三鏡:恆 15min 不 honor 是違約;手動不 bypass 伺服器意志)
-        if let until = rateLimitedUntil, Date() < until { return }
-
         // 身分捕捉(r1 sol#6 + r2 P6):read 前後各 stat 一次,**一致才確定身分**;
         // 不一致(read 期間輪替)→ statAtFetch = nil → 401 不上門檻,下輪以新檔重試。
         let statBefore = await Task.detached(priority: .utility) { Self.statAuthFile() }.value
@@ -160,8 +122,8 @@ final class GrokQuotaChecker {
         let statAfter = await Task.detached(priority: .utility) { Self.statAuthFile() }.value
         let stat = statAfter
         let identityStable = statBefore == statAfter
-        guard enabled, gate.shouldCommit(token), !Task.isCancelled else { return }
-        guard policy.decision(enabled: enabled, currentStat: stat, isManual: isManual || reactivationProbe) == .proceed else { return }
+        guard isCurrent() else { return }
+        guard policy.decision(enabled: loop.enabled, currentStat: stat, isManual: isManual || reactivationProbe) == .proceed else { return }
         let attemptAt = Date()
 
         let outcome: GrokQuotaOutcome?
@@ -172,7 +134,7 @@ final class GrokQuotaChecker {
         case .authFormatUnrecognized: outcome = .schemaBreaking   // 合法 auth JSON 但格式不符 → 復用 kill(零外呼)
         }
 
-        guard let outcome, !Task.isCancelled, enabled, gate.shouldCommit(token) else { return }
+        guard let outcome, isCurrent() else { return }
         if reactivationProbe {
             policy.reactivate(probeOutcome: outcome, statAtFetch: identityStable ? stat : nil)
             if policy.machine.health == .schemaKilled {
@@ -186,17 +148,7 @@ final class GrokQuotaChecker {
                 killedAtVersion.set(currentVersion)   // 首次 kill:持久化凍結版本
             }
         }
-        if case .rateLimited(let ra) = outcome {
-            // 驗證:>0 且有限才 honor,cap 4h;無效/缺 → 預設下輪(15min poll 即退避)
-            if let ra, ra.isFinite, ra > 0 {
-                rateLimitedUntil = Date().addingTimeInterval(min(ra, 4 * 3600))
-            } else {
-                // 無效/缺 Retry-After → 契約預設退避(r2 P10:清 gate 會讓手動立即重打)
-                rateLimitedUntil = Date().addingTimeInterval(Self.pollInterval)
-            }
-        } else {
-            rateLimitedUntil = nil
-        }
+        if case .rateLimited(let seconds) = outcome { loop.pause(retryAfterSeconds: seconds) }
         var next = status
         next.lastAttemptAt = attemptAt
         next.lastOutcome = outcome
@@ -221,41 +173,14 @@ final class GrokQuotaChecker {
     }
 
     private func performFetch(key: String) async -> GrokQuotaOutcome? {
-        let version = AppVersionInfo.current.displayVersion ?? "dev"
-        let request = GrokQuotaEngine.request(key: key, appVersion: version)
-        do {
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  GrokQuotaEngine.isTrustedResponse(url: http.url) else {
-                bytes.task.cancel()
-                return .badReply
-            }
-            // 非 200:status 語義優先,不讀 body(r1 max/sol:>cap 的 401 曾繞過
-            // keyRejected → 永不進入 credential block)。
-            if http.statusCode != 200 {
-                bytes.task.cancel()
-                var outcome = GrokQuotaEngine.parseResponse(statusCode: http.statusCode, data: Data(), now: Date())
-                if case .rateLimited = outcome {
-                    let ra = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
-                    outcome = .rateLimited(retryAfterSeconds: ra)
-                }
-                return outcome
-            }
-            guard let data = try await CheckerFetch.body(bytes, maxBytes: GrokQuotaEngine.maxResponseBytes,
-                                                         reserve: 1024) else { return .badReply }
-            var outcome = GrokQuotaEngine.parseResponse(statusCode: http.statusCode, data: data, now: Date())
-            if case .rateLimited = outcome {
-                // Retry-After 有效才帶值(無效/缺 → nil,退避用預設;契約 §5)
-                let ra = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
-                outcome = .rateLimited(retryAfterSeconds: ra)
-            }
+        await CheckerFetch.send(
+            GrokQuotaEngine.request(key: key, appVersion: AppVersionInfo.current.displayVersion ?? "dev"),
+            session: session, isTrusted: GrokQuotaEngine.isTrustedResponse,
+            maxBytes: GrokQuotaEngine.maxResponseBytes, badReply: .badReply, networkError: .networkError
+        ) { status, data, retryAfter in
+            let outcome = GrokQuotaEngine.parseResponse(statusCode: status, data: data, now: Date())
+            if case .rateLimited = outcome { return .rateLimited(retryAfterSeconds: retryAfter) }
             return outcome
-        } catch is CancellationError {
-            return nil
-        } catch let error as URLError where error.code == .cancelled {
-            return Task.isCancelled ? nil : .networkError   // 非本意的取消是異常,不是無事
-        } catch {
-            return Task.isCancelled ? nil : .networkError   // 錯誤內文刻意不保留(封閉詞彙)
         }
     }
 

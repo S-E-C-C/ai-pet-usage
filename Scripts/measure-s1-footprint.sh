@@ -76,18 +76,17 @@ if [ ! -f "$OUT_JSON" ]; then
   exit 1
 fi
 
-# Enrich the app-written JSON with facts only the harness knows. The ledger holds one event per line.
+# Enrich the app-written JSON with facts only the harness knows. The event count comes from the database.
 GIT_REV="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 GIT_DIRTY="$([ -n "$(git status --porcelain 2>/dev/null)" ] && echo true || echo false)"
-python3 - "$OUT_JSON" "$APP_BIN" "$DATA_DIR/ledger.jsonl" "$DATA_DIR/settings.json" "$GIT_REV" "$GIT_DIRTY" <<'PY'
-import hashlib, json, os, sys
+python3 - "$OUT_JSON" "$APP_BIN" "$DATA_DIR/usage.sqlite" "$DATA_DIR/settings.json" "$GIT_REV" "$GIT_DIRTY" <<'PY'
+import hashlib, json, os, sqlite3, sys
 out, binary, ledger, settings, rev, dirty = sys.argv[1:7]
 d = json.load(open(out))
 d["binary_sha256"] = hashlib.sha256(open(binary, "rb").read()).hexdigest()
-lines = None  # null = no ledger file at all (distinct from an empty one)
+lines = None  # null = no database at all (distinct from an empty one)
 if os.path.exists(ledger):
-    with open(ledger, "rb") as f:
-        lines = sum(1 for line in f if line.strip())
+    lines = sqlite3.connect(ledger).execute("SELECT count(*) FROM events").fetchone()[0]
 d["ledger_event_lines"] = lines
 d["binary_mtime"] = int(os.path.getmtime(binary))
 d["checkout_git_rev"] = rev  # the checkout running this script, not necessarily the binary's source

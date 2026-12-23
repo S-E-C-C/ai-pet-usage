@@ -30,15 +30,21 @@ Status: A and B approved 2026-12-23, on branch `slim/core`. The owner keeps Open
 
 The prototypes are simpler than the real panel. Treat their numbers as a floor.
 
-## Design
+## Design as built
 
-- **Storage:** SQLite replaces `ledger.jsonl` in memory. Event ids stay on disk for duplicate removal; hourly rows
-  (provider, model, project, speed, cost source) serve every screen; a 60-minute tail serves burn rate.
-- **Menu-bar process:** AppKit status item and panel. Holds only the latest numbers. Budget 20 MB, panel open or closed.
-- **Refresh helper:** a short-lived process scans logs, writes SQLite and exits, so its memory goes back to macOS.
-- **Dashboard and Settings:** a separate process, started on demand and gone when closed.
-- **Launch:** show saved numbers first, refresh afterwards.
-- **Migration:** import the ledger once, compare totals per provider, day and model, keep `ledger.jsonl` as a backup.
+The plan below proposed separate processes for the refresh, the dashboard and an AppKit panel. Measuring showed they are not
+needed, so the interface stayed as it was:
+
+- **Storage:** `usage.sqlite` holds the events, the scan marks and the limits. Every total is computed by walking the rows, so the
+  numbers are exactly those of the old in-memory ledger. `ledger.jsonl` and `limits-state.json` are imported once and kept;
+  the old scan marks are not used, so the first refresh reads all logs once (about 2 s) and fills any gap.
+  Limits and scan marks are stored in one transaction, so they cannot disagree. Reading
+  the logs from the start announces nothing, so old notifications are not repeated.
+- **Scanning:** folders are walked without caching names; logs are read in 1 MB pieces. A change only re-reads that provider.
+- **Memory given back:** `MallocSpaceEfficient=1` in Info.plist (`LSEnvironment`). Without it macOS keeps freed scan memory
+  charged to the app (measured idle: 31 MB without it, about 20 MB with it and five live providers). It is an undocumented allocator switch; if a macOS version ignores
+  it, the app only uses more memory.
+- **Launch:** the saved numbers are shown before the first scan.
 
 ## Cuts (31,606 production Swift lines; 50% = 15,803)
 

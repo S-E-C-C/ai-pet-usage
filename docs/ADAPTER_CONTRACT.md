@@ -88,7 +88,7 @@ a confident fake.**
   billed usage — so its costs are lower-bound estimates, and that is stated in the UI).
 
 - **Respect the monotonic limit policy.** A folded usage percent may only drop through the documented
-  channels (window rollover, Full Reindex, or two consecutive lower official readings) — see
+  channels (window rollover or two consecutive lower official readings) — see
   `DATA_SOURCES.md` § "Limit calculation policy". An adapter emits raw `RateLimitReading`s; it must not
   try to lower a stored percent with a single stale/lower reading.
 

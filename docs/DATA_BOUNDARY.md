@@ -24,13 +24,14 @@ Columns:
 | Cursor plan usage response (received) | Received (opt-in); only the two plan percentages and billing-cycle dates are extracted | Rounded % and reset time in `widget-snapshot.json` (widget) | No | Received only; never re-sent |
 | Antigravity `agy -p /usage` reply (opt-in) | Parsed from the agy subprocess stdout | `antigravity-quota.json`; the Gemini Models reading also as the "Limit percentages" row; `widget-snapshot.json` | As the "Limit percentages" row | App makes no call; the agy CLI talks to Antigravity |
 | Codex limit replies from the local `codex app-server` helper | Received over local stdio when Codex is enabled (default) and the Codex CLI is installed | Only percentages, window lengths, reset times and the sanitized plan, as the "Limit percentages" and "Plan" rows | As those rows | Not sent by the app (received from the helper over local stdio; this inventory does not describe the helper's own traffic — see "Local helpers") |
-| Per-event **token counts** (usage) | Yes | `ledger.jsonl` | Yes | **No** |
-| **Full local paths** — cwd/`projectId`, `sourcePath`, scan-state keys, export folder | Yes | `ledger.jsonl`, `scan-state.json`, `settings.json` (export folder), LaunchAgent | **No** (basename only) | **No** |
-| Project **names** (basename, redacted) | Derived | `ledger.jsonl` (shown redacted) | Yes | **No** |
-| Model IDs | Yes | `ledger.jsonl` | Yes | **No** |
-| Limit percentages, reset times, confidence | Yes (when provider exposes) | `limits-state.json` | Yes | **No** |
-| Plan / subscription-tier label | Yes (narrow) | `limits-state.json` | **No** | **No** |
-| Activity timestamps | Yes | `ledger.jsonl` | Yes (times) | **No** |
+| Per-event **token counts** (usage) | Yes | `usage.sqlite` | Yes | **No** |
+| **Full local paths** — cwd/`projectId`, `sourcePath`, scan-state keys, export folder | Yes | `usage.sqlite`, `opencode-anchors.json` (while an OpenCode event is being stored), `settings.json` (export folder), LaunchAgent | **No** (basename only) | **No** |
+| Ledger of an older version (the same token counts, paths, model IDs and times as in the rows around this one) | Copied once into `usage.sqlite` | `ledger.jsonl`, `scan-state.json`, `cumulative-anchors.json`; left in place after an update, as is `limits-state.json` (percentages, reset times, plan label) | **No** | **No** |
+| Project **names** (basename, redacted) | Derived | `usage.sqlite` (shown redacted) | Yes | **No** |
+| Model IDs | Yes | `usage.sqlite` | Yes | **No** |
+| Limit percentages, reset times, confidence | Yes (when provider exposes) | `usage.sqlite`, `claude-usage-probe.json` | Yes | **No** |
+| Plan / subscription-tier label | Yes (narrow) | `usage.sqlite` | **No** | **No** |
+| Activity timestamps | Yes | `usage.sqlite` | Yes (times) | **No** |
 | App version | — | — | No | **Version only**, in the update-check `User-Agent` |
 
 † **Scanned vs extracted.** To find usage lines, the scanner reads raw log bytes; what is guaranteed is that

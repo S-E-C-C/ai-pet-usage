@@ -38,7 +38,6 @@ final class QuotaFetchThrottle: @unchecked Sendable {
 public struct AgyAdapter: ProviderAdapter {
     public let providerId = "antigravity"
     public var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.fiveHour, .weekly]) }
-    public var historyModel: ProviderHistoryModel { .rebuildableHistory }
     public let displayName = "Antigravity"
 
     private let brainRoots: [URL]
@@ -47,7 +46,6 @@ public struct AgyAdapter: ProviderAdapter {
     private let enableOfficialQuotaFetch: Bool
     private let quotaThrottle: QuotaFetchThrottle
     private let quotaFetcher: () -> AntigravityQuotaSnapshot?
-    private let listingCache: FileListingCache
 
     /// Whether refresh spawns `agy /usage`; when false a persisted snapshot is stale by definition.
     public var officialQuotaFetchEnabled: Bool { enableOfficialQuotaFetch }
@@ -57,23 +55,10 @@ public struct AgyAdapter: ProviderAdapter {
     }
 
     public init(brainRoots: [URL]? = nil, conversationMetadataURLs: [URL]? = nil,
-                enableOfficialQuotaFetch: Bool = false,
-                quotaFetchMinInterval: TimeInterval = 300,
-                now: @escaping () -> Date = Date.init,
-                quotaFetcher: @escaping () -> AntigravityQuotaSnapshot? = { AntigravityQuotaFetcher.fetch() }) {
-        self.init(brainRoots: brainRoots, conversationMetadataURLs: conversationMetadataURLs,
-                  enableOfficialQuotaFetch: enableOfficialQuotaFetch,
-                  quotaFetchMinInterval: quotaFetchMinInterval, now: now, quotaFetcher: quotaFetcher,
-                  listingCache: FileListingCache(pathExtension: "jsonl", includeHiddenFiles: true,
-                                                 include: AgyAdapter.isTranscriptLog))
-    }
-
-    init(brainRoots: [URL]? = nil, conversationMetadataURLs: [URL]? = nil,
          enableOfficialQuotaFetch: Bool = false,
          quotaFetchMinInterval: TimeInterval = 300,
          now: @escaping () -> Date = Date.init,
-         quotaFetcher: @escaping () -> AntigravityQuotaSnapshot? = { AntigravityQuotaFetcher.fetch() },
-         listingCache: FileListingCache) {
+         quotaFetcher: @escaping () -> AntigravityQuotaSnapshot? = { AntigravityQuotaFetcher.fetch() }) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let cliHome = home.appendingPathComponent(".gemini/antigravity-cli")
         self.brainRoots = brainRoots ?? [cliHome.appendingPathComponent("brain")]
@@ -82,7 +67,6 @@ public struct AgyAdapter: ProviderAdapter {
         self.enableOfficialQuotaFetch = enableOfficialQuotaFetch
         self.quotaThrottle = QuotaFetchThrottle(minInterval: quotaFetchMinInterval, now: now)
         self.quotaFetcher = quotaFetcher
-        self.listingCache = listingCache
     }
 
     static func builtinRoots() -> [(url: URL, label: String)] {
@@ -115,15 +99,11 @@ public struct AgyAdapter: ProviderAdapter {
         var events: [UsageEvent] = []
         var parseErrors = 0
         var scanned = 0
-        var complete = true
         let decoder = JSONDecoder()
         let workspaceByConversation = Self.loadConversationWorkspaces(from: conversationMetadataURLs)
 
         for root in roots {
-            let listing = listingCache.lookup(root: root)
-            if !listing.complete { complete = false }
-            for (url, size) in listing.files {
-                guard Self.isTranscriptLog(url) else { continue }
+            for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl", includeHidden: true, where: Self.isTranscriptLog) {
                 let key = url.path
                 let mark = state.files[key]
                 if let mark, mark.size == size, mark.offset == size { continue }
@@ -152,7 +132,6 @@ public struct AgyAdapter: ProviderAdapter {
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
                 } catch {
                     parseErrors += 1
-                    complete = false
                 }
             }
         }
@@ -167,8 +146,6 @@ public struct AgyAdapter: ProviderAdapter {
         }
         return (AdapterRefreshResult(events: events, rateLimits: rateLimits, scannedFiles: scanned,
                                      parseErrors: parseErrors,
-                                     completeness: (complete && parseErrors == 0) ? .complete
-                                     : .incomplete("some sources unreadable or unparsable"),
                                      antigravityQuota: quotaSnapshot),
                 newState)
     }

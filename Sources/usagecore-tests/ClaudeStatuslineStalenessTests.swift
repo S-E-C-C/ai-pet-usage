@@ -1,14 +1,14 @@
 import Foundation
 @testable import UsageCore
 
-/// Claude 限額讀數的「誠實陳舊度」:讀數可能停更(`claude /usage` 失敗或沒跑)—— 舊讀數不得冒充即時值。
+/// Claude 額度讀數的「誠實陳舊度」:舊讀數(例如舊版 hook 留下的檔案)不得冒充即時值。
 final class ClaudeStatuslineStalenessTests: XCTestCase {
     let settings = CoreSettings()
 
     // MARK: (a) 5h:reset 已過 / 無 reset 且 >5h → unknown
 
     func testFiveHourPastResetIsUnknownNotRecoveredZero() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         let reading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T10:00:00Z"),
@@ -27,7 +27,7 @@ final class ClaudeStatuslineStalenessTests: XCTestCase {
     }
 
     func testFiveHourWithoutResetIsUnknownOnceOlderThanFiveHours() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         let reading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T10:00:00Z"),
@@ -93,7 +93,7 @@ final class ClaudeStatuslineStalenessTests: XCTestCase {
     }
 
     func testWeeklyAndScopedValuesKeepValueButCarryAge() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         let reading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T00:00:00Z"),

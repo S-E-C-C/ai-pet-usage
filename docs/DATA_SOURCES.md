@@ -142,7 +142,7 @@ Both sources are read and counted as they are; there is no cross-source dedupe. 
 
 **Narrow decode (privacy boundary).** Each matching line is parsed through a **narrow decoder** that declares only the fields listed above. Prompts, diffs, and chat content are **not decoded into retained objects, written to the ledger, or included in reports/diagnostics.**
 
-Token counts are **provider-reported per API round** (confidence: high for shape). Each `Setting token details for client token ring` line is **one model request** — `usedTokens` = input + output against the model's context window (`maxTokens`) — so each line becomes one event. `inputTokens` is the whole prompt including cached tokens, so the ledger records uncached input = `inputTokens` − `cacheReadTokens` − `cacheWriteTokens` (never below 0), plus output, cache read and cache write as reported. Structured-log event ids are `cu:<file stem>:<line time>:<byte offset>` and never depend on scan state, so a re-read after lost scan state or a full reindex reproduces the ids the ledger holds. Cursor rotates a log at about 5 MB (`X.log` becomes `X.1.log`): the rotation number is left out of the stem and a new file at a known path (new inode) is read from the start, so each request is counted once. Molten event ids include the line's timestamp, so a truncated or rotated `daemon.log` does not reuse an id the ledger already holds unless a new line has the same millisecond timestamp at the same byte offset; a replaced `daemon.log` (new inode) is read from the start. Molten lines carry no workspace path, so Molten usage has no project attribution. Cursor does **not** expose subscription usage-percent in these logs — local token totals never appear as a 0–100% ring (no fake “100%” at heavy use).
+Token counts are **provider-reported per API round** (confidence: high for shape). Each `Setting token details for client token ring` line is **one model request** — `usedTokens` = input + output against the model's context window (`maxTokens`) — so each line becomes one event. `inputTokens` is the whole prompt including cached tokens, so the ledger records uncached input = `inputTokens` − `cacheReadTokens` − `cacheWriteTokens` (never below 0), plus output, cache read and cache write as reported. Structured-log event ids are `cu:<file stem>:<line time>:<byte offset>` and never depend on scan state, so a re-read after lost scan state reproduces the ids the ledger holds. Cursor rotates a log at about 5 MB (`X.log` becomes `X.1.log`): the rotation number is left out of the stem and a new file at a known path (new inode) is read from the start, so each request is counted once. Molten event ids include the line's timestamp, so a truncated or rotated `daemon.log` does not reuse an id the ledger already holds unless a new line has the same millisecond timestamp at the same byte offset; a replaced `daemon.log` (new inode) is read from the start. Molten lines carry no workspace path, so Molten usage has no project attribution. Cursor does **not** expose subscription usage-percent in these logs — local token totals never appear as a 0–100% ring (no fake “100%” at heavy use).
 
 **Official plan usage (opt-in):** Providers → **Cursor** → **Show plan usage % (Cursor dashboard)** — one-time **Allow (api2.cursor.sh)** consent; the consent sheet only checks bearer *files*, not env or `state.vscdb`. After Allow, the app resolves the full token chain and fetches immediately. The app **never uses Keychain**. Token order: (1) optional bearer file (default `~/Library/Application Support/AIPetUsage/cursor-dashboard-bearer.txt`, or Settings path / `CURSOR_DASHBOARD_BEARER_FILE`), (2) env `CURSOR_ACCESS_TOKEN`, (3) **plaintext** `cursorAuth/accessToken` from read-only `state.vscdb` (allowlisted `ItemTable` query; busy → ephemeral copy). Encrypted `cursor-safe-storage:v1:` rows are ignored. For accurate % on current Cursor, paste a fresh dashboard JWT into the bearer file yourself (the app does not read Keychain). When a usable JWT is present, it POSTs to `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` about every 15 minutes (and on manual Refresh). Parsed: `planUsage.autoPercentUsed` (**Cursor models**), `planUsage.apiPercentUsed` (**Other models**), `billingCycleEnd`. JWT is sent only to `api2.cursor.sh` over HTTPS; never logged or persisted by the app (apart from the temporary `state.vscdb` copy above, deleted after the read). The two percentages and their reset time are also written, rounded, to the widget's `widget-snapshot.json`. Menu bar / pet chrome can show two monthly meters when the toggle is on.
 
@@ -270,8 +270,8 @@ Policy:
 
 - Provider-wide aggregates win over any single terminal panel.
 - Within one active window, a usage percent never goes **down** because an older/stale source event appeared. A single newer-but-lower reading does not lower it either.
-- **Temporal mutation authority (#49 I2, 2026-08-13 — supersedes the earlier unconditional same-window max).** Once a window has a committed observation at time `T`, any observation with `observedAt <= T` (equal included — no max tie-break) cannot mutate the committed value in any direction. Timestamps are the single mutation authority; this is what makes replay after a crash/watermark loss idempotent (no re-raised values, no duplicate threshold transitions). An explicit **Full Reindex** is the rebuild authorization and is exempt.
-- A percent may drop only through three channels: (a) the window rolls over (resets_at changes); (b) an explicit **Full Reindex**; or (c) **two consecutive newer official readings** — strictly increasing observation times, each more than 0.5pt below the stored value (e.g. after a plan upgrade or a backend recompute). Channels (b) and (c) are labelled `corrected` in the UI, reports, and CLI for 24 hours after the correction, then the label clears on its own.
+- **Temporal mutation authority (#49 I2, 2026-08-13 — supersedes the earlier unconditional same-window max).** Once a window has a committed observation at time `T`, any observation with `observedAt <= T` (equal included — no max tie-break) cannot mutate the committed value in any direction. Timestamps are the single mutation authority; this is what makes replay after a crash/watermark loss idempotent (no re-raised values, no duplicate threshold transitions). The first scan of a provider, before any value has been shown, is exempt.
+- A percent may drop only through two channels: (a) the window rolls over (resets_at changes); or (b) **two consecutive newer official readings** — strictly increasing observation times, each more than 0.5pt below the stored value (e.g. after a plan upgrade or a backend recompute). Channel (b) is labelled `corrected` in the UI, reports, and CLI for 24 hours after the correction, then the label clears on its own.
 - Expired windows (resets_at in the past) display as recovered (0%, confidence `estimated`) until fresh data arrives — **except the Claude Code 5-hour window**: once its `resets_at` has passed (or, with no `resets_at`, once the reading is older than 5 hours) the official value is treated as unusable and the 5-hour % shows as unknown. The ledger cannot see usage that shares the same quota outside Claude Code's JSONL logs, so "recovered 0%" would be invented.
 - Claude Code readings are timed by their `captured_at` (file mtime only as a fallback). Weekly and model-scoped (e.g. Fable) values older than 30 minutes keep their value but are labelled with their age ("as of 10h ago").
 
@@ -281,28 +281,27 @@ Most app-owned data lives in `~/Library/Application Support/AIPetUsage/`:
 
 | file | content |
 |---|---|
-| `ledger.jsonl` | normalized usage events (append-only; 92-day retention compaction) |
-| `scan-state.json` | per-file read offsets + parse context for incremental scans |
-| `limits-state.json` | folded rate-limit windows (monotonic guard state) + plan/tier labels |
+| `usage.sqlite` (+ `-wal`, `-shm`) | normalized usage events (92-day retention); for each log file, how far it has been read plus parse context; and the folded rate-limit windows with plan/tier labels |
 | `pricing-overrides.json` | user model-price overrides (highest precedence) |
 | `settings.json` | app settings (`core` section is shared with the CLI) |
 | `refresh.lock` | flock file serializing app↔CLI write phases |
+| `opencode-anchors.json` | how much of OpenCode's running totals is already counted, and an event that is just being stored (`cumulative-anchors.json` is the copy an earlier version used) |
+| `ledger.jsonl`, `scan-state.json`, `limits-state.json` | left from earlier versions: the ledger and the limits are imported into `usage.sqlite` once and the logs are then read once from the start; none of these files is changed. Keep them to go back to an older version, or delete them |
+| `pet-state.json`, `claude-statusline.json`, `claude-statusline-hook.sh` | left from earlier versions, no longer read. Delete them once your `statusLine` setting no longer points to the script |
 
 **Local paths persist on disk (but are redacted in what you share).** A ledger event's `projectId` is the
 source's project identifier — when the source provides a local cwd, that is a **local path** — and each
-event also records its `sourcePath` (the log file it was read from). `scan-state.json` is keyed by the
-**full log-file paths** it has scanned and may hold parse context such as the last `cwd`. These are used
+event also records its `sourcePath` (the log file it was read from). The scan marks are keyed by the
+**full log-file paths** and may hold parse context such as the last `cwd`. These are used
 only for stable grouping / incremental resume. The UI and HTML reports display only **redacted project
-names** (basename), never the full path — but the raw `ledger.jsonl` / `scan-state.json` on disk do contain
+names** (basename), never the full path — but the raw `usage.sqlite` (and an old `ledger.jsonl` / `scan-state.json`) on disk do contain
 paths, so **sharing those files is not as safe as sharing an HTML report.**
 
 **Not all state is in that folder.** Update-check preferences (auto-check toggle, last-check time, skipped
 version) live in macOS **UserDefaults**; the optional scheduled export writes a **LaunchAgent** under
 `~/Library/LaunchAgents/` and reports to the folder you chose; launch-at-login is system-managed.
 
-**Resetting / deleting local data.** There is no one-click "erase everything" control today (Settings →
-Data & Privacy has **Full Reindex**, which *rebuilds* the ledger from your logs — it is not an erase, and it keeps a
-provider's saved history as it is when that provider's logs no longer contain all of it). To
+**Resetting / deleting local data.** There is no one-click "erase everything" control today. To
 delete app data manually: **quit the app**, then remove `~/Library/Application Support/AIPetUsage/`.
 Caveats:
 - Deleting the folder also removes `settings.json`, so the app's own settings return to defaults — including

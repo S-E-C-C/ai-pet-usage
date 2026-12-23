@@ -8,25 +8,14 @@ public struct CodexAdapter: ProviderAdapter {
     public let providerId = "codex"
     /// rollout `token_count.rate_limits` 的 primary(5h)/ secondary(weekly)官方讀值。
     public var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.fiveHour, .weekly]) }
-    public var historyModel: ProviderHistoryModel { .rebuildableHistory }   // JSONL 逐事件 → 可重掃重建
     public let displayName = "Codex"
 
     private let candidateRoots: [URL]
-    /// Shared by copies of this adapter, so the production adapter (held for the app's lifetime) skips
-    /// re-walking unchanged session trees between refreshes.
-    private let listingCache: FileListingCache
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     public init(roots: [URL]? = nil) {
-        self.init(roots: roots,
-                  listingCache: FileListingCache(pathExtension: "jsonl", includeHiddenFiles: false,
-                                                 include: CodexAdapter.isRolloutLog))
-    }
-
-    init(roots: [URL]? = nil, listingCache: FileListingCache) {
-        self.listingCache = listingCache
         if let roots {
             self.candidateRoots = roots
         } else {
@@ -76,13 +65,9 @@ public struct CodexAdapter: ProviderAdapter {
         var readings: [RateLimitReading] = []
         var parseErrors = 0
         var scanned = 0
-        var complete = true   // 契約 E:列舉或任一檔內容讀取失敗 → 不完整(不得取代切片)
 
         for root in roots {
-            let listing = listingCache.lookup(root: root)
-            if !listing.complete { complete = false }
-            for (url, size) in listing.files {
-                guard Self.isRolloutLog(url) else { continue }
+            for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl", where: Self.isRolloutLog) {
                 let key = url.path
                 let mark = state.files[key]
                 if let mark, mark.size == size, mark.offset == size { continue }
@@ -112,12 +97,10 @@ public struct CodexAdapter: ProviderAdapter {
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
                 } catch {
                     parseErrors += 1
-                    complete = false   // 檔案內容讀取失敗 → 不完整(契約 E)
                 }
             }
         }
-        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors,
-                                     completeness: (complete && parseErrors == 0) ? .complete : .incomplete("some sources unreadable or unparsable")), newState)
+        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors), newState)
     }
 
     // MARK: - 檔案內解析上下文(跨增量掃描持久化)

@@ -1,334 +1,313 @@
 import Foundation
+import Darwin
 
-/// 帳本檔的身分指紋:偵測「其他行程改寫」用。只比 size 會被同大小內容替換騙過(codex C4),
-/// 故納入 dev+inode+mtime(#44 契約 D)。
-struct FileFingerprint: Equatable {
-    let dev: Int64
-    let ino: UInt64
-    let size: Int64
-    let mtimeSec: Int64
-    let mtimeNsec: Int64
-}
-
-/// #64 P5:durability syscall seam(internal、per-instance、不可變)。tests 以 `@testable` 經
-/// internal init 注入失敗排程;production 只走 `.production`(public init 不暴露此參數,
-/// 無全域可變狀態 → 平行測試不互染,production 代碼無法換掉 barrier;owner DP-3)。
-/// 三槽 = P1/P2 barrier 的三個 syscalls;回傳值語義同 POSIX(0 成功、-1 失敗)。
-struct DurabilityOps {
-    var syncFile: (Int32) -> Int32
-    var statFile: (Int32, UnsafeMutablePointer<stat>) -> Int32
-    var renameFile: (String, String) -> Int32
-    var syncDirectory: (String) -> Int32
-
-    /// Darwin production 實作。syncFile = F_FULLFSYNC(application 所選的最強平台持久化屏障;
-    /// Apple 文件亦標明其為 best-effort——本檔一律以「durable commit = 此屏障成功」為 commit
-    /// boundary,不宣稱絕對斷電保證)。任何失敗(含 ENOTSUP/EINVAL)= mutation failed,
-    /// 絕不降級 fsync、絕不 transparent downgrade(owner DP-1 hard-fail)。
-    /// syncDirectory = 開啟目錄 fd + fsync(rename metadata 層級;owner 裁定 dir 不要求 FULLFSYNC)。
-    static let production = DurabilityOps(
-        syncFile: { fd in fcntl(fd, F_FULLFSYNC) },
-        statFile: { fd, st in fstat(fd, st) },
-        renameFile: { src, dst in Darwin.rename(src, dst) },
-        syncDirectory: { path in
-            let dirfd = open(path, O_RDONLY)
-            guard dirfd >= 0 else { return -1 }
-            let r = fsync(dirfd)
-            close(dirfd)
-            return r
-        }
-    )
-}
-
-/// 本機用量帳本:彙整所有 provider 的正規化事件,為三個頁面與報告提供查詢。
-/// 帳本是「provider 全域」的聚合,而非單一終端面板的即時值(規格核心要求)。
+/// Usage events of every provider, kept in `usage.sqlite` and read row by row, so memory use does not grow with
+/// history. The same file holds the scan marks (how far each log file has been read) and the limits read from the logs.
+///
+/// The first open imports `ledger.jsonl` and `limits-state.json` of earlier versions in one transaction. They and
+/// `scan-state.json` are left untouched: an older app version can go on from them.
 public final class UsageLedger {
-    public private(set) var events: [UsageEvent] = []
-    private var ids: Set<String> = []
-    /// #48 MF3 clearing twin (invariant-B):decoder 拒收但仍是完整 JSON、能可信抽出 stable id 的
-    /// raw-only 行,其 id 保留為 collision-reserved——append/replace 不得重用(否則提交無法
-    /// canonicalize 的重複)。於 load/reload/compact/replace/reset 隨檔案內容一致重建;append 熱路徑
-    /// 只查此集合(不重掃檔),其可信度由 MF2 fingerprint preflight 在未漂移期間保證。
-    private var reservedRawIDs: Set<String> = []
-    /// v3.3 §1b O4 raw-only 在場證據 arm:raw-only(classifier-rejected)行的 providerId 集合。
-    /// classifier unification 使 strict-rejected 行離開 typed events → `newestEvent` 不再見它們;
-    /// 但它們仍是 full-physical-ledger evidence —— O4 hasPriorEvidence 不得因 typed 集縮小而
-    /// 提前於 physical compaction 失去證據(non-regression)。與 reservedRawIDs 同生命週期
-    ///(load/reload/compact/replace 隨檔案內容一致重建)。
-    private var rawOnlyProviderIDs: Set<String> = []
     private let fileURL: URL?
-    /// 記憶體事件集的單調世代號:load / append / compact / replace / reset 成功提交時 +1。
-    /// 供上層(coordinator)做聚合快取的失效鍵 —— 世代未變 ⇒ 事件集完全相同。
-    public private(set) var revision: UInt64 = 0
-    /// 字串駐留池:provider/model/project/sourceKind 等欄位在 9 萬+ 事件間大量重複,
-    /// 逐筆解碼各自持有一份會放大常駐記憶體;駐留讓相同值共用同一 String 緩衝。
-    /// 只駐留低基數欄位,id(唯一值)不駐留。
-    private var internPool: [String: String] = [:]
-
-    private func intern(_ s: String?) -> String? {
-        guard let s else { return nil }
-        if let hit = internPool[s] { return hit }
-        internPool[s] = s
-        return s
+    private var db: SQLiteDB? {
+        didSet {   // the numbers of names belong to one database
+            names = [:]
+            nameIds = [:]
+        }
     }
-
-    /// 事件欄位駐留(低基數欄位共用緩衝;id/timestamp/tokens 原樣)。
-    private func interned(_ e: UsageEvent) -> UsageEvent {
-        var e = e
-        e.providerId = intern(UsageEvent.canonicalProviderId(e.providerId)) ?? e.providerId
-        e.accountId = intern(e.accountId)
-        e.projectId = intern(e.projectId)
-        e.projectName = intern(e.projectName)
-        e.modelId = intern(e.modelId)
-        e.sourceKind = intern(e.sourceKind) ?? e.sourceKind
-        e.sourcePath = intern(e.sourcePath)
-        return e
-    }
-
-    /// 池重建:清空後只重插現存事件仍引用的字串(原地重繫,無新配置)。
-    /// compact / replaceProviderSlice 移除事件後呼叫 —— 池的上界因此恆為
-    /// 「現存事件的 distinct 欄位值」,已被保留期淘汰的字串不再永駐(xcheck r1)。
-    private func rebuildInternPool() {
-        internPool = [:]
-        for i in events.indices { events[i] = interned(events[i]) }
-    }
-
-    /// 駐留池大小(diag / 測試觀察 boundedness 用;池為實作細節,勿據以編程)。
-    public var internedStringCount: Int { internPool.count }
-    /// 我們上次讀寫後帳本檔的身分指紋(dev,ino,size,mtime);不符表示其他行程動過 → 重新載入。
-    /// 只比大小會被「同大小內容替換」騙過(codex C4);故比完整指紋(#44 契約 D)。
-    private var expectedFingerprint: FileFingerprint?
-    /// 非 nil 表示帳本檔存在但讀不到 / 中段損壞(poisoned)。此時記憶體不當空、寫入拒絕、
-    /// coordinator 中止刷新,避免以空/半份資料覆寫使用者仍可救回的檔案(#44 契約 A/B)。
+    /// Set when the database cannot be opened, read or imported. Nothing is written while it is set; `recover` retries.
     public private(set) var loadError: Error?
-    /// 最近一次 append 落盤失敗(交易式:記憶體未提交,無 split-brain)。每次 append 起始清空;
-    /// coordinator 於 append 後檢查並上拋到 per-provider catch,不推進該 provider 的 watermark(契約 B/M5)。
-    public private(set) var writeError: Error?
-    /// 明確的「下一次 reloadIfChanged 必須重載」旗標(R2-MF5):append 半寫 / 讀取不穩時設。
-    /// 比 expectedFingerprint=nil 哨兵可靠——後者在檔案同時 unstatable(currentFingerprint 亦 nil)時
-    /// `nil != nil` 為 false 會漏掉重載。
-    private var needsReload = false
-
-    /// #64 P5:本 instance 的 durability syscalls(不可變;production 恆為 `.production`)。
-    private let durabilityOps: DurabilityOps
-
-    public convenience init(fileURL: URL?) {
-        self.init(fileURL: fileURL, durabilityOps: .production)
+    /// Changes whenever the stored events may have changed, here or in another process.
+    public var revision: UInt64 {
+        var version = 0
+        read("PRAGMA data_version") { version = $0.int(0); return false }
+        if version != lastDataVersion {
+            lastDataVersion = version
+            localRevision &+= 1
+        }
+        return localRevision
     }
+    private var localRevision: UInt64 = 0
+    private var lastDataVersion = 0
+    /// Repeated texts (provider, model, project, …) are stored once and referenced by number.
+    private var names: [Int: String] = [:]
+    private var nameIds: [String: Int] = [:]
+    private var writeFailed = false
+    private var inSnapshot = false
+    private var inWrite = false
+    /// The files cannot be written (for example `aipet status` in a sandbox): what is there is shown, nothing is stored.
+    private var readOnly = false
+    private var lastNameCleanup = Date.distantPast
 
-    /// internal(tests-only via `@testable`):注入 barrier 失敗排程用;見 DurabilityOps 註解。
-    init(fileURL: URL?, durabilityOps: DurabilityOps) {
+    static let schemaVersion = 1
+
+    /// `fileURL` nil = in memory (tests).
+    public init(fileURL: URL?) {
         self.fileURL = fileURL
-        self.durabilityOps = durabilityOps
-        load()
+        open(refreshLockHeld: false)
     }
 
-    /// v3.3 classifier unification(design RAM_P0B_RETENTION §2;xcheck r4 verified blocker):
-    /// ledger event-line 的 typed decode 必須與 compactRawPreserving 的 removal 判準**同源**
-    ///(ledgerEventClassifier = `ISO8601.parse(strict:)`)。Foundation `.iso8601` 與 strict
-    /// parser 的 acceptance domain 不同(超值域 offset/`:60`/`24:00`/`02-30`/垃圾後綴等 8 類
-    /// probe 實證)→ 「scheduler 數得到、compactor 刪不掉」= permanent per-refresh heavy
-    /// `.noop` loop。僅限本 ledger 的 event-line decode;全域 AtomicJSON 不動。
-    static func ledgerLineDecoder() -> JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .custom { decoder in
-            let s = try decoder.singleValueContainer().decode(String.self)
-            guard let date = ISO8601.parse(s, strict: true) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "timestamp not accepted by ledgerEventClassifier (strict ISO8601)"))
-            }
-            return date
-        }
-        return d
-    }
-
-    /// Contract: returned ranges produce exactly the non-empty LF-delimited slices of `data`.
-    static func lineRanges(in data: Data) -> [Range<Data.Index>] {
-        guard !data.isEmpty else { return [] }
-        let start = data.startIndex
-        let count = data.count
-        return data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return [] }
-            var ranges: [Range<Data.Index>] = []
-            var pos = 0
-            while pos < count {
-                let searchStart = baseAddress.advanced(by: pos)
-                if let newline = memchr(searchStart, 0x0A, count - pos) {
-                    let newlineOffset = baseAddress.distance(to: newline)
-                    if pos < newlineOffset {
-                        ranges.append((start + pos)..<(start + newlineOffset))
-                    }
-                    pos = newlineOffset + 1
-                } else {
-                    ranges.append((start + pos)..<(start + count))
-                    break
-                }
-            }
-            return ranges
-        }
-    }
-
-    /// 讀入帳本。三態:不存在(空帳本合法)、存在但 I/O 失敗(unreadable→poisoned)、
-    /// 內容已收尾/中段行損壞(malformed→poisoned)。尾端未收尾片段(部分 append)可容忍。
-    private func load() {
+    /// Called at the start of each refresh: a full disk or a locked file must not stop the app until it is restarted.
+    /// `refreshLockHeld`: the caller has `refresh.lock`, which the import otherwise takes itself.
+    public func recover(refreshLockHeld: Bool = false) {
+        guard loadError != nil || writeFailed || readOnly else { return }
         loadError = nil
-        needsReload = false
-        events = []
-        ids = []
-        reservedRawIDs = []
-        rawOnlyProviderIDs = []
-        internPool = [:]
-        revision &+= 1   // 任何重建都推進世代(過度失效安全;失效不足才是 bug)
-        guard let fileURL else { return }
-        // C-MF3:讀資料與取指紋之間可能被併發(持鎖)寫入夾擊 → 記憶體配到過期位元組卻標成新指紋。
-        // 讀前後各取指紋,重試取穩定快照;仍不穩則 expectedFingerprint=nil 強制下一輪重載對帳。
-        let data: Data
-        var stableFingerprint: FileFingerprint?
-        var attempt = 0
-        while true {
-            let fpBefore = currentFingerprint()
-            let d: Data
-            do {
-                d = try Data(contentsOf: fileURL)
-            } catch {
-                // xcheck r1(sol MF1):讀不到時必須清掉舊指紋,否則「檔案被暫時移走→
-                // 空帳本→同一 inode 移回(指紋不變)」會讓 reloadIfChanged 永遠跳過重載,
-                // 帳本從此永空。清成 nil 後:檔案持續缺失 → nil==nil 穩態不重載(正確);
-                // 檔案再現(任何指紋)→ nil != fp 觸發重載恢復。unreadable 分支由
-                // reloadIfChanged 的 loadError 保護恢復 prior 指紋,不受影響。
-                expectedFingerprint = nil
-                if !AtomicJSON.pathIsGenuinelyMissing(fileURL.path) {
-                    loadError = StateReadError.unreadable(underlying: error)   // 存在但讀不到/斷 symlink → poisoned
-                }
-                return   // 真的不存在 → 空帳本(合法)
-            }
-            let fpAfter = currentFingerprint()
-            attempt += 1
-            if fpBefore == fpAfter { data = d; stableFingerprint = fpAfter; break }
-            if attempt >= 3 { data = d; stableFingerprint = fpAfter; needsReload = true; break }   // R2-MF5:仍不穩 → needsReload 強制下輪重載(不靠 nil 哨兵)
+        writeFailed = false
+        if fileURL != nil || db == nil {   // an open connection can hold on to the damage after the file was repaired
+            db = nil
+            open(refreshLockHeld: refreshLockHeld)
         }
-        expectedFingerprint = stableFingerprint
-        let decoder = Self.ledgerLineDecoder()   // v3.3:typed membership ≡ removal classifier
-        var loaded: [UsageEvent] = []
-        var firstDecodeError: Error?
-        let ranges = Self.lineRanges(in: data)
-        loaded.reserveCapacity(ranges.count)
-        ids.reserveCapacity(ranges.count)
-        for r in ranges {
-            let line = data.subdata(in: r)
-            do {
-                let e = try decoder.decode(UsageEvent.self, from: line)
-                if ids.insert(e.id).inserted { loaded.append(interned(e)) }
-            } catch {
-                // 零星無法解碼行(部分 append 的斷尾/斷頭)容忍——維持既有「斷尾→續寫復原」;僅記首錯。
-                if firstDecodeError == nil { firstDecodeError = error }
-                // #48 MF3 clearing twin:decoder 拒收但仍是完整 JSON 且能抽出 stable id 的行 ⇒ 保留
-                // 為 collision-reserved(斷尾片段抽不出 id ⇒ 自然不納入,維持既有 torn-tail 容忍)。
-                if let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-                   let rid = obj["id"] as? String {
-                    reservedRawIDs.insert(rid)
-                    // v3.3 §1b O4 arm:同一 raw-only 界定(有 stable id)之下提取 providerId
-                    // 在場證據(classifier-rejected 行仍是 full-physical-ledger evidence)。
-                    if let pid = obj["providerId"] as? String { rawOnlyProviderIDs.insert(pid) }
-                }
-            }
-        }
-        // 契約 A:非空內容卻解不出任何有效事件(含只有換行位元組的損壞檔)→ malformed(poisoned,不覆寫;C-MF7b)。
-        if loaded.isEmpty && !data.isEmpty {
-            loadError = StateReadError.malformed(underlying: firstDecodeError ?? JSONCodecError.notADictionary)
-            return
-        }
-        events = loaded.sorted { $0.timestamp < $1.timestamp }
+        read("SELECT count(*) FROM (SELECT 1 FROM events LIMIT 1)") { _ in false }
+        if readOnly { loadError = Self.notWritable }
+        localRevision &+= 1
     }
 
-    /// 目前磁碟檔的身分指紋(dev,ino,size,mtime);檔案不存在或 stat 失敗回 nil。
-    private func currentFingerprint() -> FileFingerprint? {
-        guard let fileURL else { return nil }
-        var st = stat()
-        guard stat(fileURL.path, &st) == 0 else { return nil }
-        return FileFingerprint(dev: Int64(st.st_dev), ino: UInt64(st.st_ino), size: Int64(st.st_size),
-                               mtimeSec: Int64(st.st_mtimespec.tv_sec), mtimeNsec: Int64(st.st_mtimespec.tv_nsec))
-    }
+    private static let notWritable = SQLiteDB.Failure(code: 8, message: "usage.sqlite cannot be written")
 
-    /// 其他行程(app ↔ CLI)寫入過帳本時,重新載入以收斂。
-    /// ID 為內容穩定鍵,重載後去重保證不重複計費。
-    public func reloadIfChanged() {
-        // R2-MF5:needsReload 為明確的強制重載旗標(append 半寫 / 讀取不穩時設),優先於指紋比較。
-        guard fileURL != nil, needsReload || currentFingerprint() != expectedFingerprint else { return }
-        let priorEvents = events, priorIds = ids, priorFingerprint = expectedFingerprint
-        let priorReserved = reservedRawIDs
-        let priorRawOnlyProviders = rawOnlyProviderIDs
-        load()
-        if loadError != nil {
-            // 非破壞式:讀取失敗不得清掉既有記憶體(否則後續寫入會覆寫好資料)。
-            // 保留舊狀態;coordinator 見 loadError 會中止本輪寫入(#44 契約 A)。
-            events = priorEvents
-            ids = priorIds
-            reservedRawIDs = priorReserved
-            rawOnlyProviderIDs = priorRawOnlyProviders
-            expectedFingerprint = priorFingerprint
-            needsReload = true   // 讀取失敗 → 保持強制重載,下輪再試
-            revision &+= 1       // 狀態又換回舊集 → 再推進一次世代(只多不少)
-        }
-    }
-
-    /// 去重後併入新事件(keep-first,串流重複行不會重複計費),回傳實際新增數。
-    /// 交易式 append(契約 B):先落盤成功才提交記憶體;失敗則**記憶體完全不變**(無 split-brain),
-    /// 並設 `writeError` 供 coordinator 檢查後上拋。poisoned(loadError)時亦拒絕寫入。回傳實際新增數
-    /// (落盤失敗回 0——0 可能是全去重或落盤失敗,呼叫端須以 `writeError` 區分,不可只看回傳值)。
-    @discardableResult
-    public func append(_ newEvents: [UsageEvent]) -> Int {
-        writeError = nil
-        if let loadError { writeError = loadError; return 0 }
-        // #48 clearing-r1 (luna + sol MUST-FIX):漂移檢查必須在 dedup **之前**且涵蓋所有 persistAppend
-        // 分支。否則:(sol) 撞陳舊 ids/reservedRawIDs 的 event 會在下方 dedup 就 SKIP、於 `guard
-        // !inserted.isEmpty` 提早 return,persistAppend 的漂移檢查根本不跑 → 有效 event 靜默略過
-        //(writeError==nil)+ coordinator 前進 watermark = 遺失(A);(luna) persistAppend 的
-        // missing/zero-length 分支會盲寫 [new] 覆蓋他方 truncate/unlink 後的檔(記憶體/磁碟分歧、遮蔽漂移)。
-        // #48 clearing-r2 (luna-max defensive-NIT):鏡射 rewritePreflightOK/casPreflight 的**完整**
-        // tri-state——nil 指紋僅在「可證明缺檔」時才等同 expected nil;不可 stat 的既有檔不可信 ⇒
-        // refuse(否則 nil==nil 誤判 no-drift,讓撞陳舊 id 的 skip 繞過 fail-closed)。此格在 open⟹stat
-        // 下不可達(read 成功 ⟹ stat 必成功,故 load 不會留 expectedFingerprint=nil+非空帳本),純防禦式
-        // 一致性,使兩個 append preflight 與既有 rewrite/cas preflight 共用同一 nil 語意。
-        // fail-closed:設 needsReload + writeError、不寫入,下輪 reloadIfChanged 對帳(殘餘寫時微窗同 #64)。
-        if let fileURL {
-            let cur = currentFingerprint()
-            if needsReload
-               || (cur == nil && !AtomicJSON.pathIsGenuinelyMissing(fileURL.path))
-               || cur != expectedFingerprint {
-                needsReload = true
-                writeError = CocoaError(.fileWriteUnknown)
-                return 0
-            }
-        }
-        var inserted: [UsageEvent] = []
-        var batchIds: Set<String> = []
-        // #48 MF3 clearing twin:knownIDs = ids ∪ reservedRawIDs;不得重用 raw-only 保留 id(否則
-        // 提交無法 canonicalize 的重複)。與既有 keep-first 一致:碰撞即略過(不新增),不拋錯。
-        for e in newEvents where !ids.contains(e.id) && !reservedRawIDs.contains(e.id) && batchIds.insert(e.id).inserted {
-            inserted.append(e)
-        }
-        guard !inserted.isEmpty else { return 0 }
+    private func open(refreshLockHeld: Bool) {
+        readOnly = false
         do {
-            try persistAppend(inserted)          // 先落盤
+            if let fileURL {   // holds local paths: readable by this user only (SQLite gives its side files the same mode)
+                // SQLite puts its journal next to the file, so the folder must be writable as well.
+                let folder = fileURL.deletingLastPathComponent().path
+                let fd = access(folder, W_OK) == 0
+                    ? Darwin.open(fileURL.path, O_CREAT | O_RDWR, 0o600) : -1
+                let error = errno
+                if fd < 0, [EACCES, EPERM, EROFS].contains(error) || AtomicJSON.pathIsGenuinelyMissing(folder) {
+                    return try openReadOnly(fileURL)
+                }
+                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
+                fchmod(fd, 0o600)
+                close(fd)
+            }
+            let db = try SQLiteDB(path: fileURL?.path ?? ":memory:")
+            let version = try schemaVersion(of: db)   // before anything that writes to the file
+            guard version <= Self.schemaVersion else {
+                throw SQLiteDB.Failure(code: 0, message: "usage.sqlite was written by a newer app version")
+            }
+            // WAL: the app can read while the refresh writes. FULL + fullfsync: a committed event survives a power cut,
+            // so a scan mark written after it can never point past lost events.
+            try db.executeWaiting("PRAGMA journal_mode=WAL")
+            try db.execute("PRAGMA synchronous=FULL; PRAGMA fullfsync=1; PRAGMA cache_size=-1024")
+            self.db = db
+            if version < Self.schemaVersion {
+                let folder = fileURL?.deletingLastPathComponent()
+                // An older app version may be in the middle of a refresh: its ledger and OpenCode totals belong together.
+                let lock = folder.flatMap { refreshLockHeld || !LegacyLedgerImport.isNeeded(in: $0) ? nil
+                    : FileLock(url: $0.appendingPathComponent("refresh.lock")) }
+                if let lock, !lock.acquire(timeout: 10) {
+                    throw SQLiteDB.Failure(code: 5, message: "another process is refreshing — usage is converted at the next refresh")
+                }
+                defer { lock?.release() }
+                try create(db, importingFrom: folder)
+                try db.execute("PRAGMA wal_checkpoint(TRUNCATE)")   // the import can leave a journal as large as the data
+            }
         } catch {
-            writeError = error                    // 失敗:記憶體不提交(無 split-brain),上報旗標
-            needsReload = true                    // C-MF4/R2-MF5:部分寫入可能已改磁碟 → 強制下一次 reloadIfChanged 對帳
-            return 0
+            db = nil
+            loadError = error
         }
-        // 落盤成功才提交記憶體;駐留也在此時才做(xcheck r1:失敗的 append 不得污染池,
-        // 否則不可寫的帳本會讓連續失敗批次的字串無事件背書地永駐)。
-        for e in inserted {
-            ids.insert(e.id)
-            events.append(interned(e))
+    }
+
+    private func openReadOnly(_ fileURL: URL) throws {
+        if !AtomicJSON.pathIsGenuinelyMissing(fileURL.path) {
+            let db = try SQLiteDB(readingOnly: fileURL.path)
+            let version = try schemaVersion(of: db)
+            guard version <= Self.schemaVersion else {
+                throw SQLiteDB.Failure(code: 0, message: "usage.sqlite was written by a newer app version")
+            }
+            if version == Self.schemaVersion { self.db = db }
         }
-        let batchMonotonic = zip(inserted, inserted.dropFirst()).allSatisfy { $0.timestamp <= $1.timestamp }
-        let appendedAfterLast = events.count == inserted.count
-            || inserted.allSatisfy { $0.timestamp >= events[events.count - inserted.count - 1].timestamp }
-        if !(batchMonotonic && appendedAfterLast) {
-            events.sort { $0.timestamp < $1.timestamp }
+        if db == nil {   // not converted yet: the old ledger is read into memory
+            let db = try SQLiteDB(path: ":memory:")
+            self.db = db
+            try create(db, importingFrom: fileURL.deletingLastPathComponent(), keepingAnchors: false)
         }
-        revision &+= 1
-        return inserted.count
+        readOnly = true
+    }
+
+    private func schemaVersion(of db: SQLiteDB) throws -> Int {
+        var version = 0
+        try db.each("PRAGMA user_version") { version = $0.int(0); return false }
+        return version
+    }
+
+    private func create(_ db: SQLiteDB, importingFrom folder: URL?, keepingAnchors: Bool = true) throws {
+        try write { _ in
+            // Another process may have finished the import while this one waited for the lock.
+            guard try schemaVersion(of: db) < Self.schemaVersion else { return }
+            try db.execute("""
+                CREATE TABLE names(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL UNIQUE);
+                CREATE TABLE events(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, time REAL NOT NULL,
+                    provider INTEGER NOT NULL, account INTEGER, project INTEGER, projectName INTEGER, model INTEGER,
+                    kind INTEGER NOT NULL, path INTEGER, input INTEGER NOT NULL, output INTEGER NOT NULL,
+                    cacheRead INTEGER NOT NULL, cacheWrite5m INTEGER NOT NULL, cacheWrite1h INTEGER NOT NULL,
+                    cacheWriteUnknown INTEGER NOT NULL, cost REAL, speed INTEGER);
+                CREATE INDEX eventsByTime ON events(time);
+                CREATE INDEX eventsByProvider ON events(provider, time);
+                CREATE TABLE marks(provider TEXT NOT NULL, path TEXT NOT NULL, offset INTEGER NOT NULL,
+                    size INTEGER NOT NULL, context TEXT, PRIMARY KEY(provider, path)) WITHOUT ROWID;
+                CREATE TABLE limits(provider TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
+                CREATE TABLE unreadable(provider TEXT PRIMARY KEY) WITHOUT ROWID;
+                """)
+            if let folder {
+                try LegacyLedgerImport.run(from: folder, into: self)
+                if keepingAnchors { try LegacyLedgerImport.copyAnchors(in: folder) }
+            }
+            try db.execute("PRAGMA user_version=\(Self.schemaVersion)")
+        }
+    }
+
+    // MARK: - Writing
+
+    /// Adds the events not stored yet (the first copy of an id wins) and returns how many were new. All or nothing.
+    @discardableResult
+    public func append(_ newEvents: [UsageEvent]) throws -> Int {
+        guard !newEvents.isEmpty else { return 0 }
+        let added = try write { _ in try insert(newEvents) }
+        if added > 0 { localRevision &+= 1 }
+        return added
+    }
+
+    /// One transaction, also when nested. Ids of names are looked up anew in each: a rollback or another process may
+    /// have removed some.
+    private func write<T>(_ body: (SQLiteDB) throws -> T) throws -> T {
+        let db = try writable()
+        if inWrite { return try body(db) }
+        inWrite = true
+        defer { inWrite = false }
+        nameIds = [:]
+        do {
+            return try db.transaction { try body(db) }
+        } catch {
+            names = [:]
+            nameIds = [:]
+            writeFailed = true
+            throw error
+        }
+    }
+
+    /// `append` without its own transaction.
+    func insert(_ newEvents: [UsageEvent]) throws -> Int {
+        let db = try writable()
+        var added = 0
+        for e in newEvents {
+            let t = e.tokens
+            added += try db.run("""
+                INSERT OR IGNORE INTO events(id, time, provider, account, project, projectName, model, kind, path, input,
+                    output, cacheRead, cacheWrite5m, cacheWrite1h, cacheWriteUnknown, cost, speed)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, [e.id, e.timestamp.timeIntervalSince1970,
+                      try nameId(UsageEvent.canonicalProviderId(e.providerId)), try nameId(e.accountId),
+                      try nameId(e.projectId), try nameId(e.projectName), try nameId(e.modelId), try nameId(e.sourceKind),
+                      try nameId(e.sourcePath), t.input, t.output, t.cacheRead, t.cacheWrite5m, t.cacheWrite1h,
+                      t.cacheWriteUnknown, e.providerCostUSD, try nameId(e.speed)])
+        }
+        return added
+    }
+
+    /// Deletes events older than the retention period and, once a day, the names (projects, paths) no event uses.
+    public func deleteExpired(retentionDays: Int, now: Date = Date()) throws {
+        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now).timeIntervalSince1970
+        let cleanNames = abs(now.timeIntervalSince(lastNameCleanup)) > 86400
+        let deleted = try write { db in
+            let deleted = try db.run("DELETE FROM events WHERE time < ?", [cutoff])
+            if cleanNames {
+                let used = ["provider", "account", "project", "projectName", "model", "kind", "path", "speed"]
+                    .map { "SELECT \($0) FROM events WHERE \($0) IS NOT NULL" }.joined(separator: " UNION ")
+                try db.run("DELETE FROM names WHERE id NOT IN (\(used))")
+            }
+            return deleted
+        }
+        if cleanNames {
+            lastNameCleanup = now
+            names = [:]
+        }
+        if deleted > 0 { localRevision &+= 1 }
+    }
+
+    private func writable() throws -> SQLiteDB {
+        if let loadError { throw loadError }
+        if readOnly { throw Self.notWritable }
+        guard let db else { throw CocoaError(.fileWriteUnknown) }
+        return db
+    }
+
+    private func nameId(_ text: String?) throws -> Int? {
+        guard let text else { return nil }
+        if let id = nameIds[text] { return id }
+        let db = try writable()
+        var id: Int?
+        func find() throws { try db.each("SELECT id FROM names WHERE text = ?", [text]) { id = $0.int(0); return false } }
+        try find()
+        if id == nil {   // looked up first: even an ignored insert would count as a change of the file
+            try db.run("INSERT INTO names(text) VALUES(?)", [text])
+            try find()
+        }
+        nameIds[text] = id
+        return id
+    }
+
+    // MARK: - Scan marks
+
+    func scanState(providerId: String) throws -> ScanState {
+        var state = ScanState()
+        try writable().each("SELECT path, offset, size, context FROM marks WHERE provider = ?", [providerId]) { row in
+            state.files[row.string(0) ?? ""] = FileScanMark(offset: Int64(row.int(1)), size: Int64(row.int(2)),
+                                                            context: try Self.decodeContext(row.string(3)))
+            return true
+        }
+        return state
+    }
+
+    /// Stores only what differs between `old` and `new`.
+    func saveScanState(_ new: ScanState, replacing old: ScanState, providerId: String) throws {
+        guard new != old else { return }
+        try write { db in
+            for (path, mark) in new.files where old.files[path] != mark {
+                let context = try mark.context.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+                try db.run("INSERT OR REPLACE INTO marks VALUES(?,?,?,?,?)",
+                           [providerId, path, Int(mark.offset), Int(mark.size), context])
+            }
+            for path in old.files.keys where new.files[path] == nil {
+                try db.run("DELETE FROM marks WHERE provider = ? AND path = ?", [providerId, path])
+            }
+        }
+    }
+
+    private static func decodeContext(_ text: String?) throws -> [String: String]? {
+        try text.map { try JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
+    }
+
+    // MARK: - Limits
+
+    /// The state of each provider as `LimitEngine` encodes it.
+    func storedLimits() throws -> [String: String] {
+        var limits: [String: String] = [:]
+        if let loadError { throw loadError }
+        try db?.each("SELECT provider, state FROM limits") { row in
+            limits[row.string(0) ?? ""] = row.string(1) ?? ""
+            return true
+        }
+        return limits
+    }
+
+    /// Stores these providers' limits in one transaction with what `also` stores.
+    func saveLimits(_ limits: [String: String], also: () throws -> Void = {}) throws {
+        guard !limits.isEmpty else { return try also() }
+        try write { db in
+            for (provider, state) in limits { try db.run("INSERT OR REPLACE INTO limits VALUES(?,?)", [provider, state]) }
+            try also()
+        }
+    }
+
+    /// Old ledger lines of this provider that could not be read. OpenCode accounting treats them as evidence of past use.
+    func noteUnreadableLine(providerId: String) throws {
+        try writable().run("INSERT OR IGNORE INTO unreadable VALUES(?)", [UsageEvent.canonicalProviderId(providerId)])
+    }
+
+    public func hasUnreadableLines(providerId: String) -> Bool {
+        var found = false
+        read("SELECT 1 FROM unreadable WHERE provider = ?", [providerId]) { _ in found = true; return false }
+        return found
     }
 
     // MARK: - #50 R-retention:單一 retention predicate
@@ -347,559 +326,94 @@ public final class UsageLedger {
         timestamp < retentionCutoff(retentionDays: retentionDays, now: now)
     }
 
-    /// #50:某個決定性事件 id 是否已在帳本(含 raw-only 保留 id)。
-    ///
-    /// **只在該事件未過期時才可作為證據** —— compaction 會把過期事件的 id 一併移除且不留
-    /// tombstone,故「不存在」對過期事件不可判定。呼叫端須先以 `isExpired` 分流。
+    // MARK: - Reading
+
+    /// All reads in `body` see the same state, whatever another process stores meanwhile. Can be nested. Nothing may be
+    /// written inside.
+    func snapshot<T>(_ body: () -> T) -> T {
+        guard let db, !inSnapshot else { return body() }
+        do { try db.execute("BEGIN") } catch { loadError = error; return body() }
+        inSnapshot = true
+        defer {
+            inSnapshot = false
+            try? db.execute("COMMIT")
+        }
+        return body()
+    }
+
+    /// A failed read is reported through `loadError`, which stops the next refresh from writing.
+    private func read(_ sql: String, _ values: [Any?] = [], _ body: (SQLiteDB.Row) throws -> Bool) {
+        guard let db else { return }
+        do { try db.each(sql, values, body) } catch { loadError = error }
+    }
+
+    private func name(_ row: SQLiteDB.Row, _ column: Int32) -> String? {
+        guard !row.isNull(column) else { return nil }
+        let id = row.int(column)
+        if let text = names[id] { return text }
+        var text: String?
+        read("SELECT text FROM names WHERE id = ?", [id]) { text = $0.string(0); return false }
+        names[id] = text
+        return text
+    }
+
+    /// `sourcePath` is stored but not loaded: nothing reads it back, and it is the only long, many-valued text.
+    private static let columns = """
+        id, time, provider, account, project, projectName, model, kind, input, output, cacheRead, cacheWrite5m, \
+        cacheWrite1h, cacheWriteUnknown, cost, speed
+        """
+
+    private func event(_ row: SQLiteDB.Row) -> UsageEvent {
+        UsageEvent(id: row.string(0) ?? "", providerId: name(row, 2) ?? "", accountId: name(row, 3),
+                   projectId: name(row, 4), projectName: name(row, 5), modelId: name(row, 6),
+                   timestamp: Date(timeIntervalSince1970: row.double(1)),
+                   tokens: TokenBreakdown(input: row.int(8), output: row.int(9), cacheRead: row.int(10),
+                                          cacheWrite5m: row.int(11), cacheWrite1h: row.int(12),
+                                          cacheWriteUnknown: row.int(13)),
+                   sourceKind: name(row, 7) ?? "", providerCostUSD: row.isNull(14) ? nil : row.double(14),
+                   speed: name(row, 15))
+    }
+
     public func containsEvent(id: String) -> Bool {
-        ids.contains(id) || reservedRawIDs.contains(id)
+        var found = false
+        read("SELECT 1 FROM events WHERE id = ?", [id]) { _ in found = true; return false }
+        return found
     }
 
-    /// v3.3 §1b O4 raw-only 在場證據:此 provider 是否有 classifier-rejected(raw-only)行
-    /// 物理在場。hasPriorEvidence 的 ledger arm 必須含此源 —— classifier unification 使
-    /// strict-rejected 行離開 typed events,typed 集縮小不得使 O4 證據提前於 physical
-    /// compaction 消失(§1b non-regression;僅 authority-establishment 用,非 product surface)。
-    public func hasRawOnlyEvidence(providerId: String) -> Bool {
-        rawOnlyProviderIDs.contains(providerId)
-    }
-
-    /// 清除上一輪的落盤失敗旗標(coordinator 於每輪刷新起始呼叫,避免陳舊 writeError 誤觸後續 break;R2-NIT)。
-    public func clearWriteError() {
-        writeError = nil
-    }
-
-    /// 落盤新增行。失敗即 throw(不再吞錯);呼叫端據此不提交記憶體(契約 B)。
-    private func persistAppend(_ newEvents: [UsageEvent]) throws {
-        guard let fileURL else { return }   // 記憶體模式:視為成功
-        try AppPaths.ensureDirectory(fileURL.deletingLastPathComponent())
-        let encoder = AtomicJSON.encoder()
-        var blob = Data()
-        for e in newEvents {
-            blob.append(try encoder.encode(e))
-            blob.append(0x0A)
-        }
-        // R2-MF6 / round-3 P1-A(tri-state fail-closed):原子「整檔建立」只在「確認缺檔」或「stat 成功且 size==0」;
-        // stat 失敗 / 狀態不明一律不整檔覆寫(否則會把既有非空帳本清成只剩本批次 → 史料遺失)。其餘走 FileHandle
-        // 續尾,且**開檔後以實際 end 為準**(不信任先前 stat),`if end > 0` 亦避免 stat/open 間被截斷至 0 造成 end-1 underflow。
-        let fp = currentFingerprint()
-        if AtomicJSON.pathIsGenuinelyMissing(fileURL.path) {
-            expectedFingerprint = try atomicWriteCapturingFingerprint(blob, to: fileURL)   // 確認缺檔 → 原子建立
-        } else if let fp {
-            if fp.size == 0 {
-                expectedFingerprint = try atomicWriteCapturingFingerprint(blob, to: fileURL)   // stat 成功且確認空檔 → 原子建立
-            } else {
-                // #48 gate-r5 sol MF2:續尾寫入前必須確認磁碟指紋未漂移(與 casPreflight/
-                // rewritePreflightOK 同級的 tri-state)。否則 seekToEnd 之前落地的他方寫入會被
-                // 吸收進 end,r4 size 檢查亦無法察覺 → 可提交重複 id(無法 canonicalize)的帳本。
-                // 寫入當下重採指紋比對(縮小 race window);漂移 ⇒ fail-closed:設 needsReload、拋錯
-                // 讓上層(writeError)對帳,不寫入。(重採→開檔→seek 的殘餘微窗同 stat→rename,#64。)
-                guard !needsReload, currentFingerprint() == expectedFingerprint else {
-                    needsReload = true
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                // stat 成功且非空 → FileHandle 續尾。開檔後以**實際** end 為準(不信任先前 stat),
-                // `if end > 0` 亦避免 stat/open 間被截斷至 0 造成 end-1 underflow。
-                let handle = try FileHandle(forWritingTo: fileURL)
-                defer { try? handle.close() }
-                let end = try handle.seekToEnd()
-                if end > 0 {
-                    let reader = try FileHandle(forReadingFrom: fileURL)
-                    defer { try? reader.close() }
-                    try reader.seek(toOffset: end - 1)
-                    if try reader.read(upToCount: 1)?.first != 0x0A {
-                        blob.insert(0x0A, at: 0)
-                    }
-                }
-                try handle.write(contentsOf: blob)
-                // #64 P2:F_FULLFSYNC(契約 B durable ack;plain fsync 只到 drive cache——斷電下
-                // drive 亂序寫回可讓 un-synced watermark 落盤而 append bytes 消失 = watermark leads,
-                // 違反 P3 invariant)。任何失敗(含 ENOTSUP)= append failed,不降級(DP-1)。
-                // bytes 已出 → outcome unknown 非 rollback:不 ack、不提交記憶體、needsReload
-                // 令下輪 reloadIfChanged 對帳({完整吸收 | torn-tail 容忍} 皆合法)。
-                guard durabilityOps.syncFile(handle.fileDescriptor) == 0 else {
-                    let err = errno
-                    needsReload = true
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
-                }
-                // sol r3 MF2:指紋必須描述**我們自己的寫入**——以 fstat(fd) 於寫入當下捕捉,
-                // 不得事後 re-stat 路徑(write→stat 間他方落盤會把指紋毒化成「已含他方事件」,
-                // 記憶體卻沒有 → reload 不觸發 → CAS 過檢 → 之後的 replace 刪掉他方事件)。
-                // sol r4 MF5:fsync→fstat 之間他方 append 仍可混入——以「尺寸必須恰為 end+本批
-                // bytes」驗證捕捉;不符 ⇒ 指紋不可信,清空並強制下輪對帳(fail closed,不採他方狀態)。
-                let captured = Self.fingerprint(ofFD: handle.fileDescriptor)
-                if let captured, captured.size == Int64(end) + Int64(blob.count) {
-                    expectedFingerprint = captured
-                } else {
-                    expectedFingerprint = nil
-                    needsReload = true
-                }
-            }
-        } else {
-            // stat 失敗但非「確認缺檔」(權限/IO/斷 symlink…)→ fail-closed:不覆寫、不冒險,拋錯讓上層(writeError)對帳。
-            throw CocoaError(.fileWriteUnknown)
-        }
-    }
-
-    /// compact 結果(#48 gate-r1 luna L2:contract step 4「compact 失敗則不得比較或 replacement」
-    /// 需要呼叫端可見的失敗訊號;沿用既有安全行為,只補回報)。
-    public enum CompactResult: Equatable, Sendable {
-        case noop            // 無事可丟(未重寫;raw bytes 原封不動)
-        case applied         // 已重寫並提交
-        case skippedSuspectRaw   // 呼叫端判定 raw 層可疑而跳過(luna L1:不得在 gate 前消滅 raw 證據)
-        case failed          // 落盤失敗(舊記憶體與舊檔案皆保留)
-        case poisoned        // loadError,未動
-    }
-
-    /// 丟棄保留期以外的舊事件並重寫帳本檔。交易式(契約 B):先落盤成功才提交記憶體;
-    /// 失敗則舊記憶體與舊檔案皆保留(acceptance #5)。poisoned 時不動。
-    @discardableResult
-    public func compact(retentionDays: Int, now: Date = Date()) -> CompactResult {
-        guard loadError == nil else { return .poisoned }
-        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now)   // #50 R-retention:單一 predicate
-        // O(1) 短路:最舊事件仍在保留期內 → 無事可壓縮(原本每輪 refresh 都 filter
-        // 整個 9 萬+ 陣列,只為發現「沒東西可丟」)。
-        if let oldest = events.first, oldest.timestamp >= cutoff { return .noop }
-        let kept = events.filter { $0.timestamp >= cutoff }
-        guard kept.count != events.count else { return .noop }
-        guard let fileURL else {   // 記憶體模式:直接套用
-            events = kept
-            ids = Set(kept.map(\.id))
-            reservedRawIDs = []   // #48 MF3 clearing twin:typed 重寫丟棄所有 raw-only 行
-            rawOnlyProviderIDs = []   // v3.3:與 reservedRawIDs 同步(typed 重寫後無 raw-only 行)
-            rebuildInternPool()    // 事件被移除 → 池重建才有界(xcheck r1)
-            revision &+= 1
-            return .applied
-        }
-        // sol r3 MF1:compact 是「整檔破壞式重寫」,與 replace 同級——未對帳快照(unstable load /
-        // append 半寫)或指紋不可驗/不符(穩定 reload 後他方落盤、或不可 stat)時,typed 記憶體
-        // 不可信,一律拒絕重寫。compact 在 coordinator 中先於 gate 執行,缺 guard 即 gate 前 history-loss。
-        guard rewritePreflightOK() else { return .failed }
-        do {
-            let fp = try writeAllAtomic(kept, to: fileURL)   // 先落盤(可能 throw);寫入當下捕捉指紋
-            events = kept                                     // 成功才提交記憶體
-            ids = Set(kept.map(\.id))
-            reservedRawIDs = []   // #48 MF3 clearing twin:typed 重寫丟棄所有 raw-only 行
-            rawOnlyProviderIDs = []   // v3.3:與 reservedRawIDs 同步
-            rebuildInternPool()                               // 事件被移除 → 池重建才有界(xcheck r1)
-            expectedFingerprint = fp   // 寫入當下捕捉(sol r3 MF2),取代事後 re-stat
-            revision &+= 1
-            return .applied
-        } catch {
-            // 落盤失敗 → 舊記憶體與舊檔案皆保留
-            return .failed
-        }
-    }
-
-    /// raw 保存式 compact(sol r3 MF3):在**已通過整檔 canonicalization** 的 raw bytes 上做行級手術——
-    /// 只丟「可解析且確定過期」的行,其餘**逐位元組保留**(不經 typed decode→encode round-trip,
-    /// 不改寫任何 provider 的 raw 表示;timestamp 無法解析 ⇒ fail-closed 保留)。
-    /// caller(coordinator precheck)保證 raw 即目前磁碟內容且 canonicalization 成功。
-    @discardableResult
-    public func compactRawPreserving(retentionDays: Int, now: Date, raw: Data) -> CompactResult {
-        guard loadError == nil else { return .poisoned }
-        guard let fileURL else { return compact(retentionDays: retentionDays, now: now) }   // 記憶體模式無 raw 可保
-        guard rewritePreflightOK() else { return .failed }
-        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now)   // #50 R-retention:單一 predicate
-        var newData = Data()
-        var dropped = 0
-        // Memory P2 Option C:keep/drop 判定移入 per-line autoreleasepool —— 每行 JSONSerialization 的
-        // NSDictionary 於 pool 內 drain(不累積整檔 ~186K 個「simultaneously live temporary representations」);
-        // 僅三態決策逃出,bytes append 在 pool 外。drop 判準、.failed 語義、newData 內容**逐字不變**
-        //(pool body 內的 `return` 僅返回決策值,非函式返回)。
-        enum LineDecision { case keep, drop, failParse }
-        for line in raw.split(separator: 0x0A, omittingEmptySubsequences: false) {
-            if line.isEmpty { continue }   // 尾端 trailing-newline 空段(canonicalization 已拒內部空白行)
-            let decision: LineDecision = autoreleasepool {
-                guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else {
-                    return .failParse   // 防禦性:caller 已 canonicalize 成功,解析失敗即拒絕重寫(不冒險)
-                }
-                // sol r4 MF2:丟棄判定必須用 strict 解析(整串消耗+明確時區)——lenient 解析接受
-                // 垃圾後綴("…T00:00:00garbage"),會把 canonical 域視為 opaque 字串的行誤判為過期而刪除。
-                if let ts = obj["timestamp"] as? String, let d = ISO8601.parse(ts, strict: true), d < cutoff {
-                    return .drop   // 唯一允許丟棄的行:timestamp 可解析且確定過期
-                }
-                return .keep
-            }
-            switch decision {
-            case .failParse: return .failed
-            case .drop: dropped += 1
-            case .keep:
-                newData.append(contentsOf: line)
-                newData.append(0x0A)
-            }
-        }
-        guard dropped > 0 else { return .noop }
-        // #48 clearing-final sol#1:先 re-decode newData 再決定是否寫入——若丟棄後只剩 canonical 但
-        // decoder-拒收的 raw-only 行(load() 會判該檔 poison),**絕不提交該狀態**:return .failed、
-        // 原檔逐位元組保留(否則 retention compaction 會把健康帳本變 poisoned)。typed 視角以寫前的
-        // newData 重新解碼(不用 cutoff 近似,保證與 fresh load 一致;grok r4)。
-        var reloaded: [UsageEvent] = []
-        var reloadedIDs = Set<String>()
-        var reloadedReserved = Set<String>()
-        var reloadedRawOnlyProviders = Set<String>()   // v3.3:O4 raw-only 證據隨檔案重建
-        let decoder = Self.ledgerLineDecoder()   // v3.3:與 load 同一 classifier(重建視角一致)
-        for line in newData.split(separator: 0x0A, omittingEmptySubsequences: true) {
-            // Memory P2 Option C:re-decode 的 JSONDecoder / JSONSerialization 中介物件於 pool 內 drain
-            //(reloaded 事件為 value type,append 後逃出;集合插入皆為外層變數,語義不變)。
-            autoreleasepool {
-                if let e = try? decoder.decode(UsageEvent.self, from: Data(line)) {
-                    if reloadedIDs.insert(e.id).inserted { reloaded.append(e) }
-                } else if let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                          let rid = obj["id"] as? String {
-                    reloadedReserved.insert(rid)   // #48 MF3 clearing twin:保留的 raw-only 行 id ⇒ collision-reserved
-                    // v3.3 §1b O4 arm:與 load 同界(有 id 的 raw-only 行)提取 providerId 證據。
-                    if let pid = obj["providerId"] as? String { reloadedRawOnlyProviders.insert(pid) }
-                }
-            }
-        }
-        if reloaded.isEmpty && !newData.isEmpty {
-            return .failed   // 全 raw-only ⇒ 不寫入、保留原檔(不提交 load()-poison 狀態)
-        }
-        do {
-            let fp = try atomicWriteCapturingFingerprint(newData, to: fileURL)   // 通過 poison 檢查才寫
-            events = reloaded.sorted { $0.timestamp < $1.timestamp }
-            ids = reloadedIDs
-            reservedRawIDs = reloadedReserved   // #48 MF3 clearing twin:保留的 raw-only id 隨檔案重建
-            rawOnlyProviderIDs = reloadedRawOnlyProviders   // v3.3:raw-only provider 證據隨檔案重建
-            rebuildInternPool()   // 事件被移除 → 池重建才有界(xcheck r1;與 compact 同原則)
-            expectedFingerprint = fp
-            revision &+= 1        // 事件集已變 → 推進世代(聚合快取失效鍵)
-            return .applied
-        } catch {
-            return .failed
-        }
-    }
-
-    /// 破壞式整檔重寫的共同前置檢查(compact 兩型共用;luna/sol r4):
-    /// needsReload ⇒ 拒絕;nil 指紋只在「可證明缺檔」時可與 expected nil 相等(不可 stat ⇒ 拒絕,
-    /// 與 casPreflight/persistAppend 的 tri-state 一致);其餘要求指紋與載入時完全一致,
-    /// 不符即設 needsReload 強制下輪對帳。
-    private func rewritePreflightOK() -> Bool {
-        guard !needsReload else { return false }
-        let cur = currentFingerprint()
-        if cur == nil, let fileURL, !AtomicJSON.pathIsGenuinelyMissing(fileURL.path) {
-            needsReload = true
-            return false
-        }
-        guard cur == expectedFingerprint else {
-            needsReload = true   // 磁碟已前進:強制下輪 reloadIfChanged 對帳
-            return false
-        }
-        return true
-    }
-
-    /// #48 gate-r1 luna L1:compact「將會動作」的廉價預判(typed 視角)。true ⇒ 呼叫端應先做
-    /// raw 完整性 precheck——typed 重寫會消滅 malformed/duplicate/unknown-key raw 行,
-    /// 不得在 monotonic gate 之前發生於可疑檔案上。
-    public func compactWouldAct(retentionDays: Int, now: Date = Date()) -> Bool {
-        guard loadError == nil else { return false }
-        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now)   // #50 R-retention:單一 predicate
-        return events.contains { $0.timestamp < cutoff }
-    }
-
-    /// v3.3 §2 physical-compaction scheduler(implementation policy,非產品語義;owner B2
-    /// SETTLED:N_batch=64 / T_max=1h)。retention 已是 logical contract(§1),physical
-    /// rewrite 降格為批次 housekeeping —— 本判定拆掉「steady expiry → 每 refresh 全檔 heavy
-    /// rewrite」的 storm。trigger 由 **durable event timestamps + then-current cutoff** 推出
-    ///(無任何 lastPhysicalCompactAt,process-local 或 durable 皆無;restart → 由 durable
-    /// ledger 重算,不 reset —— crash-before-attempt 的 r2 dilemma 就此關閉;
-    /// crash-DURING-attempt 之 fault-model contract 見 design §2 v3.2:retry 合法、
-    /// 不承諾 restart-independent bound)。participating set = typed events
-    ///(classifier unification 後 ≡ removal set,§2 硬鎖)。
-    /// expiredCount==0 ⇒ oldestExpired==nil ⇒ timer 分支 false(零過期絕不重寫,owner 硬鎖)。
-    public func shouldPhysicallyCompact(retentionDays: Int, now: Date = Date()) -> Bool {
-        guard loadError == nil else { return false }
-        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now)   // 同一 shared predicate
-        // events 升冪 ⇒ cutoff 下界 = expiredCount(O(log n),不掃全檔);
-        // oldestExpired = events[0](若 expiredCount > 0)。
-        let expiredCount = indexRange(of: DateInterval(start: .distantPast, end: cutoff)).count
-        guard expiredCount > 0 else { return false }
-        if expiredCount >= 64 { return true }                                        // N_batch(高流量)
-        let overdueAge = cutoff.timeIntervalSince(events[0].timestamp)               // 最老過期 row 已越界多久
-        return overdueAge >= 3600                                                    // T_max(低流量)
-    }
-
-    /// #48 CAS gate:帳本檔目前修訂(以 (dev,ino,size,mtime) 指紋為代理;nil = 檔缺/不可 stat)。
-    /// 供「重讀 baseline → 比較 → 同一 revision 邊界內 replace」的 compare-and-swap 判定。
-    public struct LedgerRevision: Equatable, Sendable {
-        let fp: FileFingerprint?
-    }
-    public func currentRevision() -> LedgerRevision { LedgerRevision(fp: currentFingerprint()) }
-
-    /// #48 gate-r1 luna L3(b) 修正:CAS 的 expected revision 必須取「typed 記憶體實際載入時」
-    /// 的指紋(expectedFingerprint),而非事後 re-stat——否則 reload 與 stat 之間落盤的他人
-    /// 寫入會讓 revision 捕捉到新指紋、記憶體卻停在舊態,CAS 過檢後以 stale 記憶體重寫、
-    /// 丟失新事件。以此值作 expected ⇒ 「記憶體 == revision」成為不變量。
-    public func loadedRevision() -> LedgerRevision { LedgerRevision(fp: expectedFingerprint) }
-
-    /// #48 gate-r2 luna L3b-殘餘:load() 三次不穩定重試後會把 stale data 標上較新 fpAfter 並設
-    /// needsReload(下輪對帳)——該狀態下 revision 看似最新、記憶體卻可能缺最新事件。
-    /// destructive gate 必須據此 fail closed;CAS overload 亦雙層拒絕。
-    public var hasUnreconciledSnapshot: Bool { needsReload }
-
-    public enum CASError: Error, Equatable { case revisionChanged }
-
-    /// CAS 版切片取代(#48 pivot §3):寫入前 re-stat;revision 與 compare 時不符 ⇒ throw
-    /// `.revisionChanged`,呼叫端必須放棄並 preserve——不得覆寫比較後才落盤的較新帳本。
-    /// (剩餘 stat→rename 微窗屬 #64 durability/commit-semantics 範圍,此處不擴。)
-    public func replaceProviderSlice(_ providerId: String, with freshEvents: [UsageEvent],
-                                     expectedRevision: LedgerRevision) throws -> Int {
-        try casPreflight(expectedRevision)
-        return try replaceProviderSlice(providerId, with: freshEvents)
-    }
-
-    /// CAS 共同前置檢查(順序固定):
-    /// 1. gate-r2 luna L3b-殘餘:未對帳快照(unstable load / append 半寫)⇒ 記憶體不可信,一律拒絕。
-    /// 2. luna r3 MF1(nil-split):「不可 stat」≠「確認缺檔」——nil 指紋只在**可證明缺檔**
-    ///    (合法空 baseline 初始化)時可與 expected nil 相等;其餘 stat 失敗一律 fail closed
-    ///    (與 persistAppend 的 tri-state 原則一致,#44)。
-    /// 3. 指紋必須與 compare 時的 loadedRevision 完全一致。
-    private func casPreflight(_ expectedRevision: LedgerRevision) throws {
-        guard !needsReload else { throw CASError.revisionChanged }
-        let cur = currentFingerprint()
-        if cur == nil, let fileURL, !AtomicJSON.pathIsGenuinelyMissing(fileURL.path) {
-            throw CASError.revisionChanged
-        }
-        guard cur == expectedRevision.fp else { throw CASError.revisionChanged }
-    }
-
-    /// raw 保存式 CAS 切片取代(sol r3 MF3):非目標 provider 的行從 `baselineRaw` **逐位元組保留**,
-    /// 只有目標 provider 的切片以 production encoder 重新編碼——typed decode→encode round-trip
-    /// 會改寫(小數秒 timestamp)或丟失(decoder 拒收但 canonicalizer 接受的行)其他 provider 的
-    /// canonical 表示,違反 per-provider isolation(無需任何 race)。caller(gate)保證:
-    /// baselineRaw 於 drift-guard 驗證後讀取、整檔 canonicalization 成功、revision 邊界由 CAS 把關。
-    public func replaceProviderSlice(_ providerId: String, with freshEvents: [UsageEvent],
-                                     expectedRevision: LedgerRevision, preservingRaw baselineRaw: Data) throws -> Int {
-        try casPreflight(expectedRevision)
-        if let loadError { throw loadError }
-        guard let fileURL else { return try replaceProviderSlice(providerId, with: freshEvents) }   // 記憶體模式無 raw 可保
-        var newData = Data()
-        var preservedForeignIDs = Set<String>()
-        for line in baselineRaw.split(separator: 0x0A, omittingEmptySubsequences: false) {
-            if line.isEmpty { continue }   // 尾端 trailing-newline 空段
-            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                  let pid = obj["providerId"] as? String, let lineID = obj["id"] as? String else {
-                throw CocoaError(.fileWriteUnknown)   // 防禦性:gate 已 canonicalize 成功;解析失敗即拒絕(不重寫)
-            }
-            if UsageEvent.canonicalProviderId(pid) != providerId {
-                newData.append(contentsOf: line)
-                newData.append(0x0A)
-                preservedForeignIDs.insert(lineID)
-            }
-        }
-        let encoder = AtomicJSON.encoder()
-        let keptTyped = events.filter { $0.providerId != providerId }
-        var seen = Set(keptTyped.map(\.id))
-        var freshAccepted: [UsageEvent] = []
-        for e in freshEvents.sorted(by: { $0.timestamp < $1.timestamp }) where seen.insert(e.id).inserted {
-            // sol r4 MF6:candidate id 與「僅存在於 raw(decoder 拒收)的外來行」撞號時,寫出的檔案
-            // 會含重複 id、立即無法 canonicalize——絕不提交已知不可驗證的帳本,整筆拒絕(preserve)。
-            guard !preservedForeignIDs.contains(e.id) else { throw CocoaError(.fileWriteUnknown) }
-            newData.append(try encoder.encode(e))
-            newData.append(0x0A)
-            freshAccepted.append(e)
-        }
-        let fp = try atomicWriteCapturingFingerprint(newData, to: fileURL)   // 先落盤;throw → 記憶體不變
-        var merged = keptTyped + freshAccepted
-        merged.sort { $0.timestamp < $1.timestamp }
-        events = merged
-        ids = seen
-        reservedRawIDs = preservedForeignIDs.subtracting(seen)   // #48 MF3 clearing twin:保留的 foreign raw-only id 仍 collision-reserved
-        rebuildInternPool()   // 舊切片事件被移除 → 池重建才有界(xcheck r1;與非-CAS 版同原則)
-        expectedFingerprint = fp
-        revision &+= 1        // 事件集已變 → 推進世代(聚合快取失效鍵)
-        return freshAccepted.count
-    }
-
-    /// 全量原子重寫帳本檔:整份 encode(任一失敗即 throw,不做半份重寫)後走 #64 P1 durable
-    /// barrier(temp→FULLFSYNC→rename→dir-fsync),回傳寫入當下捕捉的指紋。供 compact 與切片取代共用。
-    func writeAllAtomic(_ events: [UsageEvent], to url: URL) throws -> FileFingerprint {
-        let encoder = AtomicJSON.encoder()
-        var blob = Data()
-        for e in events {
-            blob.append(try encoder.encode(e))
-            blob.append(0x0A)
-        }
-        return try atomicWriteCapturingFingerprint(blob, to: url)
-    }
-
-    /// #64 P1 durable atomic rewrite(owner architecture verdict):
-    ///   temp write(write-all)→ F_FULLFSYNC(temp fd)→ fstat 捕捉指紋 → rename → fsync(parent dir)
-    /// 全部成功才回傳(= durable commit ack)。durable commit 的定義是「application 所選最強平台
-    /// 持久化屏障成功」(F_FULLFSYNC file data + dir fsync rename metadata)——Apple 文件標明
-    /// F_FULLFSYNC 亦為 best-effort,故不宣稱絕對斷電保證,只以此為 commit boundary。
-    /// Success rule:任何 barrier 失敗 = mutation failed、不 ack;bytes 可能已改變檔案系統之後的
-    /// 失敗(C7c dir-sync)= outcome-unknown + fail-closed(設 needsReload 令下輪對帳),
-    /// 絕不假設 rollback、絕不動已 rename 的 destination。
-    /// 指紋於 rename 前以 fstat(temp fd) 捕捉(sol r3 MF2 血統:rename 不改 dev/ino/size/mtime;
-    /// 等價性由 testFingerprintEquivalenceAcrossRename 以測試鎖定,不只靠此推理)。
-    func atomicWriteCapturingFingerprint(_ blob: Data, to url: URL) throws -> FileFingerprint {
-        let parent = url.deletingLastPathComponent()
-        try AppPaths.ensureDirectory(parent)
-        // DP-2:temp 與 destination 同 parent(rename 同-filesystem 原子性前提)、O_EXCL unique。
-        let tempURL = parent.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
-        let fd = open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-        // 6b-1 write-all:short write 續寫、EINTR 重試;write()==0 或其他 errno = pre-rename failure。
-        var wrote = 0
-        let total = blob.count
-        var writeErrno: Int32 = 0
-        blob.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            while wrote < total {
-                let n = write(fd, raw.baseAddress!.advanced(by: wrote), total - wrote)
-                if n > 0 { wrote += n; continue }
-                if n < 0 && errno == EINTR { continue }
-                writeErrno = (n < 0) ? errno : EIO   // n==0:無進展,視為 I/O 失敗
-                return
-            }
-        }
-        guard wrote == total else {
-            close(fd); unlink(tempURL.path)   // C7-pre:destination 未動,temp best-effort 清除
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(writeErrno))
-        }
-        // C7a:F_FULLFSYNC 任何失敗(含 ENOTSUP/EINVAL)= mutation failed;絕不降級 fsync、
-        // 絕不 transparent downgrade(owner DP-1 hard fail)。destination 仍 old。
-        guard durabilityOps.syncFile(fd) == 0 else {
-            let err = errno
-            close(fd); unlink(tempURL.path)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
-        }
-        // attempt-002 owner-accepted MUST-FIX:verify(fstat)是 P1 success sequence 的一步,
-        // 失敗 = pre-rename failure(C7a 同腿)——destination 未動、可零歧義 abort;絕無理由在
-        // 已知拿不到預期指紋時仍執行 destructive rename。(對照 P2 tail 的 post-commit fstat:
-        // 那是 #48 sol r4 MF5 的 reconciliation 層,owner 裁定維持,兩者語義不同勿混。)
-        var st = stat()
-        guard durabilityOps.statFile(fd, &st) == 0 else {
-            let err = errno
-            close(fd); unlink(tempURL.path)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err == 0 ? EIO : err))
-        }
-        let fp = FileFingerprint(dev: Int64(st.st_dev), ino: UInt64(st.st_ino), size: Int64(st.st_size),
-                                 mtimeSec: Int64(st.st_mtimespec.tv_sec), mtimeNsec: Int64(st.st_mtimespec.tv_nsec))
-        close(fd)
-        // C7b:rename 失敗 → destination 仍 old;temp best-effort 清除。
-        guard durabilityOps.renameFile(tempURL.path, url.path) == 0 else {
-            let err = errno
-            unlink(tempURL.path)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
-        }
-        // C7c:rename 已可見 → commit outcome UNKNOWN。不得 unlink(可能毀掉已 commit 的 new)、
-        // 不得回滾、不得 ack;設 needsReload 讓下輪 reloadIfChanged 對帳磁碟實況({old|new} 皆 valid)。
-        guard durabilityOps.syncDirectory(parent.path) == 0 else {
-            let err = errno
-            needsReload = true
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
-        }
-        return fp
-    }
-
-    /// fstat 版指紋(append 路徑:對已開啟的 fd 取,描述我們自己的寫入)。
-    static func fingerprint(ofFD fd: Int32) -> FileFingerprint? {
-        var st = stat()
-        guard fstat(fd, &st) == 0 else { return nil }
-        return FileFingerprint(dev: Int64(st.st_dev), ino: UInt64(st.st_ino), size: Int64(st.st_size),
-                               mtimeSec: Int64(st.st_mtimespec.tv_sec), mtimeNsec: Int64(st.st_mtimespec.tv_nsec))
-    }
-
-    /// 交易式切片取代(契約 F / codex C11):新帳本 = {其他 provider 事件} ∪ {此 provider 重掃事件},
-    /// keep-first 去重、依時間排序,先原子落盤成功才提交記憶體;失敗即 throw(記憶體與檔案皆不變)。
-    /// poisoned 時拒絕。取代「先 clearProviders 再 append」——後者因去重會變成無操作(codex M2/C11)。
-    @discardableResult
-    public func replaceProviderSlice(_ providerId: String, with freshEvents: [UsageEvent]) throws -> Int {
-        if let loadError { throw loadError }
-        let kept = events.filter { $0.providerId != providerId }
-        var merged = kept
-        var seen = Set(kept.map(\.id))
-        var accepted = 0   // 實際採納(去重後)數;供 coordinator 正確計數(codex NIT)
-        // 不預先 intern(xcheck r2):落盤失敗時 throw、記憶體不變,預駐留的字串卻會殘留
-        // 池中(反覆失敗的 reindex 會無事件背書地養大池)。提交後 rebuildInternPool()
-        // 統一駐留(append 的「成功才駐留」同一原則)。
-        for e in freshEvents where seen.insert(e.id).inserted { merged.append(e); accepted += 1 }
-        merged.sort { $0.timestamp < $1.timestamp }
-        guard let fileURL else {   // 記憶體模式
-            events = merged
-            ids = seen
-            reservedRawIDs = []   // #48 MF3 clearing twin:非-preservingRaw typed 重寫丟棄 raw-only 行
-            rawOnlyProviderIDs = []   // v3.3:同步
-            rebuildInternPool()    // 舊切片事件被移除 → 池重建才有界(xcheck r1)
-            revision &+= 1
-            return accepted
-        }
-        let fp = try writeAllAtomic(merged, to: fileURL)   // 先落盤;throw → 記憶體不變(舊切片保留)
-        events = merged
-        ids = seen
-        reservedRawIDs = []   // #48 MF3 clearing twin:非-preservingRaw typed 重寫丟棄 raw-only 行
-        rawOnlyProviderIDs = []   // v3.3:同步
-        rebuildInternPool()                                // 舊切片事件被移除 → 池重建才有界(xcheck r1)
-        expectedFingerprint = fp   // 寫入當下捕捉(sol r3 MF2),取代事後 re-stat
-        revision &+= 1
-        return accepted
-    }
-
-    /// 清空(全量重建索引前呼叫)。
-    public func reset() {
-        events = []
-        ids = []
-        reservedRawIDs = []
-        rawOnlyProviderIDs = []   // v3.3:同步
-        internPool = [:]
-        expectedFingerprint = nil
-        revision &+= 1
-        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
-    }
-
-    // MARK: - 查詢
-
-    /// 依時間排序的 events 中,timestamp ∈ [interval.start, interval.end) 的索引範圍(雙端二分)。
-    private func indexRange(of interval: DateInterval) -> Range<Int> {
-        func lowerBound(_ t: Date) -> Int {
-            var lo = 0, hi = events.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if events[mid].timestamp < t { lo = mid + 1 } else { hi = mid }
-            }
-            return lo
-        }
-        let lo = lowerBound(interval.start)
-        let hi = lowerBound(interval.end)
-        return lo..<max(lo, hi)
-    }
-
-    /// 免複製走訪:大範圍(如 All time 的 9 萬+ 筆)不再為每個聚合 materialize 子陣列
-    /// (2026-08-08 量測:重複的全陣列複製是 92 天查詢 12.4s / RSS 高水位的主因之一)。
-    /// 走訪的是「進入時的快照」:`snapshot` 是 COW 借用(無 mutation 時零複製),
-    /// 若 body 重入而變異 ledger(append/reset/…),self.events 換新緩衝、快照仍完整
-    /// 有效 —— 不會越界 trap,也不會走訪到混合狀態(xcheck r1)。
-    /// internal(tests-only via `@testable`,同 `UsageCoordinator.trendsRecomputeCount` 慣例):`forEachEvent`
-    /// 的**呼叫**次數 = 全帳本掃描次數。M2b perf gate(§10):`projectSummariesWithModels` 折入 `projectSummaries`
-    /// 的**同一趟**walk,故其掃描數必 == 舊 `projectSummaries`(=1);互動(讀已建切片)必 == 0。production 無讀者。
+    /// Number of full or partial walks over the events (tests count them).
     var forEachEventWalkCount = 0
 
-    public func forEachEvent(in interval: DateInterval, providerId: String? = nil,
-                             _ body: (UsageEvent) -> Void) {
+    /// Calls `body` for each event in `[interval.start, interval.end)`, oldest first.
+    public func forEachEvent(in interval: DateInterval, providerId: String? = nil, _ body: (UsageEvent) -> Void) {
         forEachEventWalkCount += 1
-        let snapshot = events
-        for i in indexRange(of: interval) {
-            let e = snapshot[i]
-            if providerId == nil || e.providerId == providerId { body(e) }
+        var values: [Any?] = [interval.start.timeIntervalSince1970, interval.end.timeIntervalSince1970]
+        if let providerId { values.append(providerId) }
+        read("SELECT \(Self.columns) FROM events WHERE time >= ? AND time < ?"
+             + (providerId == nil ? "" : " AND provider = (SELECT id FROM names WHERE text = ?)")
+             + " ORDER BY time, seq", values) { row in
+            autoreleasepool { body(event(row)) }
+            return true
         }
     }
 
-    public func events(in interval: DateInterval, providerId: String? = nil) -> [UsageEvent] {
-        let range = indexRange(of: interval)
-        if providerId == nil { return Array(events[range]) }
-        return events[range].filter { $0.providerId == providerId }
+    public func newestEvent(providerId: String? = nil) -> UsageEvent? {
+        var newest: UsageEvent?
+        read("SELECT \(Self.columns) FROM events"
+             + (providerId == nil ? "" : " WHERE provider = (SELECT id FROM names WHERE text = ?)")
+             + " ORDER BY time DESC, seq DESC LIMIT 1", providerId.map { [$0] } ?? []) { newest = event($0); return false }
+        return newest
+    }
+
+    public var oldestTimestamp: Date? {
+        var oldest: Date?
+        read("SELECT time FROM events ORDER BY time LIMIT 1") { oldest = Date(timeIntervalSince1970: $0.double(0)); return false }
+        return oldest
     }
 
     public func totals(in interval: DateInterval, providerId: String? = nil) -> TokenBreakdown {
         var acc = TokenBreakdown.zero
         forEachEvent(in: interval, providerId: providerId) { acc = acc + $0.tokens }
         return acc
-    }
-
-    public func newestEvent(providerId: String? = nil) -> UsageEvent? {
-        if providerId == nil { return events.last }
-        return events.last(where: { $0.providerId == providerId })
     }
 
     // MARK: - v3.3 shared logical retained view(design RAM_P0B_RETENTION §1;#50 R-retention
@@ -921,16 +435,11 @@ public final class UsageLedger {
         return DateInterval(start: start, end: max(interval.end, start))
     }
 
-    /// §1a product newestEvent:最新 **retained** 事件(timestamp ≥ cutoff)。retained set 空
-    /// → nil(product 空狀態,沿用既有「no usage events」封閉語彙,不顯示過期時間戳)。
-    /// full-physical `newestEvent` 保留給 O4 hasPriorEvidence 與內部快取等價判定
-    ///(§1b 兩層;v3.3 API rule:不 globally redefine full-physical primitive)。
-    public func newestRetainedEvent(providerId: String? = nil, retentionDays: Int,
-                                    now: Date = Date()) -> UsageEvent? {
-        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now)
-        // 升冪 ⇒ 某(provider 的)最新事件若過期,其更早事件必過期 —— 查最新一筆再驗 cutoff 即可。
-        let newest = providerId == nil ? events.last : events.last(where: { $0.providerId == providerId })
-        return newest.flatMap { $0.timestamp >= cutoff ? $0 : nil }
+    /// Newest event that is still inside the retention period (nil = the product shows "no data").
+    public func newestRetainedEvent(providerId: String? = nil, retentionDays: Int, now: Date = Date()) -> UsageEvent? {
+        newestEvent(providerId: providerId).flatMap {
+            Self.isExpired($0.timestamp, retentionDays: retentionDays, now: now) ? nil : $0
+        }
     }
 
     /// 尾隨窗口的燃燒率(tokens/小時)。
@@ -1001,14 +510,6 @@ public final class UsageLedger {
 
     /// 使用連續天數(current + longest)。以「有事件的本地日」集合計算;
     /// 相鄰判斷用日差(對 DST 安全),current 允許今天尚未使用時以昨天結尾。
-    /// full-history 版(既有測試相容);production 一律走 retained 版(v3.3 §1:
-    /// 「All-time」= all retained history,streak/longest 綁 retained window)。
-    public func usageStreak(now: Date = Date(), calendar: Calendar = .current) -> UsageStreak {
-        var days = Set<Date>()
-        for e in events { days.insert(calendar.startOfDay(for: e.timestamp)) }   // 免中間陣列
-        return Self.streak(fromDays: days, now: now, calendar: calendar)
-    }
-
     /// v3.3 §1 consumer 接線:迭代綁 retained window 的 streak(呼叫端傳
     /// `retainedInterval(retentionDays:now:)`;forEachEvent 對區間半開 [start,end),
     /// 故 end 直傳 now 時「此刻整秒」事件不計 —— streak 以日為粒度,無影響)。

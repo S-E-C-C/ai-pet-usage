@@ -136,7 +136,7 @@ struct GeneralSettings: View {
             }
 
             Section {
-                Text("Limits shown in the menu bar and menu dropdown (Today and Limits pages always list enabled providers).")
+                Text("Limits shown in the menu bar and menu dropdown (the Today page always lists enabled providers).")
                     .font(.caption).foregroundStyle(.secondary)
                 if model.chromeLimitStateOptions.isEmpty {
                     Text("Enable providers on the Providers tab, then refresh.")
@@ -735,16 +735,7 @@ struct DataPrivacySettings: View {
                     Button("Open Data Folder") {
                         NSWorkspace.shared.open(AppPaths.dataDirectory())
                     }
-                    Button(model.reindexing ? "Reindexing…" : "Full Reindex") {
-                        Task { await model.fullReindex() }
-                    }
-                    .disabled(model.reindexing)
                 }
-                ForEach(model.reindexSummary, id: \.self) { line in
-                    Text(line).font(.caption)
-                }
-                Text("Full reindex rebuilds the local ledger from provider logs. If a provider has deleted or changed logs that your saved history came from, its history is kept as it is. Full reindex is the only operation allowed to lower a usage percent inside an active window; any such correction is labelled in the UI and reports.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Scheduled export") {
                 Toggle("Daily auto-export (HTML report)", isOn: Binding(

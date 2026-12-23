@@ -12,17 +12,15 @@ import UsageCore
 //   aipet usage [--json] [--schema 1]     今日用量 JSON 合約(L0:唯讀、離線、不含路徑)
 //   aipet report [--refresh] [--out FILE] [--days N]   匯出 HTML 報告(預設今日)
 //   aipet sources [--full]                說明各 adapter 讀取哪些本機檔案(預設隱藏自訂根路徑)
-//   aipet reindex                         全量重建帳本索引(寫入,持鎖)
 //   aipet rebaseline-opencode             【破壞性】把 OpenCode 目前可觀測的累計量立為新的
 //                                         zero-delta 記帳基準;先前的總量不會被匯入
 
 let args = CommandLine.arguments.dropFirst()
 let command = args.first ?? "status"
 let wantsRefresh = args.contains("--refresh")
-// status/sources/reindex 預設抑制原始路徑/錯誤原文(sink 政策見 StatusRenderer);--full 印原文。
-// reindex 完成後同樣印 status 文字 → 警語必須涵蓋(codex impl-review SEV2)。
+// status/sources 預設抑制原始路徑/錯誤原文(sink 政策見 StatusRenderer);--full 印原文。
 let wantsFull = args.contains("--full")
-if wantsFull, command == "status" || command == "sources" || command == "reindex" {
+if wantsFull, command == "status" || command == "sources" {
     FileHandle.standardError.write(
         "⚠ --full output may contain full local paths and raw provider/error text — don't paste it publicly.\n"
             .data(using: .utf8)!)
@@ -68,16 +66,13 @@ Task {
         print(text)
         return
 
-    case "status", "report", "reindex":
+    case "status", "report":
         let start = Date()
-        let mutating = wantsRefresh || command == "reindex"
         var headline: String
 
         let dash: DashboardState
-        var outcomeForExit: RefreshOutcome?   // #48 §7:reindex exit-code 判定用
-        if mutating {
-            let outcome = await coordinator.refresh(fullReindex: command == "reindex")
-            outcomeForExit = outcome
+        if wantsRefresh {
+            let outcome = await coordinator.refresh()
             dash = outcome.dashboard
             let elapsed = String(format: "%.2fs", Date().timeIntervalSince(start))
             headline = outcome.skipped
@@ -138,25 +133,6 @@ Task {
         // `generatedAt`,直接沿用 → 渲染與資料同一時間基準,不另讀系統時鐘。
         print(StatusRenderer.statusText(dashboard: dash, headline: headline, full: wantsFull, now: dash.generatedAt))
 
-        // #48 §7:reindex 因 monotonic gate 阻擋而 preserve 任一 requested provider 時,
-        // 回傳**文件化、可區分**的非零狀態(exit 3;1=export 失敗、4=重建未執行)。
-        // 輸出僅 count-only(細節在 data-quality notes 的固定樣板)。
-        if command == "reindex", mutating {
-            if let outcome = outcomeForExit {
-                let names = Dictionary(dash.snapshots.map { ($0.providerId, $0.displayName) }, uniquingKeysWith: { a, _ in a })
-                ReindexSummary.lines(outcomes: outcome.providerOutcomes, skipped: outcome.skipped) { names[$0] ?? $0 }
-                    .forEach { print($0) }
-                if outcome.skipped { exit(4) }   // nothing ran (lock held, refresh in progress, unreadable state)
-            }
-            let blocked = outcomeForExit?.providerOutcomes.values.filter {
-                if case .preservedHistoryMismatch = $0 { return true } else { return false }
-            }.count ?? 0
-            if blocked > 0 {
-                print("reindex blocked for \(blocked) provider(s) — history preserved (exit 3; see data-quality notes)")
-                exit(3)
-            }
-        }
-
     case "sources":
         print(StatusRenderer.sourcesText(infos: await coordinator.adapterInfos(), full: wantsFull))
 
@@ -182,9 +158,13 @@ Task {
             exit(2)
         }
 
+    case "reindex":
+        fputs("reindex: removed. Logs are read again automatically if usage.sqlite is lost; use `aipet status --refresh` to read new usage.\n", stderr)
+        exit(2)
+
     default:
-        print("usage: aipet [status|usage|report|sources|reindex] [--refresh] [--full] [--out FILE] [--days N] [--json] [--schema 1]")
-        print("  --full   status/sources/reindex: print raw local paths and raw error text (default output suppresses them; do not paste --full output publicly)")
+        print("usage: aipet [status|usage|report|sources] [--refresh] [--full] [--out FILE] [--days N] [--json] [--schema 1]")
+        print("  --full   status/sources: print raw local paths and raw error text (default output suppresses them; do not paste --full output publicly)")
     }
 }
 

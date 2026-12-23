@@ -1,5 +1,5 @@
 import Foundation
-import UsageCore
+@testable import UsageCore
 
 // MARK: - Coordinator 整合冒煙測試(fixtures → refresh → dashboard → 匯出)
 
@@ -65,20 +65,7 @@ final class CoordinatorIntegrationTests: XCTestCase {
         expectation.wait()
     }
 
-    func testReadOnlyInitDoesNotCreateDataDirectory() {
-        // readOnly coordinator 的 init 是唯一建目錄點(ensureDirectory);readOnly 時必須略過。
-        let ghost = makeTempDir().appendingPathComponent("ghost")
-        _ = UsageCoordinator(dataDir: ghost, settings: CoreSettings(), readOnly: true)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: ghost.path),
-                       "readOnly coordinator init must not create the data directory")
-        // 對照:非 readOnly 的 init 會建立目錄(確認測試確實在測 readOnly 的效果)。
-        let ghost2 = makeTempDir().appendingPathComponent("rw")
-        _ = UsageCoordinator(dataDir: ghost2, settings: CoreSettings(), readOnly: false)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: ghost2.path),
-                      "non-readOnly init should create the dir (control)")
-    }
-
-    func testFullReindexPreservesUnavailableProviderHistory() throws {
+    func testRefreshPreservesUnavailableProviderHistory() throws {
         let codexRoot = makeTempDir()
         let codexDay = codexRoot.appendingPathComponent("2026/01/15")
         try FileManager.default.createDirectory(at: codexDay, withIntermediateDirectories: true)
@@ -89,7 +76,7 @@ final class CoordinatorIntegrationTests: XCTestCase {
         let missingClaudeRoot = dataDir.appendingPathComponent("missing-claude-root")
         try? FileManager.default.removeItem(at: missingClaudeRoot)
 
-        let ledger = UsageLedger(fileURL: dataDir.appendingPathComponent("ledger.jsonl"))
+        let ledger = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
         let unavailableEvent = UsageEvent(
             id: "cc:preseed-unavailable",
             providerId: "claude-code",
@@ -99,20 +86,20 @@ final class CoordinatorIntegrationTests: XCTestCase {
             sourceKind: "test"
         )
         let staleCodexEvent = UsageEvent(
-            id: "cx:stale-before-reindex",
+            id: "cx:log-is-gone",
             providerId: "codex",
             modelId: "gpt-5-codex",
             timestamp: Date().addingTimeInterval(-1800),
             tokens: TokenBreakdown(input: 456),
             sourceKind: "test"
         )
-        XCTAssertEqual(ledger.append([unavailableEvent, staleCodexEvent]), 2)
+        XCTAssertEqual(ledger.add([unavailableEvent, staleCodexEvent]), 2)
 
-        var reindexSettings = CoreSettings()
-        reindexSettings.retentionDays = 100_000   // 固定舊 fixture(2026-01-15)不被保留期修剪(codex C-MF6:reindex 現套用保留期 cutoff)
+        var settings = CoreSettings()
+        settings.retentionDays = 100_000   // the fixture is from 2026-01-15
         let coordinator = UsageCoordinator(
             dataDir: dataDir,
-            settings: reindexSettings,
+            settings: settings,
             adapters: [
                 CodexAdapter(roots: [codexRoot]),
                 ClaudeCodeAdapter(roots: [missingClaudeRoot], statuslineFiles: [], planConfigFiles: [])
@@ -121,24 +108,15 @@ final class CoordinatorIntegrationTests: XCTestCase {
 
         let expectation = DispatchSemaphore(value: 0)
         Task {
-            let outcome = await coordinator.refresh(fullReindex: true)
-            let reloaded = UsageLedger(fileURL: dataDir.appendingPathComponent("ledger.jsonl"))
+            let outcome = await coordinator.refresh()
+            let reloaded = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
 
-            XCTAssertTrue(reloaded.events.contains { $0.id == unavailableEvent.id },
-                          "unavailable provider history must survive a full reindex")
-            // #48 pivot 遷移(必要性揭露:舊斷言「stale event 於 reimport 前被清掉」= 被作廢的
-            // 破壞性語意):baseline 內非 fixture 來源的 codex 事件會令 candidate 缺史 ⇒
-            // monotonic gate 阻擋、codex slice 全量 preserve;「合法 rebuild」情境由 MX09/MX20 鎖。
-            XCTAssertTrue(reloaded.events.contains { $0.id == staleCodexEvent.id },
-                          "candidate 缺 baseline 事件 ⇒ gate preserve,stale 事件必須存活")
-            XCTAssertFalse(reloaded.events.contains { $0.providerId == "codex" && $0.sourceKind == "codex-rollout" },
-                           "gate 阻擋 ⇒ fixture 事件不得半途混入(無 partial replacement)")
-            if case .preservedHistoryMismatch? = outcome.providerOutcomes["codex"] {} else {
-                XCTAssertTrue(false, "codex outcome 必須為 preservedHistoryMismatch")
-            }
-            XCTAssertTrue(outcome.dashboard.dataQuality.contains {
-                $0 == "claude-code: history kept — provider unavailable during full reindex"
-            })
+            XCTAssertTrue(reloaded.allEvents.contains { $0.id == unavailableEvent.id },
+                          "unavailable provider history must survive a refresh")
+            XCTAssertTrue(reloaded.allEvents.contains { $0.id == staleCodexEvent.id },
+                          "an event whose log is gone must survive")
+            XCTAssertTrue(reloaded.allEvents.contains { $0.providerId == "codex" && $0.sourceKind == "codex-rollout" })
+            XCTAssertFalse(outcome.skipped)
 
             expectation.signal()
         }
@@ -164,8 +142,8 @@ final class CoordinatorIntegrationTests: XCTestCase {
             XCTAssertTrue(plan.dirs.contains(statusDir.path), "statusline parent dir should be watched")
             XCTAssertFalse(plan.dirs.contains(missing.path), "missing dir must be excluded")
             // 觸發白名單:provider 目錄 + statusline 檔精確路徑
-            XCTAssertTrue(plan.triggers.contains(codexRoot.path))
-            XCTAssertTrue(plan.triggers.contains(statusFile.path), "statusline file should be a trigger")
+            XCTAssertEqual(plan.providersByTrigger[codexRoot.path], ["codex"])
+            XCTAssertEqual(plan.providersByTrigger[statusFile.path], ["claude-code"], "statusline file should be a trigger")
             // 語意更新(grok 預設啟用後):未安裝的 provider(根目錄不存在)沒有可監看目標,
             // 不再擋下慢速 fallback;否則預設啟用而未安裝者會讓使用者永遠停在快速輪詢。
             XCTAssertTrue(plan.allEnabledRootsWatched, "a missing-root (uninstalled) provider must not block the slow fallback")

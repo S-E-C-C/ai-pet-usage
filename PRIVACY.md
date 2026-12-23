@@ -36,7 +36,11 @@ the request's `Authorization` header, never stored or shown.
 
 - **On disk**, under `~/Library/Application Support/AIPetUsage/`, the ledger stores normalized usage events.
   For stable grouping these include a **project identifier** which, when the source gives a local cwd, is a
-  **local path**, plus the **source log-file path**; the scan-state file is keyed by full log-file paths.
+  **local path**, plus the **source log-file path**; its scan marks are keyed by full log-file paths.
+  The running totals of OpenCode are in `opencode-anchors.json`, which can hold one such event per changed session as well, until the next successful refresh.
+  After an update from a version that kept its data in `ledger.jsonl`, `scan-state.json`, `limits-state.json` and
+  `cumulative-anchors.json`, those files stay in the folder, unchanged and with the same kinds of data, so that the older
+  version still works.
   These never leave your Mac, but they mean **sharing the raw folder is not as safe as sharing an export.**
 - **What you choose to export is redacted at the point of export.** An HTML report **actively redacts**
   project names to a basename and emits **closed-vocabulary** data-quality notes, and never includes prompts
@@ -121,8 +125,7 @@ Notes:
 
 ## Resetting / deleting
 
-There is no one-click "erase everything" yet (Settings → Data & Privacy has **Full Reindex**, which
-*rebuilds* the ledger from your logs — not an erase). To delete app data: **quit the app**, then remove
+There is no one-click "erase everything" yet. To delete app data: **quit the app**, then remove
 `~/Library/Application Support/AIPetUsage/`. That resets the app settings stored there (so any provider you
 disabled becomes default-enabled again) but **not** your update-check preferences (those live in macOS
 system storage), and it does **not** delete your provider logs (`~/.claude`, `~/.codex`, `~/.grok`) — so the

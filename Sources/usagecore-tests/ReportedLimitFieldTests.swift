@@ -557,7 +557,7 @@ final class ReportedLimitFieldTests: XCTestCase {
         let missing = dir.appendingPathComponent("no-such-file.json")
         let claude = ClaudeCodeAdapter(roots: [], statuslineFiles: [missing], planConfigFiles: [])
         let codex = CodexAdapter(roots: [])
-        let mock = MockAdapter("mock") { _ in (AdapterRefreshResult(events: [], completeness: .complete), ScanState()) }
+        let mock = MockAdapter("mock") { _ in (AdapterRefreshResult(events: []), ScanState()) }
         let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [claude, codex, mock])
         let dash = syncDashboard(coord, now: T)
 
@@ -606,7 +606,7 @@ final class ReportedLimitFieldTests: XCTestCase {
         let note = "claude-code: percent unavailable — no current reading from `claude /usage`"
         for (age, expected) in [(hour, true), (6 * hour, false)] {
             let dir = makeTempDir()
-            UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append([
+            UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add([
                 UsageEvent(id: "e1", providerId: "claude-code", timestamp: plus(-age),
                            tokens: TokenBreakdown(input: 800), sourceKind: "test")])
             var settings = CoreSettings()
@@ -670,7 +670,6 @@ private final class ProvidesThrowingAdapter: ProviderAdapter {
     var displayName: String { providerId }
     var roots: [URL] { [] }
     var watchFiles: [URL] { [] }
-    var historyModel: ProviderHistoryModel { .rebuildableHistory }
     func detectAvailability() -> ProviderAvailability { ProviderAvailability(available: true, detail: "mock") }
     func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) { throw Failure() }
     func explainDataSources() -> String { "mock" }

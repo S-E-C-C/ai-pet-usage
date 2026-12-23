@@ -57,7 +57,7 @@ final class GrokMeterAgeTests: XCTestCase {
     }
 
     func testB2EngineDisplaysGrokSourceAge() {
-        let e = LimitEngine(stateURL: nil), source = now.addingTimeInterval(-36 * 3600)
+        let e = LimitEngine(), source = now.addingTimeInterval(-36 * 3600)
         _ = e.ingestTransitions(readings: [RateLimitReading(providerId: "grok-code", observedAt: now.addingTimeInterval(-60), primary: nil,
             secondary: RateLimitWindowReading(usedPercent: 2, windowMinutes: 10080, resetsAt: now.addingTimeInterval(3600), sourceObservedAt: source))], settings: CoreSettings(), now: now)
         let state = e.limitState(providerId: "grok-code", ledger: UsageLedger(fileURL: nil), settings: CoreSettings(), now: now)
@@ -74,23 +74,23 @@ final class GrokMeterAgeTests: XCTestCase {
         }
         let r1 = date("2026-12-07T11:00:00Z"), r2 = date("2026-12-07T11:01:00Z"), r3 = date("2026-12-07T11:02:00Z")
         let s = date("2026-12-07T10:00:00Z"), s2 = date("2026-12-07T10:30:00Z")
-        let stateURL = makeTempDir().appendingPathComponent("limits.json")
-        let e = LimitEngine(stateURL: stateURL)
+        let dir = makeTempDir()
+        let e = LimitEngine(dataDir: dir)
         _ = e.ingestTransitions(readings: [reading(60, r1, s)], settings: CoreSettings(), now: now)
         _ = e.ingestTransitions(readings: [reading(40, r2, s2)], settings: CoreSettings(), now: now)
-        var persisted = try! AtomicJSON.decoder().decode([String: LimitEngine.PersistedProvider].self, from: Data(contentsOf: stateURL))["grok-code"]!.secondary!
+        var persisted = storedLimits(dir)["grok-code"]!.secondary!
         XCTAssertEqual(persisted.percent, 60, accuracy: 0.001)
         XCTAssertEqual(persisted.observedAt, r1)
         XCTAssertEqual(persisted.sourceObservedAt, s)
         _ = e.ingestTransitions(readings: [reading(40, r3, s2)], settings: CoreSettings(), now: now)
-        persisted = try! AtomicJSON.decoder().decode([String: LimitEngine.PersistedProvider].self, from: Data(contentsOf: stateURL))["grok-code"]!.secondary!
+        persisted = storedLimits(dir)["grok-code"]!.secondary!
         XCTAssertEqual(persisted.percent, 40, accuracy: 0.001)
         XCTAssertEqual(persisted.observedAt, r3)
         XCTAssertEqual(persisted.sourceObservedAt, s2)
     }
 
     func testA5GrokWindowStaleAndAsOfLabel() {
-        let e = LimitEngine(stateURL: nil), observed = now.addingTimeInterval(-36 * 3600)
+        let e = LimitEngine(), observed = now.addingTimeInterval(-36 * 3600)
         _ = e.ingestTransitions(readings: [RateLimitReading(providerId: "grok-code", observedAt: now.addingTimeInterval(-60), primary: nil,
             secondary: RateLimitWindowReading(usedPercent: 2, windowMinutes: 10080, resetsAt: now.addingTimeInterval(3600), sourceObservedAt: observed))], settings: CoreSettings(), now: now)
         let state = e.limitState(providerId: "grok-code", ledger: UsageLedger(fileURL: nil), settings: CoreSettings(), now: now)
@@ -122,7 +122,7 @@ final class GrokMeterAgeTests: XCTestCase {
             RateLimitReading(providerId: "grok-code", observedAt: observed, primary: nil,
                              secondary: RateLimitWindowReading(usedPercent: percent, windowMinutes: 10080, resetsAt: reset, sourceObservedAt: source))
         }
-        let e = LimitEngine(stateURL: nil)
+        let e = LimitEngine()
         _ = e.ingestTransitions(readings: [reading(2, r1, s1)], settings: CoreSettings(), now: now)
         _ = e.ingestTransitions(readings: [reading(28, r2, s2)], settings: CoreSettings(), now: now)
         var state = e.limitState(providerId: "grok-code", ledger: UsageLedger(fileURL: nil), settings: CoreSettings(), now: now)
@@ -147,42 +147,25 @@ final class GrokMeterAgeTests: XCTestCase {
 
     func testB4OlderReplayIsFullyInert() {
         let reset = date("2027-01-01T00:00:00Z"), t100 = date("2026-12-07T11:00:00Z"), t10 = date("2026-12-07T10:00:00Z")
-        let stateURL = makeTempDir().appendingPathComponent("limits.json")
+        let dir = makeTempDir()
         func reading(_ percent: Double, _ observed: Date, _ source: Date) -> RateLimitReading {
             RateLimitReading(providerId: "sol", observedAt: observed, primary: nil,
                              secondary: RateLimitWindowReading(usedPercent: percent, windowMinutes: 10080, resetsAt: reset, sourceObservedAt: source))
         }
-        let e = LimitEngine(stateURL: stateURL)
+        let e = LimitEngine(dataDir: dir)
         _ = e.ingestTransitions(readings: [reading(50, t100, date("2026-12-07T09:00:00Z"))], settings: CoreSettings(), now: now)
         _ = e.ingestTransitions(readings: [reading(50, t10, date("2026-12-07T08:00:00Z"))], settings: CoreSettings(), now: now)
-        var persisted = try! AtomicJSON.decoder().decode([String: LimitEngine.PersistedProvider].self, from: Data(contentsOf: stateURL))["sol"]!.secondary!
+        var persisted = storedLimits(dir)["sol"]!.secondary!
         XCTAssertEqual(persisted.percent, 50, accuracy: 0.001)
         XCTAssertEqual(persisted.observedAt, t100)
         XCTAssertEqual(persisted.sourceObservedAt, date("2026-12-07T09:00:00Z"))
         _ = e.ingestTransitions(readings: [reading(80, date("2026-12-07T10:00:00Z"), date("2026-12-07T07:00:00Z"))], settings: CoreSettings(), now: now)
-        persisted = try! AtomicJSON.decoder().decode([String: LimitEngine.PersistedProvider].self, from: Data(contentsOf: stateURL))["sol"]!.secondary!
+        persisted = storedLimits(dir)["sol"]!.secondary!
         XCTAssertEqual(persisted.percent, 50, accuracy: 0.001)
     }
 
-    func testB5OldStateWithoutSourceUsesObservedTime() {
-        let stateURL = makeTempDir().appendingPathComponent("limits.json")
-        let e = LimitEngine(stateURL: stateURL)
-        _ = e.ingestTransitions(readings: [RateLimitReading(providerId: "grok-code", observedAt: now.addingTimeInterval(-3600), primary: nil,
-            secondary: RateLimitWindowReading(usedPercent: 2, windowMinutes: 10080, resetsAt: now.addingTimeInterval(3600)))], settings: CoreSettings(), now: now)
-        var object = try! JSONSerialization.jsonObject(with: Data(contentsOf: stateURL)) as! [String: Any]
-        var provider = object["grok-code"] as! [String: Any]
-        var weekly = provider["secondary"] as! [String: Any]
-        weekly.removeValue(forKey: "sourceObservedAt")
-        provider["secondary"] = weekly
-        object["grok-code"] = provider
-        try! JSONSerialization.data(withJSONObject: object).write(to: stateURL)
-        let migrated = LimitEngine(stateURL: stateURL)
-        let state = migrated.limitState(providerId: "grok-code", ledger: UsageLedger(fileURL: nil), settings: CoreSettings(), now: now)
-        XCTAssertEqual(state.weekly.observedAt, now.addingTimeInterval(-3600))
-    }
-
     func testB6MissingSourceFallsBackToObservedTime() {
-        let observed = now.addingTimeInterval(-3600), e = LimitEngine(stateURL: nil)
+        let observed = now.addingTimeInterval(-3600), e = LimitEngine()
         _ = e.ingestTransitions(readings: [RateLimitReading(providerId: "grok-code", observedAt: observed, primary: nil,
             secondary: RateLimitWindowReading(usedPercent: 2, windowMinutes: 10080, resetsAt: now.addingTimeInterval(3600)))], settings: CoreSettings(), now: now)
         let state = e.limitState(providerId: "grok-code", ledger: UsageLedger(fileURL: nil), settings: CoreSettings(), now: now)

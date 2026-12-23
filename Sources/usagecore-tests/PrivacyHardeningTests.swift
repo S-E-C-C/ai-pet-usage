@@ -313,7 +313,7 @@ final class ReportRedactionTests: XCTestCase {
     func testProjectSummaryBasenamesPathAtSource() throws {
         let ledger = UsageLedger(fileURL: nil)
         let ts = Date(timeIntervalSince1970: 1_700_000_100)
-        ledger.append([UsageEvent(id: "e1", providerId: "codex",
+        ledger.add([UsageEvent(id: "e1", providerId: "codex",
                                    projectId: "/Users/alice/SecretClient/foo", projectName: nil,
                                    modelId: "gpt-5.5", timestamp: ts,
                                    tokens: TokenBreakdown(input: 100), sourceKind: "x", sourcePath: nil)])
@@ -351,8 +351,8 @@ final class ClaudePrivacyTests: XCTestCase {
         XCTAssertFalse(encoded.contains("SECRET_PROMPT_SHOULD_NOT_APPEAR"), "message content leaked into UsageEvent: \(encoded)")
         // 帳本落地也不得含機密
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append(result.events)
-        for ev in ledger.events {
+        ledger.add(result.events)
+        for ev in ledger.allEvents {
             let j = String(data: try JSONEncoder().encode(ev), encoding: .utf8) ?? ""
             XCTAssertFalse(j.contains("SECRET_PROMPT_SHOULD_NOT_APPEAR"))
         }

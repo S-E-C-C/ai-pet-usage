@@ -18,10 +18,10 @@ private let m3bFixtureTotal = m2bFixtureEvents().reduce(0) { $0 + $1.tokens.tota
 /// read-only coordinator over an on-disk copy of the m2b fixture (same wiring as testM2b_ProjectionBuiltOncePerPage).
 private func m3bCoordinator(retentionDays: Int = 3650, events: [UsageEvent] = m2bFixtureEvents()) -> UsageCoordinator {
     let dir = m2bTempDir()
-    _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append(events)
+    _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add(events)
     var settings = CoreSettings(enabledProviders: ["codex", "grok-code", "claude-code", "opencode", "mock"])
     settings.retentionDays = retentionDays
-    return UsageCoordinator(dataDir: dir, settings: settings, adapters: [], readOnly: true)
+    return UsageCoordinator(dataDir: dir, settings: settings, adapters: [])
 }
 
 private func m3bWalks(_ coord: UsageCoordinator) -> Int { m2bBridge { await coord.ledgerForEachWalkCount } }
@@ -43,10 +43,10 @@ private func m3bMockEvent(_ id: String, _ ts: Date, tokens: Int, model: String? 
 final class ModelPageM3BTests: XCTestCase {
     private final class EventBox { var events: [UsageEvent] = [] }
 
-    /// live (non-readOnly) coordinator fed by a MockAdapter — revision advances via `refresh()`.
+    /// live coordinator fed by a MockAdapter — revision advances via `refresh()`.
     private func liveCoordinator(_ box: EventBox, retentionDays: Int = 3650) -> UsageCoordinator {
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
@@ -198,7 +198,7 @@ final class ModelPageM3BTests: XCTestCase {
     // whose starts both precede the cutoff are the same query (same clamped key → hit), and the returned range is the
     // clamped one. Mutant "key from the raw range" makes the second call MISS (raw now−8d > oldest now−10d breaks the
     // start-equivalence rule) → RED. Mutant "no clamp" includes the expired event (1010) and returns start=now−100d → RED.
-    // Fixture: retention 7d; expired-but-physically-retained event at now−10d (read-only load: no compaction), live event
+    // Fixture: retention 7d; expired-but-physically-retained event at now−10d (no refresh, so nothing is deleted), live event
     // at now−1d. `now` is injected so the cutoff is fixed for the whole test.
     func testM3B_NormalizationBeforeCacheKeyIdentity() {
         let now = Date()

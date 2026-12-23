@@ -18,70 +18,12 @@ final class Limit49V2Tests: XCTestCase {
                          secondary: nil)
     }
 
-    // MARK: I1 — durability provenance(cases 1/2)
-
-    /// case 1(S1 same-process):C7c 失敗後,同 process replay 的 .unchanged 必須先 durable 再確認
-    ///(重跑 barrier 成功才 .unchanged;watermark 語義由 caller 依三態行事)。
-    func testV2C1SameProcessUnchangedRequiresRebarrierAfterC7c() {
-        let dir = makeTempDir()
-        let url = dir.appendingPathComponent("limits.json")
-        let batch = [rd("codex", 50, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")]
-        let rec = DurabilityOpsRecorder(); rec.failSyncDirectory = true
-        let e = LimitEngine(stateURL: url, durabilityOps: rec.ops)
-        guard case .failed = e.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:01:00Z")) else {
-            XCTAssertTrue(false, "前置:C7c 注入必須 .failed"); return
-        }
-        rec.failSyncDirectory = false
-        rec.calls.removeAll()
-        // 磁碟已是 new(rename 落)但 durability 未 established;記憶體已 restore 至 old。
-        // replay:fold 後與 durable(未確認)相等 —— I1:必須補一次完整 barrier 才可 .unchanged。
-        // (現行:記憶體 old + 磁碟 new → fold 90? 不 —— 記憶體是 authoritative;此情境下
-        //  同 engine 記憶體=old(50 未 commit... 注意 C7c 注入時 50 是首筆,restore 後記憶體=空,
-        //  磁碟=new(50)。replay 50:fold 空→50 = changed → saveDurably → committed。
-        //  同 process 的 .unchanged 洗白需經 reload —— 模擬 coordinator:先 reloadFromDisk。)
-        e.reloadFromDisk()   // 採納 visible-but-unconfirmed new(50)
-        switch e.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:02:00Z")) {
-        case .unchanged:
-            XCTAssertTrue(rec.calls.contains("syncFile") && rec.calls.contains("syncDirectory"),
-                          "I1:unconfirmed generation 的 .unchanged 必須先補完整 barrier(得到 \(rec.calls))")
-        case .committed:
-            XCTAssertTrue(rec.calls.contains("syncFile"), "committed 亦可(重寫同內容),barrier 必須真跑")
-        case .failed(let err):
-            XCTAssertTrue(false, "replay 不應失敗(\(err))")
-        }
-    }
-
-    /// case 2(S1 restart):新 process(新 engine)載入 visible-new/unconfirmed 檔 → .unchanged 前必先 durability-confirm。
-    func testV2C2RestartUnchangedRequiresConfirmation() {
-        let dir = makeTempDir()
-        let url = dir.appendingPathComponent("limits.json")
-        let batch = [rd("codex", 50, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")]
-        let rec0 = DurabilityOpsRecorder(); rec0.failSyncDirectory = true
-        let e0 = LimitEngine(stateURL: url, durabilityOps: rec0.ops)
-        guard case .failed = e0.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:01:00Z")) else {
-            XCTAssertTrue(false, "前置"); return
-        }
-        // restart:fresh engine,confirmed generation 天然缺席(process 起始保守 UNCONFIRMED)。
-        let rec = DurabilityOpsRecorder()
-        let e = LimitEngine(stateURL: url, durabilityOps: rec.ops)
-        switch e.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:02:00Z")) {
-        case .unchanged:
-            XCTAssertTrue(rec.calls.contains("syncFile") && rec.calls.contains("syncDirectory"),
-                          "I1:restart 後首個 .unchanged 必須先 durable no-op 確認(得到 \(rec.calls))")
-        case .committed:
-            XCTAssertTrue(rec.calls.contains("syncFile"))
-        case .failed(let err):
-            XCTAssertTrue(false, "不應失敗(\(err))")
-        }
-    }
-
     // MARK: I2 — temporal replay authority(cases 3/4)
 
     /// case 3(S2 exact counterexample):[90@t1,30@t2,29@t3] commit 後 replay ⇒ 29@t3 不動、零重複 transitions。
     func testV2C3DecreaseEndingBatchReplayIdempotent() {
         let dir = makeTempDir()
-        let url = dir.appendingPathComponent("limits.json")
-        let e = LimitEngine(stateURL: url)
+        let e = LimitEngine(dataDir: dir)
         _ = e.ingestTransitions(readings: [rd("codex", 40, at: "2026-01-15T09:00:00Z", resetsAt: "2026-01-15T14:00:00Z")],
                                 settings: settings, now: date("2026-01-15T09:01:00Z"))
         let batch = [rd("codex", 90, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z"),
@@ -107,7 +49,7 @@ final class Limit49V2Tests: XCTestCase {
 
     /// case 4(S2 六案 regression 集;owner 拍板 equal-ts 不改值)。
     func testV2C4TemporalAuthoritySixCases() {
-        let e = LimitEngine(stateURL: nil)
+        let e = LimitEngine()
         _ = e.ingestTransitions(readings: [rd("codex", 50, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")],
                                 settings: settings, now: date("2026-01-15T10:01:00Z"))
         func pct(_ at: String) -> Double? {
@@ -143,83 +85,4 @@ final class Limit49V2Tests: XCTestCase {
         XCTAssertEqual(pct("2026-01-15T14:08:30Z"), 6, "S2-6:換窗照舊")
     }
 
-    // MARK: I4 — full-reindex recovery semantics(cases 7/8;9/10 = AM-5/AM-6 既有 lock)
-
-    private func runRefresh(_ c: UsageCoordinator, full: Bool = false) -> RefreshOutcome {
-        let sem = DispatchSemaphore(value: 0)
-        var out: RefreshOutcome?
-        Task { out = await c.refresh(fullReindex: full); sem.signal() }
-        sem.wait()
-        return out!
-    }
-
-    /// case 7(S4):requested fullReindex + cumulative provider(else 路徑)⇒ full fold 語義必須生效。
-    func testV2C7RequestedFullOnCumulativePathUsesFullSemantics() throws {
-        let dir = makeTempDir()
-        var round = 0
-        let ev0 = UsageEvent(id: "v2c7", providerId: "codex", projectId: "/p", projectName: "p", modelId: "m",
-                             timestamp: date("2026-01-15T09:00:00Z"), tokens: TokenBreakdown(input: 10),
-                             sourceKind: "mock")
-        let adapter = MockAdapter("codex", historyModel: .cumulativeSnapshotOnly) { state in
-            round += 1
-            let pct: Double = round == 1 ? 60 : 45
-            let ob = round == 1 ? "2026-01-15T10:00:00Z" : "2026-01-15T10:30:00Z"
-            return (AdapterRefreshResult(events: [ev0],
-                                         rateLimits: [RateLimitReading(providerId: "codex", observedAt: date(ob),
-                                                                       primary: RateLimitWindowReading(usedPercent: pct, windowMinutes: 300,
-                                                                                                       resetsAt: date("2026-01-15T14:00:00Z")),
-                                                                       secondary: nil)],
-                                         completeness: .complete),
-                    ScanState(files: ["r\(round)": FileScanMark(offset: Int64(round), size: 1)]))
-        }
-        let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [adapter], limitsDurabilityOps: DurabilityOpsRecorder().ops)
-        _ = runRefresh(c)                 // baseline 60
-        _ = runRefresh(c, full: true)     // requested full + cumulative → else 路徑;45 應立即下修
-        let text = String(data: (try? Data(contentsOf: dir.appendingPathComponent("limits-state.json"))) ?? Data(),
-                          encoding: .utf8) ?? ""
-        XCTAssertTrue(text.contains("\"corrected\":true") && !text.contains("pendingDecrease"),
-                      "S4:requested full 必須抵達 else 路徑的 fold(corrected 直下修;state=\(text.prefix(300)))")
-    }
-
-    /// case 8(S5 process death):full 失敗 → 新 coordinator ⇒ 下輪仍 full 語義。
-    /// #83 A′ 語義更新(V2C8 重寫,owner red-first 清單):full 續跑的授權來源不再是
-    /// absence 推導(proto-I4,已廢——absence 單獨恆 ordinary,見 V3Row4/Row7),而是 R4
-    /// pre-clear 落下的 durable intent(row 2)。斷言不變:corrected 仍出現,但機制是 intent 續跑。
-    func testV2C8ProcessDeathAbsentWatermarkDerivesFullSemantics() throws {
-        let dir = makeTempDir()
-        var round = 0
-        let ev0 = UsageEvent(id: "v2c8", providerId: "codex", projectId: "/p", projectName: "p", modelId: "m",
-                             timestamp: date("2026-01-15T09:00:00Z"), tokens: TokenBreakdown(input: 10),
-                             sourceKind: "mock")
-        func makeAdapter() -> MockAdapter {
-            MockAdapter("codex") { state in
-                round += 1
-                let pct: Double = round == 1 ? 60 : 45
-                let ob = round == 1 ? "2026-01-15T10:00:00Z" : "2026-01-15T10:30:00Z"
-                return (AdapterRefreshResult(events: [ev0],
-                                             rateLimits: [RateLimitReading(providerId: "codex", observedAt: date(ob),
-                                                                           primary: RateLimitWindowReading(usedPercent: pct, windowMinutes: 300,
-                                                                                                           resetsAt: date("2026-01-15T14:00:00Z")),
-                                                                           secondary: nil)],
-                                             completeness: .complete),
-                        ScanState(files: ["r\(round)": FileScanMark(offset: Int64(round), size: 1)]))
-            }
-        }
-        let rec = DurabilityOpsRecorder()
-        let c1 = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                  adapters: [makeAdapter()], limitsDurabilityOps: rec.ops)
-        _ = runRefresh(c1)                 // baseline 60(watermark r1 persisted)
-        rec.failSyncFile = true
-        _ = runRefresh(c1, full: true)     // full 失敗:C-MF2 空 watermark 已 durable;limits commit 失敗
-        // process death:全新 coordinator(pending set 消失)
-        let rec2 = DurabilityOpsRecorder()
-        let c2 = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                  adapters: [makeAdapter()], limitsDurabilityOps: rec2.ops)
-        _ = runRefresh(c2)                 // ordinary 輪;row 2:durable intent(pre-clear)⇒ full 續跑
-        let text = String(data: (try? Data(contentsOf: dir.appendingPathComponent("limits-state.json"))) ?? Data(),
-                          encoding: .utf8) ?? ""
-        XCTAssertTrue(text.contains("\"corrected\":true") && !text.contains("pendingDecrease"),
-                      "row 2(A′):restart 後 durable intent 必須續跑 full fold 語義(state=\(text.prefix(300)))")
-    }
 }

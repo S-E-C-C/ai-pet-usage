@@ -71,11 +71,11 @@ final class OpenCode50GroundTruthTests: XCTestCase {
     }
 
     private func ledger(_ dir: URL) -> UsageLedger {
-        UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
+        UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
     }
 
     private func ledgerInputTotal(_ dir: URL) -> Int {
-        ledger(dir).events.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
+        ledger(dir).allEvents.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
 
     private static let msPerDay: Int64 = 86_400_000
@@ -96,13 +96,12 @@ final class OpenCode50GroundTruthTests: XCTestCase {
     //
     // Contract:已入帳的 cumulative 用量不得僅因 ledger retention 移除舊 event id 而被再次計算。
     //
-    // Scenario:session 的 time_updated 早於保留窗 ⇒ 其首筆事件在次輪 refresh 即被 compaction 移除;
+    // Scenario:session 的 time_updated 早於保留窗 ⇒ 其首筆事件已逾期、不落帳;
     // 此後 scan-state 遺失、重掃 ⇒ 若無獨立於 retention 的 accounting 權威,將自零重算。
     // 保留窗內的真實成長為 100→300 = 200。
     func testRetentionThenMarkLossMustNotRecount() throws {
         let dir = makeTempDir()
         let dbURL = dir.appendingPathComponent("opencode.db")
-        let scanURL = dir.appendingPathComponent("scan-state.json")
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let old = now - 200 * Self.msPerDay
 
@@ -111,13 +110,10 @@ final class OpenCode50GroundTruthTests: XCTestCase {
 
         update(dbURL, Row(id: "s1", ti: 200, tu: old))          // 成長 100,時間戳仍在保留窗外
         runRefresh(coord(dir, dbURL))
-        XCTAssertEqual(ledgerInputTotal(dir), 100, "前置:已入帳 100(時間戳逾期)")
-
-        runRefresh(coord(dir, dbURL))                            // compaction 移除該逾期事件
-        XCTAssertEqual(ledgerInputTotal(dir), 0, "前置:逾期事件已被壓縮,其 id 亦已自去重集合消失")
+        XCTAssertEqual(ledgerInputTotal(dir), 0, "前置:逾期的成長不落帳,但 authority 已記到 200")
 
         update(dbURL, Row(id: "s1", ti: 300, tu: now))
-        try FileManager.default.removeItem(at: scanURL)          // ScanState 遺失
+        try openLedger(dir).saveScanState(ScanState(), replacing: openLedger(dir).scanState(providerId: "opencode"), providerId: "opencode")          // ScanState 遺失
         runRefresh(coord(dir, dbURL))
 
         XCTAssertEqual(ledgerInputTotal(dir), 100,
@@ -130,17 +126,16 @@ final class OpenCode50GroundTruthTests: XCTestCase {
     func testMarkLossWithoutCompactionMustNotRecountAndMustCountNewGrowth() throws {
         let dir = makeTempDir()
         let dbURL = dir.appendingPathComponent("opencode.db")
-        let scanURL = dir.appendingPathComponent("scan-state.json")
         let now = Int64(Date().timeIntervalSince1970 * 1000)
 
         makeDb(at: dbURL, [Row(id: "s1", ti: 100, tu: now - Self.msPerDay)])
         establish(dir, dbURL)                                   // baseline := 100
 
         update(dbURL, Row(id: "s1", ti: 300, tu: now))
-        try FileManager.default.removeItem(at: scanURL)          // ScanState 遺失
+        try openLedger(dir).saveScanState(ScanState(), replacing: openLedger(dir).scanState(providerId: "opencode"), providerId: "opencode")          // ScanState 遺失
         runRefresh(coord(dir, dbURL))
 
-        let ids = ledger(dir).events.map(\.id).sorted()
+        let ids = ledger(dir).allEvents.map(\.id).sorted()
         XCTAssertEqual(ids.count, 1, "應為自 anchor(100)接續的單一成長事件,而非自零重發")
         XCTAssertTrue(ids.first?.contains(":1:100,0,0,0,") ?? false,
                       "事件必須自 previous=100 接續(id 已綁完整 operation 座標,見 R3/X2)")

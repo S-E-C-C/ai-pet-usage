@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contract gate: Today-chrome split + monotonic append (OpenBot-style hot path).
+# Contract gate: Today-chrome split + a refresh reads only the providers it was asked for.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -19,7 +19,7 @@ if ! Scripts/swiftpm.sh run usagecore-tests >"$LOG" 2>&1 || ! grep -q '^PASS —
 fi
 # Fail if a contract test was unregistered (suite PASS alone would not notice): each needs an exact
 # "  ✓ name" line, with EngineV2 NSLog splices removed first (contract-check.sh; fixtures in project.sh).
-CONTRACT_TESTS=(testTodayChromeFalseSkipsThreeLedgerWalks testPreservingTodayAnalyticsCarriesCharts testMonotonicAppendSkipsFullSort)
+CONTRACT_TESTS=(testTodayChromeFalseSkipsThreeLedgerWalks testPreservingTodayAnalyticsCarriesCharts testRefreshOnlyReadsRequestedProvidersButCountsAll)
 if ! bash checks/efficiency-gate/contract-check.sh "$LOG" "${CONTRACT_TESTS[@]}"; then
   exit 1
 fi

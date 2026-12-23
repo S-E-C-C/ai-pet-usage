@@ -12,8 +12,8 @@ final class CursorIdeAvailabilityTests: XCTestCase {
     }
 
     private func listAnswer(_ root: URL, includeHiddenFiles: Bool, match: (URL) -> Bool) -> Bool {
-        JSONLScanner.listFiles(root: root, pathExtension: "log", includeHiddenFiles: includeHiddenFiles)
-            .files.contains { match($0.url) }
+        LogFiles.list(root: root, pathExtension: "log", includeHidden: includeHiddenFiles)
+            .contains { match($0.url) }
     }
 
     private func assertAvailability(_ actual: ProviderAvailability, available: Bool, detail: String,
@@ -25,30 +25,30 @@ final class CursorIdeAvailabilityTests: XCTestCase {
 
     func testContainsFileBoundaryCases() {
         let missing = makeTempDir().appendingPathComponent("missing")
-        XCTAssertFalse(JSONLScanner.containsFile(root: missing, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
+        XCTAssertFalse(LogFiles.contains(root: missing, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
 
         let empty = makeTempDir()
-        XCTAssertFalse(JSONLScanner.containsFile(root: empty, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
+        XCTAssertFalse(LogFiles.contains(root: empty, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
 
         let hiddenRoot = makeTempDir()
         writeFile(hiddenRoot.appendingPathComponent(".x/anysphere.cursor-always-local/Cursor Structured Logs.log"))
-        XCTAssertFalse(JSONLScanner.containsFile(root: hiddenRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
+        XCTAssertFalse(LogFiles.contains(root: hiddenRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
 
         let directoryRoot = makeTempDir()
         try! FileManager.default.createDirectory(at: structuredURL(directoryRoot), withIntermediateDirectories: true)
-        XCTAssertFalse(JSONLScanner.containsFile(root: directoryRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
+        XCTAssertFalse(LogFiles.contains(root: directoryRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
 
         let namesRoot = makeTempDir()
         writeFile(structuredURL(namesRoot, "Cursor Structured Logs.txt"))
         writeFile(namesRoot.appendingPathComponent("logs/not-structured/Cursor Structured Logs.log"))
         writeFile(namesRoot.appendingPathComponent("logs/anysphere.cursor-always-local/a.LOG"))
         writeFile(namesRoot.appendingPathComponent("logs/anysphere.cursor-always-local/.log"))
-        XCTAssertFalse(JSONLScanner.containsFile(root: namesRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
+        XCTAssertFalse(LogFiles.contains(root: namesRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
 
         let deepRoot = makeTempDir()
         writeFile(deepRoot.appendingPathComponent("first/non-match.log"))
         writeFile(structuredURL(deepRoot))
-        XCTAssertTrue(JSONLScanner.containsFile(root: deepRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
+        XCTAssertTrue(LogFiles.contains(root: deepRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
 
         let symlinkRoot = makeTempDir()
         let target = symlinkRoot.appendingPathComponent("target.log")
@@ -56,8 +56,7 @@ final class CursorIdeAvailabilityTests: XCTestCase {
         let link = structuredURL(symlinkRoot)
         try! FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
         try! FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        let expected = listAnswer(symlinkRoot, includeHiddenFiles: false, match: CursorIdeAdapter.isStructuredLog)
-        XCTAssertEqual(JSONLScanner.containsFile(root: symlinkRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog), expected)
+        XCTAssertFalse(LogFiles.contains(root: symlinkRoot, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
     }
 
     func testContainsFileEquivalentAcrossTreesAndHiddenModes() {
@@ -83,8 +82,8 @@ final class CursorIdeAvailabilityTests: XCTestCase {
             for includeHidden in [false, true] {
                 for match in [CursorIdeAdapter.isStructuredLog, { _ in false }, { _ in true }] {
                     let expected = listAnswer(root, includeHiddenFiles: includeHidden, match: match)
-                    let actual = JSONLScanner.containsFile(root: root, pathExtension: "log",
-                                                           includeHiddenFiles: includeHidden, where: match)
+                    let actual = LogFiles.contains(root: root, pathExtension: "log",
+                                                           includeHidden: includeHidden, where: match)
                     XCTAssertEqual(actual, expected, "root=\(root.lastPathComponent) hidden=\(includeHidden)")
                 }
             }
@@ -93,7 +92,7 @@ final class CursorIdeAvailabilityTests: XCTestCase {
         let rootFile = makeTempDir().appendingPathComponent("anysphere.cursor-always-local/Cursor Structured Logs.log")
         writeFile(rootFile)
         let expected = listAnswer(rootFile, includeHiddenFiles: false, match: CursorIdeAdapter.isStructuredLog)
-        XCTAssertEqual(JSONLScanner.containsFile(root: rootFile, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog), expected)
+        XCTAssertEqual(LogFiles.contains(root: rootFile, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog), expected)
     }
 
     func testDetectAvailabilityPreservesOldOutputs() {
@@ -159,8 +158,8 @@ final class CursorIdeAvailabilityTests: XCTestCase {
         try! FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)
         try! FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadable.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: unreadable.path) }
-        XCTAssertEqual(JSONLScanner.containsFile(root: root, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog),
+        XCTAssertEqual(LogFiles.contains(root: root, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog),
                        listAnswer(root, includeHiddenFiles: false, match: CursorIdeAdapter.isStructuredLog))
-        XCTAssertTrue(JSONLScanner.containsFile(root: root, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
+        XCTAssertTrue(LogFiles.contains(root: root, pathExtension: "log", where: CursorIdeAdapter.isStructuredLog))
     }
 }

@@ -151,17 +151,6 @@ public enum ReportedLimitText {
         }
     }
 
-    /// 區塊標題(封閉表;Claude 的 account-level 措辭是 owner-locked)。
-    public static func header(providerId: String) -> String {
-        switch providerId {
-        case "claude-code": return "Provider-reported limits · Account-level · Reported by Claude Code"
-        case "codex": return "Provider-reported limits · Reported by Codex"
-        case "grok-code": return "Provider-reported limits · Grok source"
-        case "opencode": return "Provider-reported limits · Reported by OpenCode"
-        default: return "Provider-reported limits"
-        }
-    }
-
     /// CLI `reported limits:` 行的來源欄(`account-level` 只出現在 claude-code 行)。
     public static func cliSourceLabel(providerId: String) -> String {
         switch providerId {

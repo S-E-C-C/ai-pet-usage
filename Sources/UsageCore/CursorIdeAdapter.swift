@@ -13,12 +13,10 @@ import Darwin
 public struct CursorIdeAdapter: ProviderAdapter {
     public let providerId = "cursor-ide"
     public var reportedLimitCapability: ReportedLimitCapability { .notProvided }
-    public var historyModel: ProviderHistoryModel { .rebuildableHistory }
     public let displayName = "Cursor"
 
     private let candidateRoots: [URL]
     private let agentHostLogFile: URL?
-    private let listingCache: FileListingCache
     /// Test seam: runs after a file's inode is read and before the file is opened.
     var beforeScan: (@Sendable (URL) -> Void)?
 
@@ -41,15 +39,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
     ///     uses `CURSOR_AGENT_HOST_LOG` or `~/.grok/agent-host-daemon/daemon.log`.
     ///   - includeDefaultAgentHostLog: When false, never scans the default Molten log (unit tests with temp structured logs).
     public init(logRoots: [URL]? = nil, agentHostLogFile: URL? = nil, includeDefaultAgentHostLog: Bool = true) {
-        self.init(logRoots: logRoots, agentHostLogFile: agentHostLogFile,
-                  includeDefaultAgentHostLog: includeDefaultAgentHostLog,
-                  listingCache: FileListingCache(pathExtension: "log", includeHiddenFiles: false,
-                                                 include: CursorIdeAdapter.isStructuredLog))
-    }
-
-    init(logRoots: [URL]? = nil, agentHostLogFile: URL? = nil, includeDefaultAgentHostLog: Bool = true,
-         listingCache: FileListingCache) {
-        self.listingCache = listingCache
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let logRoots {
             self.candidateRoots = logRoots
@@ -148,8 +137,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
         var events: [UsageEvent] = []
         var parseErrors = 0
         var scanned = 0
-        var structuredFileCount = 0
-        var complete = true
         let decoder = JSONDecoder()
 
         if !roots.isEmpty {
@@ -159,7 +146,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
             }, uniquingKeysWith: { first, _ in first })
             for root in roots {
                 let files = structuredLogFiles(under: root)
-                structuredFileCount += files.count
                 // Oldest part first (`X.2.log`, `X.1.log`, `X.log`): the workspace is logged once, at startup, so each
                 // part starts with the context the older part ended with.
                 var streamContext: [String: [String: String]] = [:]
@@ -190,7 +176,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
                     let eventsBefore = events.count, errorsBefore = parseErrors
                     beforeScan?(url)
                     do {
-                        let newOffset = try StructuredLogScanner.scan(
+                        let newOffset = try JSONLScanner.scan(
                             url: url, from: startOffset,
                             quickFilters: ["Setting token details", "startup.workspace_paths"]
                         ) { hit in
@@ -201,7 +187,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
                         guard Self.inode(of: url) == inode else {
                             events.removeSubrange(eventsBefore...)
                             parseErrors = errorsBefore
-                            complete = false
                             continue
                         }
                         var context = ctx.serialized()
@@ -210,15 +195,9 @@ public struct CursorIdeAdapter: ProviderAdapter {
                         streamContext[part.stream] = context
                     } catch {
                         parseErrors += 1
-                        complete = false
                     }
                 }
             }
-        }
-
-        let agentHostPresent = agentHostLogFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-        if structuredFileCount == 0, !agentHostPresent {
-            complete = false
         }
 
         if let hostURL = agentHostLogFile, FileManager.default.fileExists(atPath: hostURL.path) {
@@ -233,7 +212,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
             let mark = Self.markStillApplies(savedInode: savedInode, currentInode: inode) ? state.files[key] : nil
             if attrs == nil {
                 parseErrors += 1
-                complete = false
             } else if var unchanged = mark, unchanged.size == size, unchanged.offset == size {
                 // Nothing new to read; still record the inode on marks saved before inode tracking.
                 if savedInode == nil, let inode {
@@ -247,7 +225,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
                 beforeScan?(hostURL)
                 // No inode re-check here: a mark saved under the replaced file's inode is dropped next time.
                 do {
-                    let newOffset = try StructuredLogScanner.scan(
+                    let newOffset = try JSONLScanner.scan(
                         url: hostURL, from: startOffset,
                         quickFilters: ["Setting token details for client token ring"]
                     ) { hit in
@@ -259,7 +237,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: context)
                 } catch {
                     parseErrors += 1
-                    complete = false
                 }
             }
         }
@@ -267,9 +244,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
         newState.files[Self.legacyCrossSourceStateKey] = nil
 
         return (AdapterRefreshResult(events: events, rateLimits: [], scannedFiles: scanned,
-                                     parseErrors: parseErrors,
-                                     completeness: (complete && parseErrors == 0) ? .complete
-                                     : .incomplete("some sources unreadable or unparsable")),
+                                     parseErrors: parseErrors),
                 newState)
     }
 
@@ -318,11 +293,11 @@ public struct CursorIdeAdapter: ProviderAdapter {
     }
 
     func structuredLogFiles(under root: URL) -> [(url: URL, size: Int64)] {
-        listingCache.lookup(root: root).files
+        LogFiles.list(root: root, pathExtension: "log", where: Self.isStructuredLog)
     }
 
     func hasStructuredLog(under root: URL) -> Bool {
-        JSONLScanner.containsFile(root: root, pathExtension: "log", where: Self.isStructuredLog)
+        LogFiles.contains(root: root, pathExtension: "log", where: Self.isStructuredLog)
     }
 
     // MARK: - parse
@@ -362,7 +337,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
         let workspacePaths: String?
     }
 
-    static func handleStructuredLine(_ hit: StructuredLogScanner.LineHit, decoder: JSONDecoder, sourcePath: String,
+    static func handleStructuredLine(_ hit: JSONLScanner.LineHit, decoder: JSONDecoder, sourcePath: String,
                                      ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
         guard let ts = parseStructuredLogTimestamp(hit.data) else { return }
         guard let jsonStart = hit.data.firstIndex(of: UInt8(ascii: "{")) else { return }
@@ -395,7 +370,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
                     ctx: &ctx, events: &events)
     }
 
-    static func handleAgentHostLine(_ hit: StructuredLogScanner.LineHit, sourcePath: String,
+    static func handleAgentHostLine(_ hit: JSONLScanner.LineHit, sourcePath: String,
                                     ctx: inout FileContext, events: inout [UsageEvent], parseErrors: inout Int) {
         // Every hit passed the token-ring quick filter, so a line we cannot read is a lost request: report it.
         guard let line = String(data: hit.data, encoding: .utf8),
@@ -568,65 +543,5 @@ public struct CursorIdeAdapter: ProviderAdapter {
         guard let text = String(data: line, encoding: .utf8),
               let end = text.firstIndex(of: " ") else { return nil }
         return ISO8601.parseInternetDateTime(String(text[..<end]))
-    }
-}
-
-// MARK: - Structured log scanner (.log lines, not JSONL)
-
-enum StructuredLogScanner {
-
-    struct LineHit {
-        let data: Data
-        let byteOffset: Int64
-    }
-
-    @discardableResult
-    static func scan(url: URL, from offset: Int64, quickFilters: [String],
-                     handler: (LineHit) -> Void) throws -> Int64 {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-
-        let fileSize = (try? handle.seekToEnd()) ?? 0
-        var start = offset
-        if start > fileSize { start = 0 }
-        try handle.seek(toOffset: UInt64(start))
-
-        let filters = quickFilters.map { Data($0.utf8) }
-        let chunkSize = 4 * 1024 * 1024
-        var carry = Data()
-        var carryStart = start
-        var consumed = start
-
-        while true {
-            guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { break }
-            carry.append(chunk)
-
-            var lineStartIndex = carry.startIndex
-            var lineStartOffset = carryStart
-            var searchFrom = carry.startIndex
-            while let nl = carry[searchFrom...].firstIndex(of: 0x0A) {
-                let line = carry[lineStartIndex..<nl]
-                let lineLen = Int64(carry.distance(from: lineStartIndex, to: nl)) + 1
-                if !line.isEmpty, matches(line, filters: filters) {
-                    handler(LineHit(data: Data(line), byteOffset: lineStartOffset))
-                }
-                lineStartOffset += lineLen
-                consumed = lineStartOffset
-                lineStartIndex = carry.index(after: nl)
-                searchFrom = lineStartIndex
-            }
-            if lineStartIndex > carry.startIndex {
-                carry.removeSubrange(carry.startIndex..<lineStartIndex)
-                carryStart = consumed
-            }
-        }
-        return consumed
-    }
-
-    private static func matches(_ line: some Collection<UInt8>, filters: [Data]) -> Bool {
-        let lineData = Data(line)
-        if filters.isEmpty { return true }
-        for f in filters where lineData.range(of: f) != nil { return true }
-        return false
     }
 }

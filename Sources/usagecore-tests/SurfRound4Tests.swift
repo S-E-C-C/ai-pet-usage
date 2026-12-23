@@ -118,8 +118,8 @@ final class SurfRound4Tests: XCTestCase {
         XCTAssertEqual(CursorQuotaDisplay.meterSummary(90, quota: ended, now: now), "— · awaiting Cursor refresh")
     }
 
-    /// A full reindex fetches a fresh quota; it used to be discarded, leaving the old one on screen.
-    func testFullReindexPersistsFreshAntigravityQuota() {
+    /// A refresh that fetches a fresh quota must replace the stored one.
+    func testRefreshPersistsFreshAntigravityQuota() {
         let dir = makeTempDir()
         let old = AntigravityQuotaSnapshot(fetchedAt: now.addingTimeInterval(-86_400), groups: [
             AntigravityQuotaGroup(name: "Gemini Models", buckets: [
@@ -136,7 +136,7 @@ final class SurfRound4Tests: XCTestCase {
         let coord = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["antigravity"]),
                                      adapters: [adapter])
         let sem = DispatchSemaphore(value: 0)
-        Task { _ = await coord.refresh(fullReindex: true); sem.signal() }
+        Task { _ = await coord.refresh(); sem.signal() }
         sem.wait()
         XCTAssertEqual(AntigravityQuotaStore.load(dataDir: dir)?.groups.first?.buckets.first?.usedPercent, 80)
     }

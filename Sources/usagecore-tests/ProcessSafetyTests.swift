@@ -1,5 +1,5 @@
 import Foundation
-import UsageCore
+@testable import UsageCore
 
 // MARK: - 跨行程安全(code review findings 的回歸測試)
 
@@ -23,31 +23,19 @@ final class LedgerCrossProcessTests: XCTestCase {
                    tokens: TokenBreakdown(input: 100), sourceKind: "test")
     }
 
-    func testReloadIfChangedConvergesAndDedupes() {
-        let file = makeTempDir().appendingPathComponent("ledger.jsonl")
-        let a = UsageLedger(fileURL: file) // 模擬 app
-        let b = UsageLedger(fileURL: file) // 模擬 CLI(獨立的記憶體狀態)
-
-        a.append([event("e1", "2026-01-15T10:00:00Z")])
-        XCTAssertEqual(b.events.count, 0, "b 尚未重載")
-
-        b.reloadIfChanged()
-        XCTAssertEqual(b.events.count, 1, "重載後收斂到磁碟狀態")
-
-        // b 再附加同一事件 → 去重,不重複計費
-        XCTAssertEqual(b.append([event("e1", "2026-01-15T10:00:00Z")]), 0)
-        // b 附加新事件後,a 重載也收斂且無重複
-        b.append([event("e2", "2026-01-15T11:00:00Z")])
-        a.reloadIfChanged()
-        XCTAssertEqual(a.events.map(\.id), ["e1", "e2"])
-
-        // 未變更時 reloadIfChanged 為 no-op(events 參照不重建的行為不易直接驗證,驗證數量即可)
-        a.reloadIfChanged()
-        XCTAssertEqual(a.events.count, 2)
+    func testTwoProcessesSeeEachOtherAndDedupe() {
+        let dir = makeTempDir()
+        let a = openLedger(dir), b = openLedger(dir)   // app and CLI
+        a.add([event("e1", "2026-01-15T10:00:00Z")])
+        XCTAssertEqual(b.allEvents.count, 1)
+        XCTAssertEqual(b.add([event("e1", "2026-01-15T10:00:00Z")]), 0)
+        b.add([event("e2", "2026-01-15T11:00:00Z")])
+        XCTAssertEqual(a.allEvents.map(\.id), ["e1", "e2"])
     }
 
     func testAppendAfterPartialFinalLinePreservesNewEventOnReload() throws {
-        let file = makeTempDir().appendingPathComponent("ledger.jsonl")
+        let dir = makeTempDir()
+        let file = dir.appendingPathComponent("ledger.jsonl")
         let encoder = AtomicJSON.encoder()
         let valid = event("valid-before-partial", "2026-01-15T10:00:00Z")
         let appended = event("new-after-partial", "2026-01-15T11:00:00Z")
@@ -58,12 +46,12 @@ final class LedgerCrossProcessTests: XCTestCase {
         seed.append(Data(#"{"id":"half-written-event""#.utf8))
         try seed.write(to: file)
 
-        let ledger = UsageLedger(fileURL: file)
-        XCTAssertEqual(ledger.events.map(\.id), ["valid-before-partial"])
-        XCTAssertEqual(ledger.append([appended]), 1)
+        let ledger = openLedger(dir)
+        XCTAssertEqual(ledger.allEvents.map(\.id), ["valid-before-partial"])
+        XCTAssertEqual(ledger.add([appended]), 1)
 
-        let reloaded = UsageLedger(fileURL: file)
-        XCTAssertTrue(reloaded.events.contains { $0.id == appended.id },
+        let reloaded = openLedger(dir)
+        XCTAssertTrue(reloaded.allEvents.contains { $0.id == appended.id },
                       "new append must not be concatenated onto a stale half-line")
     }
 }
@@ -119,10 +107,8 @@ final class CompactionLockTests: XCTestCase {
         let old = UsageEvent(id: "old", providerId: "codex",
                              timestamp: Date().addingTimeInterval(-200 * 86400),
                              tokens: TokenBreakdown(input: 10), sourceKind: "test")
-        let seed = UsageLedger(fileURL: dataDir.appendingPathComponent("ledger.jsonl"))
-        seed.append([old])
-        let sizeBefore = try FileManager.default.attributesOfItem(
-            atPath: dataDir.appendingPathComponent("ledger.jsonl").path)[.size] as! Int64
+        let seed = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
+        seed.add([old])
 
         // init(以及唯讀的 dashboard())不得改寫帳本檔
         let coordinator = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(),
@@ -130,14 +116,12 @@ final class CompactionLockTests: XCTestCase {
         let semaphore = DispatchSemaphore(value: 0)
         Task {
             _ = await coordinator.dashboard()
-            let sizeAfterInit = try! FileManager.default.attributesOfItem(
-                atPath: dataDir.appendingPathComponent("ledger.jsonl").path)[.size] as! Int64
-            XCTAssertEqual(sizeAfterInit, sizeBefore, "init/dashboard 不得觸發壓縮寫檔")
+            XCTAssertEqual(openLedger(dataDir).allEvents.map(\.id), ["old"], "init/dashboard must not delete anything")
 
             // refresh(持鎖)後,過期事件應被壓縮掉
             _ = await coordinator.refresh()
-            let reloaded = UsageLedger(fileURL: dataDir.appendingPathComponent("ledger.jsonl"))
-            XCTAssertTrue(reloaded.events.isEmpty, "保留期外的事件應在持鎖壓縮時移除")
+            let reloaded = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
+            XCTAssertTrue(reloaded.allEvents.isEmpty, "保留期外的事件應在持鎖壓縮時移除")
             semaphore.signal()
         }
         semaphore.wait()

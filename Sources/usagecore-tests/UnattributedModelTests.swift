@@ -48,7 +48,7 @@ let m0GrokUnattributedTotal = m0X1.tokens.total                                /
 
 func m0Ledger() -> UsageLedger {
     let ledger = UsageLedger(fileURL: nil)
-    _ = ledger.append(m0FixtureEvents())
+    _ = ledger.add(m0FixtureEvents())
     return ledger
 }
 
@@ -100,7 +100,7 @@ final class UnattributedModelTests: XCTestCase {
         // and WITHOUT the unattributed rows (fixture minus the nil-model events) — the sum tracks the
         // ledger, never a filter.
         let ledger2 = UsageLedger(fileURL: nil)
-        _ = ledger2.append([m0A1, m0C1])
+        _ = ledger2.add([m0A1, m0C1])
         let rows2 = ledger2.modelSummaries(in: m0Interval, pricing: pricing)
         let codexSum2 = rows2.filter { $0.providerId == "codex" }.reduce(0) { $0 + $1.tokens.total }
         XCTAssertEqual(codexSum2, m0A1.tokens.total + m0C1.tokens.total)
@@ -155,11 +155,11 @@ final class UnattributedModelTests: XCTestCase {
         XCTAssertTrue(m0Ledger().dailyBuckets(in: m0Interval, calendar: m0UTC).first?.topModel != "unknown")
         XCTAssertTrue(m0Ledger().projectSummaries(in: m0Interval, pricing: m0Pricing()).first?.topModel != "unknown")
         // amendment #5: an unattributed-ONLY period → topModel nil (never a synthesized string).
-        let unattrOnly = UsageLedger(fileURL: nil); _ = unattrOnly.append([m0U1, m0U2])
+        let unattrOnly = UsageLedger(fileURL: nil); _ = unattrOnly.add([m0U1, m0U2])
         XCTAssertNil(unattrOnly.dailyBuckets(in: m0Interval, calendar: m0UTC).first?.topModel)
         XCTAssertNil(unattrOnly.projectSummaries(in: m0Interval, pricing: m0Pricing()).first?.topModel)
         // a period whose only attributed model is the literal C1 "unknown" → topModel "unknown" (a real model).
-        let c1Only = UsageLedger(fileURL: nil); _ = c1Only.append([m0C1])
+        let c1Only = UsageLedger(fileURL: nil); _ = c1Only.add([m0C1])
         XCTAssertEqual(c1Only.dailyBuckets(in: m0Interval, calendar: m0UTC).first?.topModel, "unknown")
         XCTAssertEqual(c1Only.projectSummaries(in: m0Interval, pricing: m0Pricing()).first?.topModel, "unknown")
     }
@@ -188,7 +188,7 @@ final class UnattributedModelTests: XCTestCase {
         XCTAssertEqual(provCost.isEstimated, rowCostSum.isEstimated)
         // presentation sink: a registry-unpriced unattributed-only report reads the closed vocabulary and
         // does NOT print the "Add a user override…" hint (an override cannot price a nil-model event).
-        let unattrOnly = UsageLedger(fileURL: nil); _ = unattrOnly.append([m0U1, m0U2])
+        let unattrOnly = UsageLedger(fileURL: nil); _ = unattrOnly.add([m0U1, m0U2])
         let html = ReportGenerator.generateHTML(m0MinimalReport(models: unattrOnly.modelSummaries(in: m0Interval, pricing: pricing)))
         XCTAssertTrue(html.contains("unattributed — cost unavailable"))
         XCTAssertFalse(html.contains("Add a user override"))

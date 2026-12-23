@@ -242,7 +242,7 @@ public enum AuthorityLoad: Sendable {
 
 // MARK: - 持久化
 
-/// `cumulative-anchors.json` 的 durable store。
+/// `opencode-anchors.json` 的 durable store。
 ///
 /// 刻意不抽 generic DurableStore;只 reuse `DurabilityOps` 的 syscall contract:
 /// temp(O_EXCL, write-all)→ F_FULLFSYNC → rename → parent-dir fsync;任何 barrier 失敗即 throw。

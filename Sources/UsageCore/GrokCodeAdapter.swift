@@ -22,12 +22,9 @@ public struct GrokCodeAdapter: ProviderAdapter {
     public let providerId = "grok-code"
     /// Weekly % from unified.jsonl; session tokens are separate estimates.
     public var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.weekly]) }
-    public var historyModel: ProviderHistoryModel { .rebuildableHistory }   // JSONL 逐事件 → 可重掃重建
     public let displayName = "Grok Code"
 
     private let candidateRoots: [URL]
-    /// Shared by copies of this adapter, so the app-lifetime production adapter skips re-walking unchanged trees.
-    private let listingCache: FileListingCache
     /// 訂閱方案標籤來源:`<grokHome>/logs/unified.jsonl` 尾端的 billing 行(可注入供測試)。
     private let billingLogFiles: [URL]
     public var roots: [URL] {
@@ -35,13 +32,6 @@ public struct GrokCodeAdapter: ProviderAdapter {
     }
 
     public init(roots: [URL]? = nil, billingLogFiles: [URL]? = nil) {
-        self.init(roots: roots, billingLogFiles: billingLogFiles,
-                  listingCache: FileListingCache(pathExtension: "jsonl", includeHiddenFiles: false,
-                                                 include: GrokCodeAdapter.isUpdatesLog))
-    }
-
-    init(roots: [URL]? = nil, billingLogFiles: [URL]? = nil, listingCache: FileListingCache) {
-        self.listingCache = listingCache
         // GROK_HOME 存在時「取代」整個 ~/.grok 根目錄(工作階段在 $GROK_HOME/sessions)。
         let home = FileManager.default.homeDirectoryForCurrentUser
         let grokHome = ProcessInfo.processInfo.environment["GROK_HOME"]
@@ -83,15 +73,10 @@ public struct GrokCodeAdapter: ProviderAdapter {
         var events: [UsageEvent] = []
         var parseErrors = 0
         var scanned = 0
-        var complete = true   // 契約 E:列舉或任一檔內容讀取失敗 → 不完整(不得取代切片)
         let decoder = JSONDecoder()
 
         for root in roots {
-            let listing = listingCache.lookup(root: root)
-            if !listing.complete { complete = false }
-            for (url, size) in listing.files {
-                // 只掃 updates.jsonl;events.jsonl(生命週期)等其餘 JSONL 一律略過。
-                guard Self.isUpdatesLog(url) else { continue }
+            for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl", where: Self.isUpdatesLog) {
                 let key = url.path
                 let mark = state.files[key]
                 if let mark, mark.size == size, mark.offset == size { continue } // 無新內容
@@ -120,7 +105,6 @@ public struct GrokCodeAdapter: ProviderAdapter {
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
                 } catch {
                     parseErrors += 1
-                    complete = false   // 檔案內容讀取失敗 → 不完整(契約 E)
                 }
             }
         }
@@ -141,8 +125,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
                                              primary: nil, secondary: nil, planType: tier,
                                              sourcePath: "grok:unified.jsonl"))
         }
-        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors,
-                                     completeness: (complete && parseErrors == 0) ? .complete : .incomplete("some sources unreadable or unparsable")), newState)
+        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors), newState)
     }
 
     // MARK: - 訂閱方案標籤(billing 行窄解碼)
@@ -228,7 +211,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
     /// 讀 log 尾端(最後 ≤2MiB)的 billing 行,取**最後一筆非空** subscriptionTier。
     /// 缺檔/缺鍵/解析失敗 → nil(絕不猜值)。有界讀取:log 可能很大,只看尾部。
     /// billing 行只在 grok CLI 啟動時寫入,重度使用下可能沉到很深(實測 ~1MB);
-    /// tier 一經 ingest 便持久化於 limits-state(nil 讀數不清除),tail 抓到一次即可。
+    /// tier 一經 ingest 便持久化於 `usage.sqlite`(nil 讀數不清除),tail 抓到一次即可。
     public static func readSubscriptionTier(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024) -> String? {
         readBillingTail(from: urls, tailBytes: tailBytes, needTier: true, needWeekly: false).tier
     }

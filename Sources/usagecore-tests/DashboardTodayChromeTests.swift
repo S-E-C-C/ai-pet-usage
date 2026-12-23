@@ -18,10 +18,10 @@ private func dtcEvent(_ id: String, at ts: Date, input: Int) -> UsageEvent {
 
 private func dtcCoordinator(events: [UsageEvent]) -> UsageCoordinator {
     let dir = dtcTempDir()
-    _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append(events)
+    _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add(events)
     var settings = CoreSettings(enabledProviders: [])
     settings.retentionDays = 3650
-    return UsageCoordinator(dataDir: dir, settings: settings, adapters: [], readOnly: true)
+    return UsageCoordinator(dataDir: dir, settings: settings, adapters: [])
 }
 
 private func dtcWalks(_ coord: UsageCoordinator) -> Int {
@@ -103,19 +103,19 @@ final class DashboardTodayChromeTests: XCTestCase {
     func testUsageJSONIdenticalWithoutTodayChrome() {
         let now = date("2026-08-15T12:00:00Z")
         let dir = dtcTempDir()
-        _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
-            .append((0..<4).map { dtcEvent("u\($0)", at: now.addingTimeInterval(-Double($0 + 1) * 600), input: 50 + $0) })
+        _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+            .add((0..<4).map { dtcEvent("u\($0)", at: now.addingTimeInterval(-Double($0 + 1) * 600), input: 50 + $0) })
         var settings = CoreSettings(enabledProviders: ["codex"])
         settings.retentionDays = 3650
         let reading = RateLimitReading(
             providerId: "codex", observedAt: now.addingTimeInterval(-300),
             primary: RateLimitWindowReading(usedPercent: 30, windowMinutes: 300, resetsAt: now.addingTimeInterval(3600)),
             secondary: RateLimitWindowReading(usedPercent: 42, windowMinutes: 10080, resetsAt: now.addingTimeInterval(2 * 86400)))
-        _ = LimitEngine(stateURL: dir.appendingPathComponent("limits-state.json"))
-            .ingest(readings: [reading], settings: settings, now: now.addingTimeInterval(-300), reconcilingProvider: "codex")
+        _ = LimitEngine(dataDir: dir)
+            .ingest(readings: [reading], settings: settings, now: now.addingTimeInterval(-300))
         // Limits are reported per configured adapter; the read-only dashboard never calls refreshUsage.
         let adapter = MockAdapter("codex") { _ in fatalError("dashboard must not refresh") }
-        let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [adapter], readOnly: true)
+        let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [adapter])
         func json(_ chrome: Bool) -> String {
             UsageCLIJSON.renderSchema1(dashboard: dtcDashboard(coord, now: now, todayChrome: chrome),
                                        enabledProviders: ["codex"], pricesAsOf: "2026-08-01", now: now)
@@ -150,14 +150,14 @@ final class DashboardTodayChromeTests: XCTestCase {
         XCTAssertEqual(merged.topProjects.count, 1)
     }
 
-    func testMonotonicAppendSkipsFullSort() {
+    func testOutOfOrderAppendComesBackSorted() {
         let dir = dtcTempDir()
-        let ledger = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
+        let ledger = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
         let t0 = date("2026-08-15T10:00:00Z")
-        XCTAssertEqual(ledger.append([dtcEvent("a", at: t0, input: 1)]), 1)
-        XCTAssertEqual(ledger.append([dtcEvent("b", at: t0.addingTimeInterval(60), input: 2)]), 1)
-        XCTAssertEqual(ledger.events.map(\.id), ["a", "b"])
-        XCTAssertEqual(ledger.append([dtcEvent("c", at: t0.addingTimeInterval(-120), input: 3)]), 1)
-        XCTAssertEqual(ledger.events.map(\.id), ["c", "a", "b"])
+        XCTAssertEqual(ledger.add([dtcEvent("a", at: t0, input: 1)]), 1)
+        XCTAssertEqual(ledger.add([dtcEvent("b", at: t0.addingTimeInterval(60), input: 2)]), 1)
+        XCTAssertEqual(ledger.allEvents.map(\.id), ["a", "b"])
+        XCTAssertEqual(ledger.add([dtcEvent("c", at: t0.addingTimeInterval(-120), input: 3)]), 1)
+        XCTAssertEqual(ledger.allEvents.map(\.id), ["c", "a", "b"])
     }
 }

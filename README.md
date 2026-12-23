@@ -22,12 +22,13 @@ Your limits at a glance in the menu bar — no dashboards to open, no commands t
 ## ✨ Highlights
 
 - 🍎 **Native macOS** — SwiftUI + AppKit menu-bar app.
-- 📊 **Three pages, not one crowded dashboard** — Today, Limits, and Projects, plus a Trends view with usage heatmap and streaks.
+- 📊 **Four pages, not one crowded dashboard** — Today (usage and limits per agent), Projects, Models, and Trends with a usage heatmap and streaks.
 - 🔌 **Provider adapters** — Codex and Claude Code (with official 5h/weekly limits); **Cursor IDE** and Grok Code enabled by default (token usage from local logs; no subscription-% limits from the IDE for Cursor or Grok); **Agy** (off by default — Settings → Providers; per-turn tokens from `~/.gemini/antigravity-cli/brain` transcripts); **OpenCode** (off by default — Settings → Providers; token usage + opencode-reported cost per project/model from its local SQLite, read strictly read-only with a runtime column allowlist).
 - 💳 **OpenRouter credits (opt-in, off by default)** — running opencode on OpenRouter prepaid credits? Turn on Settings → Providers → OpenRouter credits to see your remaining balance (with a bar and its age) in the menu-bar dropdown. Reads only opencode's stored key, talks only to openrouter.ai, persists nothing — details in [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md).
 - 🧮 **Local ledger + limit engine** — quota, reset windows, token burn rate, and per-model costs from a pricing registry that is sourced & dated per entry.
 - 📄 **Offline HTML report export** — a local, offline-readable snapshot of Today, Limits, Projects, pricing assumptions, and data-quality notes.
 - 🖥️ **macOS desktop widget** — small, medium, and large sizes showing each provider's 5h and weekly limits. A weekly value older than 30 minutes (Claude, Antigravity, Cursor) is drawn dimmed and VoiceOver reads its age ("as of 10h ago"), the same as the menu bar. Signing and install notes: [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md).
+- 🪶 **Light** — usage history stays in a small database on disk, and only logs that changed are read, so the app idles at about 20 MB of memory with months of history.
 - 👀 **Live updates & scheduled exports** — FSEvents file-watching keeps data fresh; report export can run on a schedule.
 - 🎨 **Appearance** — Settings → General: System / Light / Dark, font style (System, Rounded, Serif, Monospaced) and text size, dashboard text color (System, High contrast, or custom main/secondary colors), and menu-bar badge options — label style (short codes, short names, or full names), text color (match menu bar, light, dark, or custom), and an optional per-provider badge label.
 - ⌨️ **Headless `aipet` CLI** — status and reports from the terminal.
@@ -78,7 +79,7 @@ open "dist/AI Pet Usage.app"
 
 ### Claude Code limits
 
-Nothing to set up. When the Claude Code provider is on and the `claude` CLI is installed, the app runs `claude /usage` in a hidden terminal at most every 5 minutes and shows the 5-hour, weekly and per-model percentages it prints. Without a current reading there is no percentage; the app never guesses one from token counts. If you installed the statusline hook of an earlier version (`claude-statusline-hook.sh`), set `statusLine` in `~/.claude/settings.json` back to your own command, or remove it: this version no longer ships or reads it.
+Nothing to set up. When the Claude Code provider is on and the `claude` CLI is installed, the app runs `claude /usage` in a hidden terminal at most every 5 minutes and shows the 5-hour, weekly and per-model percentages it prints. Without a usable reading there is no percentage; the app never guesses one from token counts. If you installed the statusline hook of an earlier version (`claude-statusline-hook.sh`), set `statusLine` in `~/.claude/settings.json` back to your own command, or remove it: this version no longer ships or reads it.
 
 ## 🚀 Build & run
 
@@ -126,15 +127,15 @@ See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA
 
 The app and the `aipet` CLI share `~/Library/Application Support/AIPetUsage/`. This is safe by design:
 
-- CLI `status`/`report` are **read-only by default** — they render the ledger and limit state already on disk (add `--refresh` to rescan provider logs).
-- Every writing phase (app refresh, CLI `--refresh`, `reindex`) takes an exclusive interprocess file lock (`refresh.lock`, flock-based). A process that cannot get the lock within 60s skips the write, reports "refresh skipped" in data-quality notes, and serves cached data.
-- Before writing, each process converges with the other's progress (ledger reload on size change, per-file max-offset merge of scan state, limit-state reload). Event IDs are content-stable, so any overlap deduplicates instead of double-counting.
+- CLI `status`/`report` are **read-only by default** — they render the usage and limit state already on disk (add `--refresh` to rescan provider logs). Only the very first run writes: it creates `usage.sqlite`, and after an update converts the old ledger into it. Without write access they still show the stored numbers.
+- Every writing phase (app refresh, CLI `--refresh`) takes an exclusive interprocess file lock (`refresh.lock`, flock-based). A process that cannot get the lock within 60s skips the write, reports "refresh skipped" in data-quality notes, and serves cached data.
+- Usage events live in one SQLite file (`usage.sqlite`), so the app can read while a refresh writes. Event IDs are content-stable, so reading a log twice never counts it twice.
 
 ## 🧭 Product direction
 
 A **local-first AI usage monitor** for tools such as Codex, Claude Code, Antigravity, Grok Code, Cursor and OpenCode: limits, reset times, token burn and cost are visible without opening a dashboard or running a command.
 
-The product deliberately avoids a crowded single-page dashboard: usage is separated into the three pages (Today, Limits, Projects), and the HTML report export is part of the product scope as a local, offline-readable snapshot of the same data.
+The product deliberately avoids a crowded single-page dashboard: usage is separated into pages (Today, Projects, Models, Trends), and the HTML report export is part of the product scope as a local, offline-readable snapshot of the same data.
 
 ### Platform & stack
 

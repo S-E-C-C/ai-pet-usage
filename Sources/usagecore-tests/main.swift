@@ -1,11 +1,5 @@
 import Foundation
 
-// Memory P2 Option C — env-gated peak-footprint benchmark。AIPET_P2_BENCH=1 時只跑 benchmark 並退出
-// (跳過整個正常 suite),使每次量測為 fresh process、快速、allocator 狀態乾淨。平時不設此 env,無影響。
-if ProcessInfo.processInfo.environment["AIPET_P2_BENCH"] == "1" {
-    MemoryP2GuardBenchmark().runFromEnvironmentAndExit()   // never returns
-}
-
 // 手動註冊(無 XCTest runtime 探索可用)。新增測試方法時記得加進對應清單。
 
 let checkerFetch = CheckerFetchTests()
@@ -127,7 +121,6 @@ runSuite("GrokMeterAgeTests", [
     ("testB7NewerLineMovesSourceForward", grokMeterAge.testB7NewerLineMovesSourceForward),
     ("testB8NonStringTimestampKeepsBillingData", grokMeterAge.testB8NonStringTimestampKeepsBillingData),
     ("testB4OlderReplayIsFullyInert", grokMeterAge.testB4OlderReplayIsFullyInert),
-    ("testB5OldStateWithoutSourceUsesObservedTime", grokMeterAge.testB5OldStateWithoutSourceUsesObservedTime),
     ("testB6MissingSourceFallsBackToObservedTime", grokMeterAge.testB6MissingSourceFallsBackToObservedTime),
     ("testA9TimestampParserAcceptsFractionFreeOffsetsAndRejectsGarbage", grokMeterAge.testA9TimestampParserAcceptsFractionFreeOffsetsAndRejectsGarbage),
     ("testA10DateZeroFallsBackWithoutSuffixAndSymlinkReadUsesTarget", grokMeterAge.testA10DateZeroFallsBackWithoutSuffixAndSymlinkReadUsesTarget),
@@ -161,26 +154,6 @@ runSuite("CursorIdeAdapterTests", [
     ("testParsesMoltenAgentHostDaemonLog", cursorIde.testParsesMoltenAgentHostDaemonLog),
     ("testAgentHostMetaParserHandlesQuotedModel", cursorIde.testAgentHostMetaParserHandlesQuotedModel),
     ("testCursorEnabledInDefaultSettings", cursorIde.testCursorEnabledInDefaultSettings),
-])
-
-let structuredLogCache = StructuredLogListingCacheTests()
-runSuite("StructuredLogListingCacheTests", [
-    ("testFirstCallMissThenUnchangedHit", structuredLogCache.testFirstCallMissThenUnchangedHit),
-    ("testFileGrowthAndTruncationAreHitsWithFreshSizes", structuredLogCache.testFileGrowthAndTruncationAreHitsWithFreshSizes),
-    ("testDirectoryAndFileMutationsMiss", structuredLogCache.testDirectoryAndFileMutationsMiss),
-    ("testNamesReplacementHiddenAndNonLogChangesMatchFreshListing", structuredLogCache.testNamesReplacementHiddenAndNonLogChangesMatchFreshListing),
-    ("testReplacementBySymlinkAndDirectoryCannotHit", structuredLogCache.testReplacementBySymlinkAndDirectoryCannotHit),
-    ("testNewSessionTreeAndTwoRootsAreIndependent", structuredLogCache.testNewSessionTreeAndTwoRootsAreIndependent),
-    ("testRootDeletionAndDefaultWindowDoNotKeepEntries", structuredLogCache.testRootDeletionAndDefaultWindowDoNotKeepEntries),
-    ("testCtimeIdentityAndHiddenFlagChangesMiss", structuredLogCache.testCtimeIdentityAndHiddenFlagChangesMiss),
-    ("testPercentEscapedSiblingNamesUseFileSystemRepresentations", structuredLogCache.testPercentEscapedSiblingNamesUseFileSystemRepresentations),
-    ("testFutureMtimeAndUnreadableDirectoryNeverCache", structuredLogCache.testFutureMtimeAndUnreadableDirectoryNeverCache),
-    ("testExistingHiddenNonDotDirectoryNeverCaches", structuredLogCache.testExistingHiddenNonDotDirectoryNeverCaches),
-    ("testListingFallbacksAndUnreadableWalks", structuredLogCache.testListingFallbacksAndUnreadableWalks),
-    ("testNonDirectoryRootUsesListingFallbackAndNeverCaches", structuredLogCache.testNonDirectoryRootUsesListingFallbackAndNeverCaches),
-    ("testEnumeratorFailureUsesListingFallbackAndNeverCaches", structuredLogCache.testEnumeratorFailureUsesListingFallbackAndNeverCaches),
-    ("testFileCreatedDuringWalkIsNeverServedStale", structuredLogCache.testFileCreatedDuringWalkIsNeverServedStale),
-    ("testDerivedListingMatchesFreshListingInNonHiddenMode", structuredLogCache.testDerivedListingMatchesFreshListingInNonHiddenMode),
 ])
 
 let antigravityDisplay = AntigravityQuotaDisplayTests()
@@ -229,38 +202,6 @@ runSuite("AgyAdapterTests", [
     ("testIgnoresChunkTranscripts", agy.testIgnoresChunkTranscripts),
 ])
 
-let agyListingCache = AgyListingCacheTests()
-runSuite("AgyListingCacheTests", [
-    ("testHitMatchesFreshListingAndKeepsWalkCount", agyListingCache.testHitMatchesFreshListingAndKeepsWalkCount),
-    ("testAppendHitReturnsLiveSize", agyListingCache.testAppendHitReturnsLiveSize),
-    ("testNewConversationAndDeletionMiss", agyListingCache.testNewConversationAndDeletionMiss),
-    ("testReplacementRenameAndDeepAdditionMiss", agyListingCache.testReplacementRenameAndDeepAdditionMiss),
-    ("testDotDirectoryAndHiddenFileAreCached", agyListingCache.testDotDirectoryAndHiddenFileAreCached),
-    ("testDerivedListingMatchesFreshListingInHiddenMode", agyListingCache.testDerivedListingMatchesFreshListingInHiddenMode),
-    ("testFreshDirectoryMetadataPreventsStore", agyListingCache.testFreshDirectoryMetadataPreventsStore),
-    ("testFreshCtimePreventsStoreDespiteOldMtime", agyListingCache.testFreshCtimePreventsStoreDespiteOldMtime),
-    ("testUnreadableDirectoryIsIncompleteAndNotStored", agyListingCache.testUnreadableDirectoryIsIncompleteAndNotStored),
-    ("testMissingRootIsEmptyIncompleteAndNotStored", agyListingCache.testMissingRootIsEmptyIncompleteAndNotStored),
-    ("testAgyCopiesShareCacheAndNewAdapterIsCold", agyListingCache.testAgyCopiesShareCacheAndNewAdapterIsCold),
-    ("testRefreshSequenceMatchesFreshListingSequence", agyListingCache.testRefreshSequenceMatchesFreshListingSequence),
-])
-
-let codexListingCache = CodexListingCacheTests()
-runSuite("CodexListingCacheTests", [
-    ("testQuietSecondRefreshSkipsWalkAndIngestsNothing", codexListingCache.testQuietSecondRefreshSkipsWalkAndIngestsNothing),
-    ("testAppendIsIngestedWithoutRewalk", codexListingCache.testAppendIsIngestedWithoutRewalk),
-    ("testNewSessionDayMissesAndIsIngested", codexListingCache.testNewSessionDayMissesAndIsIngested),
-    ("testCachedRefreshSequenceMatchesScannerListing", codexListingCache.testCachedRefreshSequenceMatchesScannerListing),
-])
-
-let claudeGrokListingCache = ClaudeGrokListingCacheTests()
-runSuite("ClaudeGrokListingCacheTests", [
-    ("testClaudeQuietSecondRefreshSkipsWalk", claudeGrokListingCache.testClaudeQuietSecondRefreshSkipsWalk),
-    ("testGrokQuietSecondRefreshSkipsWalk", claudeGrokListingCache.testGrokQuietSecondRefreshSkipsWalk),
-    ("testClaudeRefreshSequenceMatchesScannerListing", claudeGrokListingCache.testClaudeRefreshSequenceMatchesScannerListing),
-    ("testGrokRefreshSequenceMatchesScannerListing", claudeGrokListingCache.testGrokRefreshSequenceMatchesScannerListing),
-])
-
 let agyStale = AntigravityStaleQuotaTests()
 runSuite("AntigravityStaleQuotaTests", [
     ("testPersistedSnapshotHiddenWhenOfficialFetchDisabled", agyStale.testPersistedSnapshotHiddenWhenOfficialFetchDisabled),
@@ -296,16 +237,8 @@ runSuite("LedgerTests", [
     ("testLegacyAgyProviderIdCanonicalizesOnLoad", ledger.testLegacyAgyProviderIdCanonicalizesOnLoad),
     ("testQueries", ledger.testQueries),
     ("testForEachParityAndHalfOpenInterval", ledger.testForEachParityAndHalfOpenInterval),
-    ("testMissingThenRestoredLedgerReloads", ledger.testMissingThenRestoredLedgerReloads),
-    ("testInternPoolBoundedAfterRemovalAndFailedAppend", ledger.testInternPoolBoundedAfterRemovalAndFailedAppend),
     ("testForEachEventReentrantMutationIsSafe", ledger.testForEachEventReentrantMutationIsSafe),
     ("testRevisionAdvancesOnCommitsOnly", ledger.testRevisionAdvancesOnCommitsOnly),
-])
-
-let lineRanges = UsageLedgerLineRangesTests()
-runSuite("UsageLedgerLineRangesTests", [
-    ("testLineRangesMatchDataSplitForEdgesAndRandomInputs", lineRanges.testLineRangesMatchDataSplitForEdgesAndRandomInputs),
-    ("testLoadPreservesBlankLineBehavior", lineRanges.testLoadPreservesBlankLineBehavior),
 ])
 
 let trustMachine = TrustHealthMachineTests()
@@ -396,11 +329,8 @@ runSuite("LimitEngineTests", [
     ("testNilResetIncumbentAdoptsResetBearingReadingImmediately", limits.testNilResetIncumbentAdoptsResetBearingReadingImmediately),
     ("testFreshIncumbentReadingCancelsPending", limits.testFreshIncumbentReadingCancelsPending),
     ("testThirdWindowCandidateReplacesPending", limits.testThirdWindowCandidateReplacesPending),
-    ("testLegacyStateFileWithoutPendingKeyDecodes", limits.testLegacyStateFileWithoutPendingKeyDecodes),
-    ("testLegacyStateFileWithRemovedEstimatedKeysDecodes", limits.testLegacyStateFileWithRemovedEstimatedKeysDecodes),
     ("testNilResetRolloverAcceptsLowerAndEmitsReset", limits.testNilResetRolloverAcceptsLowerAndEmitsReset),
     ("testHistoryDedupPreservesSlopeAcrossEqualRefreshes", limits.testHistoryDedupPreservesSlopeAcrossEqualRefreshes),
-    ("testFullReindexAllowsDownwardCorrection", limits.testFullReindexAllowsDownwardCorrection),
     ("testThresholdCrossingsAndExhausted", limits.testThresholdCrossingsAndExhausted),
     ("testExpiredWindowShowsRecoveredAndSweepEmitsReset", limits.testExpiredWindowShowsRecoveredAndSweepEmitsReset),
     ("testClaudeOfficialReadingsAreShown", limits.testClaudeOfficialReadingsAreShown),
@@ -421,15 +351,12 @@ runSuite("LimitEngineTests", [
     ("testSameWindowDecreaseReplayCannotSelfConfirm", limits.testSameWindowDecreaseReplayCannotSelfConfirm),
     ("testSameWindowDecreaseSecondReadingSlightlyHigherStillConfirms", limits.testSameWindowDecreaseSecondReadingSlightlyHigherStillConfirms),
     ("testRisingReadingClearsPendingDecrease", limits.testRisingReadingClearsPendingDecrease),
-    ("testFullReindexClearsPendingDecreaseAndStampsReason", limits.testFullReindexClearsPendingDecreaseAndStampsReason),
     ("testDecreaseEpsilonBoundary", limits.testDecreaseEpsilonBoundary),
-    ("testLegacyStateWithoutNewFieldsDecodes", limits.testLegacyStateWithoutNewFieldsDecodes),
     ("testPendingDecreaseSurvivesEngineReload", limits.testPendingDecreaseSurvivesEngineReload),
     ("testCorrectedSurfacesOnly24Hours", limits.testCorrectedSurfacesOnly24Hours),
     ("testPrimaryOnlyReadingsDoNotDisturbStaleWeekly", limits.testPrimaryOnlyReadingsDoNotDisturbStaleWeekly),
     ("testOutOfOrderHighReadingKeepsPendingDecrease", limits.testOutOfOrderHighReadingKeepsPendingDecrease),
     ("testPlanOnlyReadingSetsPlanTypeWithoutWindows", limits.testPlanOnlyReadingSetsPlanTypeWithoutWindows),
-    ("testLoadSanitizesCrossTypedCodexWindows", limits.testLoadSanitizesCrossTypedCodexWindows),
     ("testCodexWeeklyOnlySnapshotTombstonesFiveHour", limits.testCodexWeeklyOnlySnapshotTombstonesFiveHour),
     ("testOfficialWindowStatusExposureMatchesArbitration", limits.testOfficialWindowStatusExposureMatchesArbitration),
 ])
@@ -517,8 +444,7 @@ runSuite("LocalTimeTests", [
 let integration = CoordinatorIntegrationTests()
 runSuite("CoordinatorIntegrationTests", [
     ("testEndToEndRefreshAndExport", integration.testEndToEndRefreshAndExport),
-    ("testReadOnlyInitDoesNotCreateDataDirectory", integration.testReadOnlyInitDoesNotCreateDataDirectory),
-    ("testFullReindexPreservesUnavailableProviderHistory", integration.testFullReindexPreservesUnavailableProviderHistory),
+    ("testRefreshPreservesUnavailableProviderHistory", integration.testRefreshPreservesUnavailableProviderHistory),
     ("testWatchPlanWatchesExistingDirsAndStatuslineTriggers", integration.testWatchPlanWatchesExistingDirsAndStatuslineTriggers),
 ])
 
@@ -529,7 +455,7 @@ runSuite("FileLockTests", [
 
 let crossProcess = LedgerCrossProcessTests()
 runSuite("LedgerCrossProcessTests", [
-    ("testReloadIfChangedConvergesAndDedupes", crossProcess.testReloadIfChangedConvergesAndDedupes),
+    ("testTwoProcessesSeeEachOtherAndDedupe", crossProcess.testTwoProcessesSeeEachOtherAndDedupe),
     ("testAppendAfterPartialFinalLinePreservesNewEventOnReload",
      crossProcess.testAppendAfterPartialFinalLinePreservesNewEventOnReload),
 ])
@@ -545,21 +471,20 @@ runSuite("CompactionLockTests", [
     ("testInitIsReadOnlyAndCompactionRunsUnderRefresh", compactionLock.testInitIsReadOnlyAndCompactionRunsUnderRefresh),
 ])
 
-// RAM P0(2026-09-02):D scan-state 快取 oracle / B retention characterization
 let scanStateCache = ScanStateCacheTests()
 runSuite("ScanStateCacheTests", [
     ("testIdleRefreshSkipsScanStateRewrite", scanStateCache.testIdleRefreshSkipsScanStateRewrite),
+    ("testLimitsAndMarksAreStoredTogether", scanStateCache.testLimitsAndMarksAreStoredTogether),
+    ("testFirstReadOfTheLogsRestoresLimitsQuietly", scanStateCache.testFirstReadOfTheLogsRestoresLimitsQuietly),
+    ("testPagesShowUsageAndLimitsOfTheSameRefresh", scanStateCache.testPagesShowUsageAndLimitsOfTheSameRefresh),
     ("testCrossProcessScanStateChangeObservedAndPreserved",
      scanStateCache.testCrossProcessScanStateChangeObservedAndPreserved),
-    ("testMalformedScanStateStillAbortsRefresh", scanStateCache.testMalformedScanStateStillAbortsRefresh),
 ])
 
 let retentionCharacterization = RetentionObservabilityCharacterizationTests()
 runSuite("RetentionObservabilityCharacterizationTests", [
     ("testExpiredEventsRemainObservableUntilPhysicalCompaction",
      retentionCharacterization.testExpiredEventsRemainObservableUntilPhysicalCompaction),
-    ("testPostCutoffExpiryKeepsHeavyCompactionEligibleEveryMinute",
-     retentionCharacterization.testPostCutoffExpiryKeepsHeavyCompactionEligibleEveryMinute),
 ])
 
 let dashboardTodayChrome = DashboardTodayChromeTests()
@@ -568,7 +493,7 @@ runSuite("DashboardTodayChromeTests", [
     ("testTodayChromeFalseSkipsThreeLedgerWalks", dashboardTodayChrome.testTodayChromeFalseSkipsThreeLedgerWalks),
     ("testUsageJSONIdenticalWithoutTodayChrome", dashboardTodayChrome.testUsageJSONIdenticalWithoutTodayChrome),
     ("testPreservingTodayAnalyticsCarriesCharts", dashboardTodayChrome.testPreservingTodayAnalyticsCarriesCharts),
-    ("testMonotonicAppendSkipsFullSort", dashboardTodayChrome.testMonotonicAppendSkipsFullSort),
+    ("testOutOfOrderAppendComesBackSorted", dashboardTodayChrome.testOutOfOrderAppendComesBackSorted),
 ])
 
 let refreshLock = RefreshLockTests()
@@ -739,147 +664,41 @@ runSuite("DataIntegrityReadTests", [
     ("testMalformedLedgerPoisonedAndPreserved", dataIntegrityRead.testMalformedLedgerPoisonedAndPreserved),
     ("testValidLedgerWithTornTailNotPoisoned", dataIntegrityRead.testValidLedgerWithTornTailNotPoisoned),
     ("testScanStateReadOrThrowTriState", dataIntegrityRead.testScanStateReadOrThrowTriState),
-    ("testUnreadableLimitsStateIsPoisoned", dataIntegrityRead.testUnreadableLimitsStateIsPoisoned),
-    ("testAppendWriteFailureRollsBackMemory", dataIntegrityRead.testAppendWriteFailureRollsBackMemory),
-    ("testCompactWriteFailurePreservesOldFileAndMemory", dataIntegrityRead.testCompactWriteFailurePreservesOldFileAndMemory),
+    ("testUnreadableStoredLimitsAreNotOverwritten", dataIntegrityRead.testUnreadableStoredLimitsAreNotOverwritten),
+    ("testAppendWriteFailureChangesNothing", dataIntegrityRead.testAppendWriteFailureChangesNothing),
+    ("testFailedExpiryDeletionKeepsEverything", dataIntegrityRead.testFailedExpiryDeletionKeepsEverything),
 ])
 
-let diReindex = DataIntegrityReindexTests()
-runSuite("DataIntegrityReindexTests", [
-    ("testIncompleteReindexPreservesOldSlice", diReindex.testIncompleteReindexPreservesOldSlice),
-    ("testCompleteZeroResultPreservesNonEmptyBaseline", diReindex.testCompleteZeroResultPreservesNonEmptyBaseline),
-    ("testCumulativeSnapshotReindexPreservesHistory", diReindex.testCumulativeSnapshotReindexPreservesHistory),
-    ("testStrictDiskAdoptionOfScanState", diReindex.testStrictDiskAdoptionOfScanState),
-    ("testDeletedScanStateAdoptedAsEmpty", diReindex.testDeletedScanStateAdoptedAsEmpty),
-    ("testCASRejectsStaleMemoryReplace", diReindex.testCASRejectsStaleMemoryReplace),
-    ("testGateRejectsForeignProviderCandidateEvents", diReindex.testGateRejectsForeignProviderCandidateEvents),
-    ("testCompactPrecheckPreservesSuspectRawOnMixedAgeFile", diReindex.testCompactPrecheckPreservesSuspectRawOnMixedAgeFile),
-    ("testCASRefusesUnreconciledSnapshot", diReindex.testCASRefusesUnreconciledSnapshot),
-    ("testCompactSkippedWhenRawUnreadable", diReindex.testCompactSkippedWhenRawUnreadable),
-    ("testCompactRefusesStaleFingerprint", diReindex.testCompactRefusesStaleFingerprint),
-    ("testCompactRefusesUnreconciledSnapshot", diReindex.testCompactRefusesUnreconciledSnapshot),
-    ("testReplacePreservesForeignRawRepresentation", diReindex.testReplacePreservesForeignRawRepresentation),
-    ("testCASRefusesUnstattableLedgerPath", diReindex.testCASRefusesUnstattableLedgerPath),
-    ("testCompactPreservesForeignRawOnWiredPath", diReindex.testCompactPreservesForeignRawOnWiredPath),
-    ("testCompactRawPreservingKeepsGarbageSuffixTimestamp", diReindex.testCompactRawPreservingKeepsGarbageSuffixTimestamp),
-    ("testReplaceRefusesRawOnlyIDCollision", diReindex.testReplaceRefusesRawOnlyIDCollision),
-    ("testCompactRawPreservingKeepsOutOfRangeTimestamp", diReindex.testCompactRawPreservingKeepsOutOfRangeTimestamp),
-    ("testAppendRefusesForeignDriftBeforeWrite", diReindex.testAppendRefusesForeignDriftBeforeWrite),
-    ("testCompactRawPreservingRefusesWriteThatWouldPoison", diReindex.testCompactRawPreservingRefusesWriteThatWouldPoison),
-    ("testAppendRefusesReuseOfPreservedRawOnlyID", diReindex.testAppendRefusesReuseOfPreservedRawOnlyID),
-    ("testAppendRefusesReuseAfterReplacePreservedForeignRawID", diReindex.testAppendRefusesReuseAfterReplacePreservedForeignRawID),
-    ("testAppendAllowsNewUniqueIDDespiteReservedRawIDs", diReindex.testAppendAllowsNewUniqueIDDespiteReservedRawIDs),
-    ("testAppendDriftPreflightWinsOverStaleReservedIDs", diReindex.testAppendDriftPreflightWinsOverStaleReservedIDs),
-    ("testAppendDetectsDriftBeforeReservedIDSkip", diReindex.testAppendDetectsDriftBeforeReservedIDSkip),
-    ("testAppendRefusesDriftIntoTruncatedFile", diReindex.testAppendRefusesDriftIntoTruncatedFile),
-    ("testReindexAppliesRetentionCutoff", diReindex.testReindexAppliesRetentionCutoff),
-    ("testCumulativeBaselinePreservedWhenScanStateMissing", diReindex.testCumulativeBaselinePreservedWhenScanStateMissing),
-    ("testCumulativeBaselinePreservedWhenDiskHasDifferentMark", diReindex.testCumulativeBaselinePreservedWhenDiskHasDifferentMark),
+let diRefresh = DataIntegrityRefreshTests()
+runSuite("DataIntegrityRefreshTests", [
+    ("testEmptyScanKeepsHistory", diRefresh.testEmptyScanKeepsHistory),
+    ("testStrictDiskAdoptionOfScanState", diRefresh.testStrictDiskAdoptionOfScanState),
+    ("testAppendAfterForeignWriteStoresAnIdOnce", diRefresh.testAppendAfterForeignWriteStoresAnIdOnce),
+    ("testIdOfUnreadableLineCanBeStoredOnceWhenReadFromItsLog", diRefresh.testIdOfUnreadableLineCanBeStoredOnceWhenReadFromItsLog),
+    ("testRefreshAppliesRetentionCutoff", diRefresh.testRefreshAppliesRetentionCutoff),
 ])
 
 let diLedger = DataIntegrityLedgerTests()
 runSuite("DataIntegrityLedgerTests", [
-    ("testSameSizeDifferentContentReloads", diLedger.testSameSizeDifferentContentReloads),
-    ("testReplaceProviderSliceWriteFailurePreservesDiskAndMemory", diLedger.testReplaceProviderSliceWriteFailurePreservesDiskAndMemory),
     ("testQualityNotesShareSafeAndHonest", diLedger.testQualityNotesShareSafeAndHonest),
-    ("testListFilesFlagsIncompleteOnUnreadableSubtree", diLedger.testListFilesFlagsIncompleteOnUnreadableSubtree),
-    ("testNewlineOnlyLedgerIsPoisoned", diLedger.testNewlineOnlyLedgerIsPoisoned),
+    ("testEmptyOldLedgerMeansReadingTheLogsAgain", diLedger.testEmptyOldLedgerMeansReadingTheLogsAgain),
     ("testValidRowsWithCorruptMiddleRowStayHealthy", diLedger.testValidRowsWithCorruptMiddleRowStayHealthy),
-    ("testStatFailurePreservesExistingLedgerFailClosed", diLedger.testStatFailurePreservesExistingLedgerFailClosed),
-    ("testEmptyLedgerFirstWriteFailurePreservesFile", diLedger.testEmptyLedgerFirstWriteFailurePreservesFile),
 ])
 
 // #48 Option C binding matrix(pivot comment 5120184667 §6)。SPEC 測試:gate 已於
 // 2026-08-01 接線,全數案例必須綠燈(歷史:落地前 13 案例紅燈為紅燈優先證明)。
-let mxMatrix = MonotonicMatrixTests()
-runSuite("MonotonicMatrixTests", [
-    ("testMX01_candidateMissingHistoricalEvent_preserves", mxMatrix.testMX01_candidateMissingHistoricalEvent_preserves),
-    ("testMX02_cleanTruncationDirectReindex_preserves", mxMatrix.testMX02_cleanTruncationDirectReindex_preserves),
-    ("testMX03_truncationThenIncrementalThenReindex_preserves", mxMatrix.testMX03_truncationThenIncrementalThenReindex_preserves),
-    ("testMX04_scanStateLossThenReindex_preserves", mxMatrix.testMX04_scanStateLossThenReindex_preserves),
-    ("testMX05_nilSourcePathBaselineCandidateMissing_preserves", mxMatrix.testMX05_nilSourcePathBaselineCandidateMissing_preserves),
-    ("testMX06_nilSourcePathIdenticalCandidate_passesGate", mxMatrix.testMX06_nilSourcePathIdenticalCandidate_passesGate),
-    ("testMX07_completeZeroResultNonEmptyBaseline_preserves", mxMatrix.testMX07_completeZeroResultNonEmptyBaseline_preserves),
-    ("testMX08_completeZeroResultEmptyBaseline_staysEmpty", mxMatrix.testMX08_completeZeroResultEmptyBaseline_staysEmpty),
-    ("testMX09_supersetWithNewEvents_replaces", mxMatrix.testMX09_supersetWithNewEvents_replaces),
-    ("testMX10_allowlistedModelEnrichment_replaces", mxMatrix.testMX10_allowlistedModelEnrichment_replaces),
-    ("testMX11_nonMonotonicChanges_preserve", mxMatrix.testMX11_nonMonotonicChanges_preserve),
-    ("testMX12_duplicateCandidateIDs_preserves", mxMatrix.testMX12_duplicateCandidateIDs_preserves),
-    ("testMX13_staleBaselineRace_noStaleOverwrite", mxMatrix.testMX13_staleBaselineRace_noStaleOverwrite),
-    ("testMX14_providerIsolation_mismatchDoesNotBlockOther", mxMatrix.testMX14_providerIsolation_mismatchDoesNotBlockOther),
-    ("testMX15_unknownRawFieldFailsClosed", mxMatrix.testMX15_unknownRawFieldFailsClosed),
-    ("testMX16_reducedNearMissFixture_preserves", mxMatrix.testMX16_reducedNearMissFixture_preserves),
-    ("testMX16b_frozenIsolatedCopyEntryPoint", mxMatrix.testMX16b_frozenIsolatedCopyEntryPoint),
-    ("testMX17_codexEnrichmentTokenFieldsUnchanged_replaces", mxMatrix.testMX17_codexEnrichmentTokenFieldsUnchanged_replaces),
-    ("testMX18_replacementFailureNoPartialSlice", mxMatrix.testMX18_replacementFailureNoPartialSlice),
-    ("testMX19_rawDuplicateBaselineID_failsClosed", mxMatrix.testMX19_rawDuplicateBaselineID_failsClosed),
-    ("testMX20_emptyBaselineCompleteCandidate_initializes", mxMatrix.testMX20_emptyBaselineCompleteCandidate_initializes),
-])
-
-// CanonicalLedgerV1 stage acceptance(#48 pivot §2;gate 已接線,由 coordinator 消費)。
-let clTests = CanonicalLedgerTests()
-runSuite("CanonicalLedgerTests", [
-    ("testSchemaValidLineAndMissingRequiredKeys", clTests.testSchemaValidLineAndMissingRequiredKeys),
-    ("testAbsentNullZeroNormalization", clTests.testAbsentNullZeroNormalization),
-    ("testDuplicateIDsFailBothSidesBeforeAnyOverwrite", clTests.testDuplicateIDsFailBothSidesBeforeAnyOverwrite),
-    ("testUnknownKeysFailClosed", clTests.testUnknownKeysFailClosed),
-    ("testNumberBackingAndRangeFailClosed", clTests.testNumberBackingAndRangeFailClosed),
-    ("testImmutableFieldMutationsFail", clTests.testImmutableFieldMutationsFail),
-    ("testOptionalFieldMutationsFail", clTests.testOptionalFieldMutationsFail),
-    ("testAllowlistedModelEnrichmentPasses", clTests.testAllowlistedModelEnrichmentPasses),
-    ("testSpeedEnrichmentAndAllowedKey", clTests.testSpeedEnrichmentAndAllowedKey),
-    ("testCandidatePersistedByteCanonicalization", clTests.testCandidatePersistedByteCanonicalization),
-    ("testVersionAndSpecConstantsFrozen", clTests.testVersionAndSpecConstantsFrozen),
-    ("testEncodingDomainGate", clTests.testEncodingDomainGate),
-])
-
-// Memory P2 Option C(C1):validate-only compaction guard 等價 oracle + fail-closed 驗收。
-let memP2OptionC = MemoryP2OptionCTests()
-runSuite("MemoryP2OptionCTests", [
-    ("testValidateEquivalenceAcrossFullVectorMatrix", memP2OptionC.testValidateEquivalenceAcrossFullVectorMatrix),
-    ("testValidateEquivalenceDuplicateIDs", memP2OptionC.testValidateEquivalenceDuplicateIDs),
-    ("testValidateEquivalenceEncodingGates", memP2OptionC.testValidateEquivalenceEncodingGates),
-    ("testValidateEquivalenceOnRealLedgerShape", memP2OptionC.testValidateEquivalenceOnRealLedgerShape),
-    ("testCompactionGuardFailClosedOnSuspectRaw", memP2OptionC.testCompactionGuardFailClosedOnSuspectRaw),
-    ("testSliceFormUnchangedRegressionSpotCheck", memP2OptionC.testSliceFormUnchangedRegressionSpotCheck),
-    ("testCompactRawPreservingFailsClosedOnUnparseableRaw", memP2OptionC.testCompactRawPreservingFailsClosedOnUnparseableRaw),
-])
-
 // #64 durable-commit crash matrix(PLAN-v1 §5 preregistered;C7 注入 + C1–C3 構造 + 順序/等價鎖)。
-let duraMatrix = DurabilityMatrixTests()
-runSuite("DurabilityMatrixTests", [
-    ("testC7aCompactSyncFileFailureFailsClosedOldIntact", duraMatrix.testC7aCompactSyncFileFailureFailsClosedOldIntact),
-    ("testC7aFirstCreateSyncFileFailureLeavesNoLedger", duraMatrix.testC7aFirstCreateSyncFileFailureLeavesNoLedger),
-    ("testC7aRawPreservingSyncFileFailurePreservesOriginalBytes", duraMatrix.testC7aRawPreservingSyncFileFailurePreservesOriginalBytes),
-    ("testC7aCASReplaceSyncFileFailureThrowsMemoryUnchanged", duraMatrix.testC7aCASReplaceSyncFileFailureThrowsMemoryUnchanged),
-    ("testP1PreRenameStatFailureFailsClosedOldIntact", duraMatrix.testP1PreRenameStatFailureFailsClosedOldIntact),
-    ("testC7bCompactRenameFailureFailsClosedOldIntact", duraMatrix.testC7bCompactRenameFailureFailsClosedOldIntact),
-    ("testC7cCompactDirSyncFailureOutcomeUnknownFailClosed", duraMatrix.testC7cCompactDirSyncFailureOutcomeUnknownFailClosed),
-    ("testC7cCASReplaceDirSyncFailureOutcomeUnknownFailClosed", duraMatrix.testC7cCASReplaceDirSyncFailureOutcomeUnknownFailClosed),
-    ("testC7P2AppendSyncFailureNoAckOutcomeUnknown", duraMatrix.testC7P2AppendSyncFailureNoAckOutcomeUnknown),
-    ("testP1BarrierCallOrder", duraMatrix.testP1BarrierCallOrder),
-    ("testP2ExactlyOneSyncFilePerAppendNoRename", duraMatrix.testP2ExactlyOneSyncFilePerAppendNoRename),
-    ("testFingerprintEquivalenceAcrossRename", duraMatrix.testFingerprintEquivalenceAcrossRename),
-    ("testC1TempResidueInertOldIntactNextMutationProceeds", duraMatrix.testC1TempResidueInertOldIntactNextMutationProceeds),
-    ("testC3RenameVisibleNewValidRestart", duraMatrix.testC3RenameVisibleNewValidRestart),
-    ("testC3TornWriteRestartToleratedNeverSilentlyEmpty", duraMatrix.testC3TornWriteRestartToleratedNeverSilentlyEmpty),
-])
-
 // #49 R4 replay/idempotence characterization(PLAN-v1 phase 2;現行 engine,零產品碼改動)。
 let l49 = Limit49CharacterizationTests()
 runSuite("Limit49CharacterizationTests", [
     ("testReplayFullBatchEmitsNoTransitionsAndPreservesStore", l49.testReplayFullBatchEmitsNoTransitionsAndPreservesStore),
     ("testCrossProviderSharedStoreReplayConverges", l49.testCrossProviderSharedStoreReplayConverges),
     ("testRolloverReplayWithinRecencyDoesNotRecelebrate", l49.testRolloverReplayWithinRecencyDoesNotRecelebrate),
-    ("testRow1SyncFileFailureFailsClosedOldDurable", l49.testRow1SyncFileFailureFailsClosedOldDurable),
-    ("testRow2RenameFailureFailsClosedOldDurable", l49.testRow2RenameFailureFailsClosedOldDurable),
-    ("testRow3DirSyncFailureOutcomeUnknownReplayConverges", l49.testRow3DirSyncFailureOutcomeUnknownReplayConverges),
+    ("testRow1FailedSaveKeepsTheOldState", l49.testRow1FailedSaveKeepsTheOldState),
     ("testRow7CoordinatorHoldsWatermarkWhenLimitsCommitFails", l49.testRow7CoordinatorHoldsWatermarkWhenLimitsCommitFails),
     ("testRow9DerivedSaveFailureIsLoudButNonblocking", l49.testRow9DerivedSaveFailureIsLoudButNonblocking),
     ("testAM1FailedIngestStateNeverLaunderedByDerivedSave", l49.testAM1FailedIngestStateNeverLaunderedByDerivedSave),
-    ("testAM2DerivedRewriteGoesThroughFullBarrier", l49.testAM2DerivedRewriteGoesThroughFullBarrier),
     ("testAM3SweepMarkerDurableBeforeResetDelivery", l49.testAM3SweepMarkerDurableBeforeResetDelivery),
-    ("testAM45FullReindexRetrySemanticsAndUnchangedClears", l49.testAM45FullReindexRetrySemanticsAndUnchangedClears),
     ("testAM6InjectedAFailureNotLaunderedByBCommit", l49.testAM6InjectedAFailureNotLaunderedByBCommit),
     ("testAM7DerivedFailureDoesNotInvalidateDurableIngest", l49.testAM7DerivedFailureDoesNotInvalidateDurableIngest),
     ("testAM8DerivedErrorAccumulatesUntilCycleReset", l49.testAM8DerivedErrorAccumulatesUntilCycleReset),
@@ -888,50 +707,21 @@ runSuite("Limit49CharacterizationTests", [
 // #49 Plan v2 preregistered(I1–I4;cases 9/10 = AM-5/AM-6 既有 lock)。
 let l49v2 = Limit49V2Tests()
 runSuite("Limit49V2Tests", [
-    ("testV2C1SameProcessUnchangedRequiresRebarrierAfterC7c", l49v2.testV2C1SameProcessUnchangedRequiresRebarrierAfterC7c),
-    ("testV2C2RestartUnchangedRequiresConfirmation", l49v2.testV2C2RestartUnchangedRequiresConfirmation),
     ("testV2C3DecreaseEndingBatchReplayIdempotent", l49v2.testV2C3DecreaseEndingBatchReplayIdempotent),
     ("testV2C4TemporalAuthoritySixCases", l49v2.testV2C4TemporalAuthoritySixCases),
-    ("testV2C7RequestedFullOnCumulativePathUsesFullSemantics", l49v2.testV2C7RequestedFullOnCumulativePathUsesFullSemantics),
-    ("testV2C8ProcessDeathAbsentWatermarkDerivesFullSemantics", l49v2.testV2C8ProcessDeathAbsentWatermarkDerivesFullSemantics),
 ])
 
 // #83 A′ red-first(PLAN-v2 §5 CE + §3.4 rows + §3.3 bump + R7;owner GO 2026-08-14)。
 let l49v3 = Limit49V3Tests()
 runSuite("Limit49V3Tests", [
-    ("testV3BumpOrdinaryChangedIncrementsUnchangedDoesNot", l49v3.testV3BumpOrdinaryChangedIncrementsUnchangedDoesNot),
-    ("testV3CE3FullUnchangedStillBumpsGeneration", l49v3.testV3CE3FullUnchangedStillBumpsGeneration),
-    ("testV3CE4DerivedWriteDoesNotAdvanceGeneration", l49v3.testV3CE4DerivedWriteDoesNotAdvanceGeneration),
-    ("testV3AckEstablishedAfterCommit", l49v3.testV3AckEstablishedAfterCommit),
-    ("testV3CE1CrossProviderGeneration", l49v3.testV3CE1CrossProviderGeneration),
-    ("testV3Row4LimitsLeadScanOrdinaryZeroDuplicate", l49v3.testV3Row4LimitsLeadScanOrdinaryZeroDuplicate),
+    ("testV3ChangedReadingsCommitAndReplayWritesNothing", l49v3.testV3ChangedReadingsCommitAndReplayWritesNothing),
+    ("testV3MarksStoredAfterLimitsCommit", l49v3.testV3MarksStoredAfterLimitsCommit),
     ("testV3Row7ScanStateLossOrdinaryNoHistoricalReplay", l49v3.testV3Row7ScanStateLossOrdinaryNoHistoricalReplay),
-    ("testV3Row2ReservedShapeResumesFullSemantics", l49v3.testV3Row2ReservedShapeResumesFullSemantics),
-    ("testV3Row8PoisonGenAbsentAckPresent", l49v3.testV3Row8PoisonGenAbsentAckPresent),
-    ("testV3Row5PoisonGenLessThanAck", l49v3.testV3Row5PoisonGenLessThanAck),
-    ("testV3R7PreClearProducesReservedShape", l49v3.testV3R7PreClearProducesReservedShape),
-    ("testV3R7OrdinaryPathsNeverManufactureReservedShape", l49v3.testV3R7OrdinaryPathsNeverManufactureReservedShape),
-    ("testV3R7NaturallyEmptyWatermarkDoesNotTriggerResumeFull", l49v3.testV3R7NaturallyEmptyWatermarkDoesNotTriggerResumeFull),
-    ("testV3MigrationLazyEstablishmentOnFirstReconciliation", l49v3.testV3MigrationLazyEstablishmentOnFirstReconciliation),
-    ("testV3U1ResumeFullKeepsOutcomesEmptyAndLoud", l49v3.testV3U1ResumeFullKeepsOutcomesEmptyAndLoud),
-    ("testV3U1Row7EmitsLoudQualityNote", l49v3.testV3U1Row7EmitsLoudQualityNote),
-    ("testV3U2PoisonExcludedFromDerivedPasses", l49v3.testV3U2PoisonExcludedFromDerivedPasses),
+    ("testV3EmptyMarksAreNotFirstContactAgain", l49v3.testV3EmptyMarksAreNotFirstContactAgain),
     ("testV3U3FoldRolloverFiresOfficialReset", l49v3.testV3U3FoldRolloverFiresOfficialReset),
     ("testV3U4FirstContactUsesFullFold", l49v3.testV3U4FirstContactUsesFullFold),
-    ("testV3U5CrossProviderReadingDoesNotBumpSubject", l49v3.testV3U5CrossProviderReadingDoesNotBumpSubject),
-    ("testV3IntentWithGenLeadTakesOrdinaryAndClears", l49v3.testV3IntentWithGenLeadTakesOrdinaryAndClears),
-    ("testV3W1UnavailablePoisonedStillExcludedFromDerivedPasses", l49v3.testV3W1UnavailablePoisonedStillExcludedFromDerivedPasses),
     ("testV3W2NilBoundaryRolloverFiresOfficialReset", l49v3.testV3W2NilBoundaryRolloverFiresOfficialReset),
-    ("testV3W3FullExemptionScopedToReconcilingProvider", l49v3.testV3W3FullExemptionScopedToReconcilingProvider),
-    ("testV3W4EstablishmentIndependentOfUnrelatedMutation", l49v3.testV3W4EstablishmentIndependentOfUnrelatedMutation),
-    ("testV3W5CumulativeFailedFoldOmitsSuccessOutcome", l49v3.testV3W5CumulativeFailedFoldOmitsSuccessOutcome),
-    ("testV3U1ResumeIncompleteLegAlsoGated", l49v3.testV3U1ResumeIncompleteLegAlsoGated),
-    ("testV3X1AvailabilityFlapClearsStalePreservedUnavailable", l49v3.testV3X1AvailabilityFlapClearsStalePreservedUnavailable),
-    ("testV3X2AdapterlessEnabledPoisonedStillExcluded", l49v3.testV3X2AdapterlessEnabledPoisonedStillExcluded),
-    ("testV3X3SecondaryWindowAlsoScopedToReconcilingProvider", l49v3.testV3X3SecondaryWindowAlsoScopedToReconcilingProvider),
-    ("testV3G1SanitizeInvalidatesDurabilityConfirmation", l49v3.testV3G1SanitizeInvalidatesDurabilityConfirmation),
     ("testV3G2FreshOfficialExpiryFiresOnSweep", l49v3.testV3G2FreshOfficialExpiryFiresOnSweep),
-    ("testV3CumulativeEstablishesGenAndAck", l49v3.testV3CumulativeEstablishesGenAndAck),
 ])
 
 // #50 protocol v3 ground truth(第一批)。
@@ -967,6 +757,9 @@ runSuite("OpenCode50AuthorityTests", [
 // #50 acceptance evidence。
 let oc50acc = OpenCode50AcceptanceTests()
 runSuite("OpenCode50AcceptanceTests", [
+    ("testRebaselineNeedsAnImportedLedger", oc50acc.testRebaselineNeedsAnImportedLedger),
+    ("testFailedReadIsNotTakenAsNoEarlierUse", oc50acc.testFailedReadIsNotTakenAsNoEarlierUse),
+    ("testUsageCountedByAnOlderVersionIsNeitherLostNorDoubled", oc50acc.testUsageCountedByAnOlderVersionIsNeitherLostNorDoubled),
     ("testFirstContactEstablishesZeroDeltaAndDoesNotBackfill", oc50acc.testFirstContactEstablishesZeroDeltaAndDoesNotBackfill),
     ("testA1A3SourceRowGoneRecoveryReplaysExactPreparedEvent", oc50acc.testA1A3SourceRowGoneRecoveryReplaysExactPreparedEvent),
     ("testA2LedgerAlreadyHasEventFinalizesWithoutDuplicate", oc50acc.testA2LedgerAlreadyHasEventFinalizesWithoutDuplicate),
@@ -974,12 +767,10 @@ runSuite("OpenCode50AcceptanceTests", [
     ("testRetentionCutoffBoundariesMatchCompaction", oc50acc.testRetentionCutoffBoundariesMatchCompaction),
     ("testB2bMissingKnownAuthorityFailsClosed", oc50acc.testB2bMissingKnownAuthorityFailsClosed),
     ("testB2cAbsentAuthorityWithPriorEvidenceFailsClosed", oc50acc.testB2cAbsentAuthorityWithPriorEvidenceFailsClosed),
-    ("testE1LimitsRepeatedFailureKeepsAccountingExactlyOnce", oc50acc.testE1LimitsRepeatedFailureKeepsAccountingExactlyOnce),
-    ("testE2LimitsRecoversProjectionFromDurableLedger", oc50acc.testE2LimitsRecoversProjectionFromDurableLedger),
     ("testLegacyRefreshUsageRemainsProductionUnreachable", oc50acc.testLegacyRefreshUsageRemainsProductionUnreachable),
     ("testR1LegacyEvidenceWithoutAuthorityFailsClosedAndNamesRecovery", oc50acc.testR1LegacyEvidenceWithoutAuthorityFailsClosedAndNamesRecovery),
     ("testR1cRawOnlyLedgerEvidenceAloneStillBlocksZeroDelta", oc50acc.testR1cRawOnlyLedgerEvidenceAloneStillBlocksZeroDelta),
-    ("testR1dTypedExpiredLedgerEvidenceAloneStillBlocksZeroDelta", oc50acc.testR1dTypedExpiredLedgerEvidenceAloneStillBlocksZeroDelta),
+    ("testR1dOnlyExpiredHistoryStartsAtCurrentCounters", oc50acc.testR1dOnlyExpiredHistoryStartsAtCurrentCounters),
     ("testR2ExplicitRebaselineEstablishesCurrentCountersAndCountsOnlyLaterGrowth", oc50acc.testR2ExplicitRebaselineEstablishesCurrentCountersAndCountsOnlyLaterGrowth),
     ("testR5RebaselineWithUnavailableSourceFailsWithoutMutation", oc50acc.testR5RebaselineWithUnavailableSourceFailsWithoutMutation),
     ("testR6RebaselineDurableWriteFailureLeavesPreviousAuthority", oc50acc.testR6RebaselineDurableWriteFailureLeavesPreviousAuthority),
@@ -1027,7 +818,6 @@ runSuite("OpenCode50ContractMatrixTests", [
 let classifierUnification = ClassifierUnificationTests()
 runSuite("ClassifierUnificationTests", [
     ("testGapTimestampLinesAreRawOnlyNotTyped", classifierUnification.testGapTimestampLinesAreRawOnlyNotTyped),
-    ("testMixedGapExpiredRowsDoNotArmCompaction", classifierUnification.testMixedGapExpiredRowsDoNotArmCompaction),
     ("testAllGapFileFailsClosedAsPoisoned", classifierUnification.testAllGapFileFailsClosedAsPoisoned),
     ("testConverseAndFractionalClassificationPinned", classifierUnification.testConverseAndFractionalClassificationPinned),
     ("testRawOnlyProviderEvidencePreserved", classifierUnification.testRawOnlyProviderEvidencePreserved),
@@ -1039,22 +829,6 @@ runSuite("RetentionVisibilityTests", [
     ("testBoundaryThreePointsFourWayAgreement", retentionVisibility.testBoundaryThreePointsFourWayAgreement),
     ("testExpiredPhysicalInvisibleToProductButVisibleToO4", retentionVisibility.testExpiredPhysicalInvisibleToProductButVisibleToO4),
     ("testClampToRetainedGeometry", retentionVisibility.testClampToRetainedGeometry),
-])
-
-let gateProjection = GateProjectionTests()
-runSuite("GateProjectionTests", [
-    ("testLegitimateExpiryDoesNotTripGate", gateProjection.testLegitimateExpiryDoesNotTripGate),
-    ("testUnprovableExpiryMissingStillPreserves", gateProjection.testUnprovableExpiryMissingStillPreserves),
-    ("testNonExpiredMissingStillPreserves", gateProjection.testNonExpiredMissingStillPreserves),
-    ("testEquivalenceProjectedVsPhysicallyCompactedBaseline", gateProjection.testEquivalenceProjectedVsPhysicallyCompactedBaseline),
-    ("testEventAtCutoffIsRetainedNotExempt", gateProjection.testEventAtCutoffIsRetainedNotExempt),
-])
-
-let schedulerBatching = SchedulerBatchingTests()
-runSuite("SchedulerBatchingTests", [
-    ("testScheduleEnumeration", schedulerBatching.testScheduleEnumeration),
-    ("testRestartRecomputesFromDurableLedger", schedulerBatching.testRestartRecomputesFromDurableLedger),
-    ("testSuccessfulCompactClearsTriggersUnderSameSnapshot", schedulerBatching.testSuccessfulCompactClearsTriggersUnderSameSnapshot),
 ])
 
 let reportedLimits = ReportedLimitFieldTests()
@@ -1080,11 +854,6 @@ runSuite("ReportedLimitFieldTests", [
     ("testDashboard_AssemblesReportedLimitsWiringPerProvider", reportedLimits.testDashboard_AssemblesReportedLimitsWiringPerProvider),
     ("testDashboard_SourceHealthWiringSurfacesUnhealthy", reportedLimits.testDashboard_SourceHealthWiringSurfacesUnhealthy),
     ("testDashboard_ClaudePercentUnavailableNoteOnlyWithRecentEvent", reportedLimits.testDashboard_ClaudePercentUnavailableNoteOnlyWithRecentEvent),
-])
-
-let crashDuring = CrashDuringAttemptContractTests()
-runSuite("CrashDuringAttemptContractTests", [
-    ("testCrashDuringAttemptContractCase", crashDuring.testCrashDuringAttemptContractCase),
 ])
 
 // Usage-M2a / M0-3 — provider-scoped unattributed contract + per-model breakdown.
@@ -1203,7 +972,7 @@ runSuite("CodexSourceBTests", [
     ("testCodexOnlyInjectionFilter_ignoresNonCodexReadings", codexSourceB.testCodexOnlyInjectionFilter_ignoresNonCodexReadings),
     ("testResetsAtBound_rejectsImplausibleEpochs", codexSourceB.testResetsAtBound_rejectsImplausibleEpochs),
     ("testDecoupledBIngest_surfacesEvenWhenSourceAFails", codexSourceB.testDecoupledBIngest_surfacesEvenWhenSourceAFails),
-    ("testFullReindexStaleBDoesNotClobberFreshA", codexSourceB.testFullReindexStaleBDoesNotClobberFreshA),
+    ("testStaleBDoesNotClobberFreshA", codexSourceB.testStaleBDoesNotClobberFreshA),
 ])
 
 let reportPricingDisplay = ReportPricingDisplayTests()
@@ -1315,7 +1084,7 @@ runSuite("SurfRound4Tests", [
     ("testAgyFetchReadsOutputLargerThanPipeBuffer", surf4.testAgyFetchReadsOutputLargerThanPipeBuffer),
     ("testAgyFetchNotStalledByDescendantHoldingStdout", surf4.testAgyFetchNotStalledByDescendantHoldingStdout),
     ("testCursorDashboardSummaryDropsExpiredValue", surf4.testCursorDashboardSummaryDropsExpiredValue),
-    ("testFullReindexPersistsFreshAntigravityQuota", surf4.testFullReindexPersistsFreshAntigravityQuota),
+    ("testRefreshPersistsFreshAntigravityQuota", surf4.testRefreshPersistsFreshAntigravityQuota),
     ("testWidgetSnapshotDayCheck", surf4.testWidgetSnapshotDayCheck),
 ])
 
@@ -1373,7 +1142,7 @@ runSuite("GrokIdleRefreshTests", [
     ("testSameSourceDifferentValueStillFolds", grokIdle.testSameSourceDifferentValueStillFolds),
     ("testCrossSecondSourceOrResetStillFolds", grokIdle.testCrossSecondSourceOrResetStillFolds),
     ("testResetDriftAndWindowLengthStillFold", grokIdle.testResetDriftAndWindowLengthStillFold),
-    ("testFullReindexOfIdenticalLineStillFolds", grokIdle.testFullReindexOfIdenticalLineStillFolds),
+    ("testFirstContactOfIdenticalLineStillFolds", grokIdle.testFirstContactOfIdenticalLineStillFolds),
     ("testReReadAcrossExpiryThenNewWindow", grokIdle.testReReadAcrossExpiryThenNewWindow),
     ("testIdleCoordinatorRefreshRewritesNoStateFiles", grokIdle.testIdleCoordinatorRefreshRewritesNoStateFiles),
 ])
@@ -1395,8 +1164,6 @@ runSuite("ReviewFixTests", [
 
 let huntCore = HuntCoreTests()
 runSuite("HuntCoreTests", [
-    ("testLegacyProviderGatePassMissingAndChanged", huntCore.testLegacyProviderGatePassMissingAndChanged),
-    ("testLegacyProviderFileReplaceCanonicalizesAndPreservesForeignBytes", huntCore.testLegacyProviderFileReplaceCanonicalizesAndPreservesForeignBytes),
     ("testTrendsClampExpiredIntervalsToZero", huntCore.testTrendsClampExpiredIntervalsToZero),
     ("testTrendsWeekComparisonNeedsAFullPreviousWeek", huntCore.testTrendsWeekComparisonNeedsAFullPreviousWeek),
     ("testCodexLookupIgnoresBlankCodexHome", huntCore.testCodexLookupIgnoresBlankCodexHome),
@@ -1429,12 +1196,91 @@ runSuite("HuntAdapterTests", [
     ("testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale", huntAdapter.testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale),
 ])
 
-let reindexSummary = ReindexSummaryTests()
-runSuite("ReindexSummaryTests", [
-    ("testClaudeRepeatedLinesBecomeOneEvent", reindexSummary.testClaudeRepeatedLinesBecomeOneEvent),
-    ("testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone", reindexSummary.testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone),
-    ("testMessageSplitAcrossTwoRefreshesCountsOnce", reindexSummary.testMessageSplitAcrossTwoRefreshesCountsOnce),
-    ("testSummaryWording", reindexSummary.testSummaryWording),
+let claudeMessageDedup = ClaudeMessageDedupTests()
+runSuite("ClaudeMessageDedupTests", [
+    ("testClaudeRepeatedLinesBecomeOneEvent", claudeMessageDedup.testClaudeRepeatedLinesBecomeOneEvent),
+    ("testHistoryIsKeptWhenALogIsGone", claudeMessageDedup.testHistoryIsKeptWhenALogIsGone),
+    ("testMessageSplitAcrossTwoRefreshesCountsOnce", claudeMessageDedup.testMessageSplitAcrossTwoRefreshesCountsOnce),
+])
+
+let logFiles = LogFilesTests()
+runSuite("LogFilesTests", [
+    ("testHiddenNamesAndFinderHiddenItems", logFiles.testHiddenNamesAndFinderHiddenItems),
+    ("testLinksInsideAreNotFollowedButALinkedRootIs", logFiles.testLinksInsideAreNotFollowedButALinkedRootIs),
+    ("testUnreadableSubfolderIsSkippedAndTheRestIsFound", logFiles.testUnreadableSubfolderIsSkippedAndTheRestIsFound),
+    ("testFolderNamedLikeALog", logFiles.testFolderNamedLikeALog),
+    ("testUnusualNames", logFiles.testUnusualNames),
+    ("testMissingEmptyAndFileRoots", logFiles.testMissingEmptyAndFileRoots),
+    ("testContainsStopsAtTheFirstMatch", logFiles.testContainsStopsAtTheFirstMatch),
+    ("testClaudeReadsNewMovedNestedButNotHiddenLogs", logFiles.testClaudeReadsNewMovedNestedButNotHiddenLogs),
+    ("testCodexReadsRolloutsOfBothFoldersOnly", logFiles.testCodexReadsRolloutsOfBothFoldersOnly),
+    ("testGrokReadsOnlyUpdatesLogs", logFiles.testGrokReadsOnlyUpdatesLogs),
+    ("testAntigravityReadsTranscriptsInHiddenFolders", logFiles.testAntigravityReadsTranscriptsInHiddenFolders),
+    ("testCursorListsStructuredLogsOnly", logFiles.testCursorListsStructuredLogsOnly),
+])
+
+let ledgerImport = LedgerImportTests()
+runSuite("LedgerImportTests", [
+    ("testEveryFieldSurvives", ledgerImport.testEveryFieldSurvives),
+    ("testOddLines", ledgerImport.testOddLines),
+    ("testLinesAcrossTheReadChunk", ledgerImport.testLinesAcrossTheReadChunk),
+    ("testProviderOfUnreadableLinesIsRemembered", ledgerImport.testProviderOfUnreadableLinesIsRemembered),
+    ("testGarbageFileIsRefusedAndImportedOnceRepaired", ledgerImport.testGarbageFileIsRefusedAndImportedOnceRepaired),
+    ("testOldMarksNeverHideMissingEvents", ledgerImport.testOldMarksNeverHideMissingEvents),
+    ("testSourceFilesStayAsTheyAreAndAreReadOnce", ledgerImport.testSourceFilesStayAsTheyAreAndAreReadOnce),
+    ("testFreshInstallWithoutOldFiles", ledgerImport.testFreshInstallWithoutOldFiles),
+    ("testLimitsOfEarlierVersionsAreImportedOnce", ledgerImport.testLimitsOfEarlierVersionsAreImportedOnce),
+    ("testCopiedOpenCodeTotalsAreOnDiskBeforeTheImportCommits", ledgerImport.testCopiedOpenCodeTotalsAreOnDiskBeforeTheImportCommits),
+    ("testAgyBecomesAntigravity", ledgerImport.testAgyBecomesAntigravity),
+    ("testProviderAndProjectSurviveChangesOfWriteAccess", ledgerImport.testProviderAndProjectSurviveChangesOfWriteAccess),
+    ("testMissingFolderWithoutWriteAccessIsJustEmpty", ledgerImport.testMissingFolderWithoutWriteAccessIsJustEmpty),
+    ("testTwoInstancesOpeningAFreshFolderAtOnce", ledgerImport.testTwoInstancesOpeningAFreshFolderAtOnce),
+    ("testImportWaitsForARunningRefresh", ledgerImport.testImportWaitsForARunningRefresh),
+    ("testFailureInTheMiddleOfTheImportLeavesNothing", ledgerImport.testFailureInTheMiddleOfTheImportLeavesNothing),
+])
+
+let ledgerStorage = LedgerStorageTests()
+runSuite("LedgerStorageTests", [
+    ("testAPageShowsOneStateOfTheDatabase", ledgerStorage.testAPageShowsOneStateOfTheDatabase),
+    ("testFieldsAndFractionalSecondsSurviveAppend", ledgerStorage.testFieldsAndFractionalSecondsSurviveAppend),
+    ("testFailedAppendStoresNothingAndNamesStayRight", ledgerStorage.testFailedAppendStoresNothingAndNamesStayRight),
+    ("testAppendWaitsForAnotherWriter", ledgerStorage.testAppendWaitsForAnotherWriter),
+    ("testAnIdIsStoredOnceWithinABatchAndAcrossInstances", ledgerStorage.testAnIdIsStoredOnceWithinABatchAndAcrossInstances),
+    ("testOrder", ledgerStorage.testOrder),
+    ("testRetentionCutoffIsExact", ledgerStorage.testRetentionCutoffIsExact),
+    ("testUnusedNamesAreRemovedAndNeverMixedUp", ledgerStorage.testUnusedNamesAreRemovedAndNeverMixedUp),
+    ("testTextsWithNULAndEmptyTextsStayDistinct", ledgerStorage.testTextsWithNULAndEmptyTextsStayDistinct),
+    ("testFailedWriteReopensTheDatabase", ledgerStorage.testFailedWriteReopensTheDatabase),
+    ("testRevision", ledgerStorage.testRevision),
+    ("testQueriesAndWritesInsideAWalk", ledgerStorage.testQueriesAndWritesInsideAWalk),
+    ("testDatabaseFilesAreReadableByTheUserOnly", ledgerStorage.testDatabaseFilesAreReadableByTheUserOnly),
+    ("testDatabaseOfANewerVersionIsRefusedAndUnchanged", ledgerStorage.testDatabaseOfANewerVersionIsRefusedAndUnchanged),
+    ("testMarks", ledgerStorage.testMarks),
+    ("testAggregationsMatchAPlainComputation", ledgerStorage.testAggregationsMatchAPlainComputation),
+])
+
+let refreshIntegrity = RefreshIntegrityTests()
+runSuite("RefreshIntegrityTests", [
+    ("testCrashBetweenEventsAndMarksCountsNothingTwice", refreshIntegrity.testCrashBetweenEventsAndMarksCountsNothingTwice),
+    ("testFailedEventWriteKeepsMarks", refreshIntegrity.testFailedEventWriteKeepsMarks),
+    ("testLimitsSaveFailureKeepsThatProvidersMarks", refreshIntegrity.testLimitsSaveFailureKeepsThatProvidersMarks),
+    ("testChangedLogsGiveTheTotalsOfReadingThemFromScratch", refreshIntegrity.testChangedLogsGiveTheTotalsOfReadingThemFromScratch),
+    ("testGrownAndTruncatedRunningTotals", refreshIntegrity.testGrownAndTruncatedRunningTotals),
+    ("testMarksUnderTheOldSpellingOfALinkedFolder", refreshIntegrity.testMarksUnderTheOldSpellingOfALinkedFolder),
+    ("testRefreshIsSkippedWhileTheDatabaseIsUnusableAndRecovers", refreshIntegrity.testRefreshIsSkippedWhileTheDatabaseIsUnusableAndRecovers),
+    ("testStoredUsageIsShownWithoutWriteAccess", refreshIntegrity.testStoredUsageIsShownWithoutWriteAccess),
+    ("testPendingJournalWithoutWriteAccessIsNotIgnored", refreshIntegrity.testPendingJournalWithoutWriteAccessIsNotIgnored),
+    ("testDamageWhileRunningIsNoticedAndNothingIsLost", refreshIntegrity.testDamageWhileRunningIsNoticedAndNothingIsLost),
+])
+
+let slim = SlimTests()
+runSuite("SlimTests", [
+    ("testWatchPlanMapsPathsToProviders", slim.testWatchPlanMapsPathsToProviders),
+    ("testRefreshOnlyReadsRequestedProvidersButCountsAll", slim.testRefreshOnlyReadsRequestedProvidersButCountsAll),
+    ("testCheckerLoopFetchesOnEnableAndRepeats", slim.testCheckerLoopFetchesOnEnableAndRepeats),
+    ("testCheckerLoopRunsOneFetchAtATimeAndDropsLateResults", slim.testCheckerLoopRunsOneFetchAtATimeAndDropsLateResults),
+    ("testCheckerLoopAccountChangeDropsRunningResult", slim.testCheckerLoopAccountChangeDropsRunningResult),
+    ("testCheckerLoopHonoursServerPause", slim.testCheckerLoopHonoursServerPause),
 ])
 
 finishTestRun()

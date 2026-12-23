@@ -30,6 +30,30 @@ public enum CheckerFetch {
         return data
     }
 
+    /// Sends one request and maps the reply with `parse(status, body, Retry-After)`. The body is only read for a 2xx
+    /// status: an error status means the same whatever its body says. nil = this fetch was cancelled, which is not a
+    /// result; error texts are never kept.
+    public static func send<Outcome>(_ request: URLRequest, session: URLSession, isTrusted: (URL?) -> Bool,
+                                     maxBytes: Int, badReply: Outcome, networkError: Outcome,
+                                     parse: (Int, Data, Double?) -> Outcome) async -> Outcome? {
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, isTrusted(http.url) else {
+                bytes.task.cancel()
+                return badReply
+            }
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+            guard (200..<300).contains(http.statusCode) else {
+                bytes.task.cancel()
+                return parse(http.statusCode, Data(), retryAfter)
+            }
+            guard let data = try await body(bytes, maxBytes: maxBytes, reserve: 2048) else { return badReply }
+            return parse(http.statusCode, data, retryAfter)
+        } catch {
+            return Task.isCancelled || error is CancellationError ? nil : networkError
+        }
+    }
+
     /// Capped read of a regular file: reads at most `maxBytes + 1` bytes, so a file that grows
     /// between stat and read cannot get past the cap. nil = not a regular file, unreadable or too big.
     public static func cappedFile(_ url: URL, maxBytes: Int) -> Data? {

@@ -8,6 +8,9 @@ struct AIPetUsageApp: App {
     @State private var model: AppModel
 
     init() {
+        // Set in Info.plist: the memory allocator reads it at launch and then gives freed memory back to macOS, which keeps
+        // this app at about 20 MB when idle. The programs it starts (claude, codex, agy, colab) must not inherit it.
+        unsetenv("MallocSpaceEfficient")
         let model = AppModel()
         _model = State(initialValue: model)
         AppDelegate.sharedModel = model

@@ -7,12 +7,9 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
     public let providerId = "claude-code"
     /// `/usage` 探針落地檔提供 five_hour / seven_day 兩窗官方讀值(account-level)。
     public var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.fiveHour, .weekly]) }
-    public var historyModel: ProviderHistoryModel { .rebuildableHistory }   // JSONL 逐事件 → 可重掃重建
     public let displayName = "Claude Code"
 
     private let candidateRoots: [URL]
-    /// Shared by copies of this adapter, so the app-lifetime production adapter skips re-walking unchanged trees.
-    private let listingCache: FileListingCache
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -24,14 +21,6 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
     public let planConfigFiles: [URL]
 
     public init(roots: [URL]? = nil, statuslineFiles: [URL]? = nil, planConfigFiles: [URL]? = nil) {
-        self.init(roots: roots, statuslineFiles: statuslineFiles, planConfigFiles: planConfigFiles,
-                  listingCache: FileListingCache(pathExtension: "jsonl", includeHiddenFiles: false,
-                                                 include: { _ in true }))
-    }
-
-    init(roots: [URL]? = nil, statuslineFiles: [URL]? = nil, planConfigFiles: [URL]? = nil,
-         listingCache: FileListingCache) {
-        self.listingCache = listingCache
         self.planConfigFiles = planConfigFiles ?? Self.defaultConfigFiles()
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let roots {
@@ -85,15 +74,12 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         var events: [UsageEvent] = []
         var parseErrors = 0
         var scanned = 0
-        var complete = true   // 契約 E:列舉或任一檔內容讀取失敗 → 不完整(不得取代切片)
         // Claude Code writes one line per content block, repeating the message's id and usage. Keep the first,
-        // as the ledger does on append; repeats would make the Full Reindex gate refuse the whole scan.
+        // as the ledger does on append.
         var seenIDs = Set<String>()
 
         for root in roots {
-            let listing = listingCache.lookup(root: root)
-            if !listing.complete { complete = false }
-            for (url, size) in listing.files {
+            for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl") {
                 let key = url.path
                 let mark = state.files[key]
                 if let mark, mark.size == size, mark.offset == size { continue } // 無新內容
@@ -118,7 +104,6 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                     newState.files[key] = FileScanMark(offset: newOffset, size: size)
                 } catch {
                     parseErrors += 1
-                    complete = false   // 檔案內容讀取失敗 → 不完整(契約 E)
                 }
             }
         }
@@ -129,8 +114,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                                              primary: nil, secondary: nil,
                                              planType: plan, sourcePath: nil))
         }
-        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors,
-                                     completeness: (complete && parseErrors == 0) ? .complete : .incomplete("some sources unreadable or unparsable")), newState)
+        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors), newState)
     }
 
     /// 解析 `/usage` 探針落地檔中的官方 `rate_limits`。

@@ -151,7 +151,7 @@ final class TrustOrderingTests: XCTestCase {
     private func run(batches: [[RateLimitReading]],
                      perStep: ((Int, FoldedState) -> Void)? = nil) -> FoldedState {
         let dir = makeTempDir()
-        let engine = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"))
+        let engine = LimitEngine(dataDir: dir)
         let settings = CoreSettings()
         let ledger = UsageLedger(fileURL: nil)
         let now = base.addingTimeInterval(4 * 3600)
@@ -261,12 +261,10 @@ final class TrustWiringTests: XCTestCase {
         var displayName: String { providerId }
         var roots: [URL] { [] }
         var watchFiles: [URL] { [] }
-        var historyModel: ProviderHistoryModel { .rebuildableHistory }
         func detectAvailability() -> ProviderAvailability { ProviderAvailability(available: true, detail: "mock") }
         func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) {
             if box.fail { throw Failure() }
-            return (AdapterRefreshResult(events: box.events, parseErrors: box.parseErrors,
-                                         completeness: .complete), state)
+            return (AdapterRefreshResult(events: box.events, parseErrors: box.parseErrors), state)
         }
         func explainDataSources() -> String { "mock" }
         func explainRequiredPermissions() -> String { "mock" }
@@ -293,9 +291,9 @@ final class TrustWiringTests: XCTestCase {
     }
 
     func testActiveOkAfterSuccessfulRefresh() {
-        let box = Box()
+        let box = Box(), eventTime = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded() - 3600)
         box.events = [UsageEvent(id: "e1", providerId: "mock", projectId: "/p", projectName: "p",
-                                 modelId: "m", timestamp: date("2026-08-01T09:00:00Z"),
+                                 modelId: "m", timestamp: eventTime,
                                  tokens: TokenBreakdown(input: 10), sourceKind: "mock")]
         let coord = mkCoord(box, dir: makeTempDir())
         runRefresh(coord)
@@ -303,7 +301,7 @@ final class TrustWiringTests: XCTestCase {
         XCTAssertEqual(s.presence, .active)
         XCTAssertEqual(s.health, .ok)
         XCTAssertNotNil(s.lastObservedOk, "成功 refresh 記錄觀測時刻")
-        XCTAssertEqual(s.newestDataAt, date("2026-08-01T09:00:00Z"), "data age 用事件時戳(兩層語義)")
+        XCTAssertEqual(s.newestDataAt, eventTime, "data age 用事件時戳(兩層語義)")
         XCTAssertEqual(s.kind, .localLogs)
         XCTAssertEqual(s.recoveryAction, .none)
     }

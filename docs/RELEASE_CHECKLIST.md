@@ -77,7 +77,7 @@ hard blocker:
   that credential in any other destination — or any egress beyond the four documented calls — is still a blocker.
   (The documented temporary copy of a locked Cursor `state.vscdb`, deleted after the read, is not.)
 - A **full local path** in an **HTML report or any network call** → blocker. (Paths in the
-  local `ledger.jsonl` / `scan-state.json` are expected and are *not* a blocker.)
+  local `usage.sqlite` are expected and are *not* a blocker.)
 - **Usage token counts** are allowed in the ledger and HTML report — they are not a leak, and must
   not be confused with auth tokens/keys (which are the blocker above).
 - Any outbound network call by the app **other than** the four documented optional calls in DATA_BOUNDARY

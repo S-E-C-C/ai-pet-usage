@@ -22,12 +22,13 @@
 ## ✨ 亮點
 
 - 🍎 **原生 macOS** —— SwiftUI + AppKit 選單列 app。
-- 📊 **三個頁面,而非一張擁擠的儀表板** —— Today、Limits、Projects,另有含使用熱區圖與連續紀錄的 Trends 頁。
+- 📊 **四個頁面,而非一張擁擠的儀表板** —— Today(各工具的用量與限額)、Projects、Models,以及含使用熱區圖與連續紀錄的 Trends。
 - 🔌 **Provider 轉接器** —— Codex 與 Claude Code(含官方 5h/週限額);Grok Code 預設啟用(token 用量 + 方案等級;本 app 尚未接入 Grok 的官方限額);**OpenCode**(預設關 —— Settings → Providers;從其本機 SQLite 以唯讀 + 執行期欄位白名單讀取,提供各專案/模型的 token 用量與 opencode 回報成本);Antigravity 在研究閘後。
 - 💳 **OpenRouter credits(opt-in,預設關)** —— 用 opencode 搭配 OpenRouter 預付 credit?開啟 Settings → Providers → OpenRouter credits,即可在選單列下拉面板看到剩餘額度(含 bar 與資料年齡)。只讀 opencode 存的 key、只連 openrouter.ai、不落地任何資料 —— 細節見 [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md)。
 - 🧮 **本機帳本 + 額度引擎** —— 配額、重置視窗、token 消耗率,以及來自定價註冊表(每筆皆註明來源與日期)的各模型花費。
 - 📄 **離線 HTML 報表匯出** —— 一份可離線閱讀的本機快照,涵蓋 Today、Limits、Projects、定價假設與資料品質註記。
 - 🖥️ **macOS 桌面小工具** —— 小、中、大三種尺寸,顯示各供應商的 5 小時與週限額。週數值超過 30 分鐘未更新時(Claude、Antigravity、Cursor)會以淡色顯示,VoiceOver 會讀出資料時間(「as of 10h ago」),與選單列一致。簽署與安裝說明見 [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md)。
+- 🪶 **輕量** —— 使用歷史存在磁碟上的小型資料庫,且只讀有變動的 log,因此即使有數個月的歷史,閒置時記憶體仍約 20 MB。
 - 👀 **即時更新與排程匯出** —— FSEvents 檔案監看讓資料保持新鮮;報表匯出可依排程執行。
 - 🎨 **外觀** —— Settings → General:System / Light / Dark、字型樣式(System、Rounded、Serif、Monospaced)與文字大小、儀表板文字顏色(System、High contrast,或自訂主/次文字顏色),以及選單列徽章選項 —— 標籤樣式(短代碼、短名稱或全名)、文字顏色(跟隨選單列、淺色、深色或自訂),並可為各供應商自訂徽章標籤。
 - ⌨️ **無頭 `aipet` CLI** —— 從終端機取得狀態與報表。
@@ -78,7 +79,7 @@ open "dist/AI Pet Usage.app"
 
 ### Claude Code 限額
 
-不需設定。啟用 Claude Code provider 且已安裝 `claude` CLI 時,app 最多每 5 分鐘在隱藏的終端機執行一次 `claude /usage`,顯示其 5 小時、每週與各模型百分比。沒有目前的讀數時不顯示百分比,絕不從 token 數猜測。若曾安裝舊版的 statusline hook(`claude-statusline-hook.sh`),請在 `~/.claude/settings.json` 把 `statusLine` 改回你自己的指令,或移除它:此版不再附帶也不讀取它。
+不需設定。啟用 Claude Code provider 且已安裝 `claude` CLI 時,app 最多每 5 分鐘在隱藏的終端機執行一次 `claude /usage`,顯示其 5 小時、每週與各模型百分比。沒有可用的讀數時不顯示百分比,絕不從 token 數猜測。若曾安裝舊版的 statusline hook(`claude-statusline-hook.sh`),請在 `~/.claude/settings.json` 把 `statusLine` 改回你自己的指令,或移除它:此版不再附帶也不讀取它。
 
 ## 🚀 建置與執行
 
@@ -124,15 +125,15 @@ open "dist/AI Pet Usage.app"
 
 app 與 `aipet` CLI 共用 `~/Library/Application Support/AIPetUsage/`。這在設計上是安全的:
 
-- CLI 的 `status`/`report` **預設唯讀** —— 直接呈現磁碟上既有的帳本與額度狀態(加 `--refresh` 才重新掃描 provider 記錄)。
-- 每個寫入階段(app 刷新、CLI `--refresh`、`reindex`)都會取得一把獨占的跨行程檔案鎖(`refresh.lock`,以 flock 實作)。無法在 60 秒內取得鎖的行程會略過寫入,在資料品質註記回報「refresh skipped」,並提供快取資料。
-- 寫入前,每個行程都會與另一方的進度收斂(檔案大小改變時重載帳本、以每檔 max-offset 合併掃描狀態、重載額度狀態)。事件 ID 以內容為準恆定,任何重疊都會去重而非重複計數。
+- CLI 的 `status`/`report` **預設唯讀** —— 直接呈現磁碟上既有的帳本與額度狀態(加 `--refresh` 才重新掃描 provider 記錄)。只有第一次執行會寫入:建立 `usage.sqlite`,從舊版更新時並把舊帳本轉入其中。沒有寫入權限時仍會顯示已儲存的數字。
+- 每個寫入階段(app 刷新、CLI `--refresh`)都會取得一把獨占的跨行程檔案鎖(`refresh.lock`,以 flock 實作)。無法在 60 秒內取得鎖的行程會略過寫入,在資料品質註記回報「refresh skipped」,並提供快取資料。
+- 使用量事件存在單一 SQLite 檔(`usage.sqlite`),刷新寫入時 app 仍可讀取。事件 ID 以內容為準恆定,同一份 log 讀兩次也不會重複計數。
 
 ## 🧭 產品方向
 
 一個 **本機優先的 AI 使用量監看器**,對象包含 Codex、Claude Code、Antigravity、Grok Code、Cursor 與 OpenCode:不必開儀表板或下指令就能看到限額、重置時間、token 消耗與花費。
 
-此產品刻意避開擁擠的單頁儀表板:使用量分拆為三個頁面(Today、Limits、Projects),而 HTML 報表匯出屬於產品範圍,作為同一份資料可離線閱讀的本機快照。
+此產品刻意避開擁擠的單頁儀表板:使用量分拆為多個頁面(Today、Projects、Models、Trends),而 HTML 報表匯出屬於產品範圍,作為同一份資料可離線閱讀的本機快照。
 
 ### 平台與技術棧
 
