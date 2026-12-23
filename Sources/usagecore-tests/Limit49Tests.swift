@@ -122,18 +122,24 @@ final class Limit49CharacterizationTests: XCTestCase {
         let batch = [reading("codex", 50, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")]
         let rec = DurabilityOpsRecorder(); rec.failSyncDirectory = true
         let e = LimitEngine(stateURL: url, durabilityOps: rec.ops)
-        guard case .failed = e.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:01:00Z")) else {
-            XCTAssertTrue(false, "row3:dir-fsync 失敗必須 .failed(即使 rename 已可見)"); return
-        }
+        // 原 oracle 的兩個 predicate 不變,只改為在成功路徑也明示 assert(WS0-P / owner D1):
+        // (1) 注入 dir-fsync 失敗的 ingest 必須 .failed;(2) 重開後 replay 必須收斂 = .unchanged,
+        //     或 .committed 且不重發 reset;replay .failed 即違反。
+        let first = e.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:01:00Z"))
+        let firstFailed: Bool
+        if case .failed = first { firstFailed = true } else { firstFailed = false }
+        XCTAssertTrue(firstFailed, "row3:dir-fsync 失敗必須 .failed(即使 rename 已可見);實得 \(first)")
+        guard firstFailed else { return }
         // {old|new} 皆 valid;此注入下真 rename 已跑(實際=new)。重開(reload)+ replay ⇒ 收斂不重發。
         let e2 = LimitEngine(stateURL: url)
-        switch e2.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:02:00Z")) {
-        case .unchanged: break   // new 已 durable → replay no-op ✓
-        case .committed(let t):
-            XCTAssertEqual(t.filter(isReset).count, 0, "row8:replay 收斂不得重發 reset")
-        case .failed(let err):
-            XCTAssertTrue(false, "row8:replay 不得失敗(\(err))")
+        let replay = e2.ingest(readings: batch, settings: settings, now: date("2026-01-15T10:02:00Z"))
+        let converged: Bool
+        switch replay {
+        case .unchanged: converged = true                               // new 已 durable → replay no-op ✓
+        case .committed(let t): converged = t.filter(isReset).isEmpty   // row8:replay 收斂不得重發 reset
+        case .failed: converged = false                                 // row8:replay 不得失敗
         }
+        XCTAssertTrue(converged, "row8:replay 必須收斂(.unchanged,或 .committed 且不重發 reset);實得 \(replay)")
     }
 
     /// row 7(coordinator 級):limits durable commit 不成立(poison 路徑)⇒ provider watermark 不推進

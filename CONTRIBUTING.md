@@ -18,6 +18,11 @@ Scripts/build-app.sh                        # produces dist/AI Pet Usage.app (ad
 CI (`swift-tests` on macOS, `pricing-validate` on Ubuntu) runs on every PR that touches `Sources/**` or
 the price lists.
 
+`swift-tests` runs the suite through the required-test gate (`docs/verification/VERIFICATION-GATE.md`):
+register every new test method in `Sources/usagecore-tests/main.swift`, and use `throw XCTSkip("reason")` —
+never a silent early return — when the environment cannot exercise a test. A skipped, unregistered or
+zero-assertion required test does not pass CI.
+
 ## Non-negotiable privacy invariants
 
 The product promise is: **your usage data never leaves your Mac; no telemetry; no account.** A PR must not:
