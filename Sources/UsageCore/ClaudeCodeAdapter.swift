@@ -5,7 +5,7 @@ import Foundation
 /// 不讀取、不保存任何提示詞或訊息內容。
 public struct ClaudeCodeAdapter: ProviderAdapter {
     public let providerId = "claude-code"
-    /// statusline hook 落地檔提供 five_hour / seven_day 兩窗官方讀值(account-level)。
+    /// `/usage` 探針落地檔提供 five_hour / seven_day 兩窗官方讀值(account-level)。
     public var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.fiveHour, .weekly]) }
     public var historyModel: ProviderHistoryModel { .rebuildableHistory }   // JSONL 逐事件 → 可重掃重建
     public let displayName = "Claude Code"
@@ -16,18 +16,10 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
     public var roots: [URL] {
         candidateRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
-    /// 官方限額來源:statusline 落地檔也要監看(父目錄監看 + 檔路徑作為觸發白名單)。
+    /// 官方限額來源:探針落地檔也要監看(父目錄監看 + 檔路徑作為觸發白名單)。
     public var watchFiles: [URL] { statuslineFiles }
-    /// Claude Code statusline payload 的落地檔候選位置。Claude Code 每次刷新
-    /// 狀態列都會把官方 JSON(含 `rate_limits` 的 5h/週 used_percentage 與
-    /// resets_at)餵給 statusline 指令;只要有任何 hook 把它存檔,就能在此讀到
-    /// 官方限額,不需使用者手動設預算。
+    /// Where the last `claude /usage` reading is stored (`ClaudeUsageProbe`), in Claude Code's own `rate_limits` shape.
     public let statuslineFiles: [URL]
-    /// M1 §2.2 `statuslinePresent`:任一 statusline 落地檔**存在**(presence,不是「內容可用」);
-    /// 驅動 rule 4 hookNotInstalled / cue hookNotDetected / Limits 頁 install-hook 提示。
-    public var statuslineFilePresent: Bool {
-        statuslineFiles.contains { FileManager.default.fileExists(atPath: $0.path) }
-    }
     /// 訂閱方案標籤來源(`~/.claude.json` 窄解碼;可注入供測試/停用)。
     public let planConfigFiles: [URL]
 
@@ -56,15 +48,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         if let statuslineFiles {
             self.statuslineFiles = statuslineFiles
         } else {
-            self.statuslineFiles = [
-                // 本 app 自帶 hook(Scripts/claude-statusline-hook.sh)的輸出
-                AppPaths.dataDirectory().appendingPathComponent("claude-statusline.json"),
-                // 其他 statusline 工具常見的落地位置(同為官方 payload 原文)
-                home.appendingPathComponent(".claude/usage-status.json"),
-                // `/usage` 探針(ClaudeUsageProbe)的落地檔,同 schema;desktop-only 時的備援來源。
-                // 必須排在最後:diagnosticSources() 以 zip 對前兩個候選配專屬 id。
-                AppPaths.dataDirectory().appendingPathComponent(ClaudeUsageProbe.landingFileName),
-            ]
+            self.statuslineFiles = [AppPaths.dataDirectory().appendingPathComponent(ClaudeUsageProbe.landingFileName)]
         }
     }
 
@@ -88,17 +72,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         return ProviderAvailability(available: true, detail: "found \(root.path)", disclosure: disclosure)
     }
 
-    public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        // 多個 projects 候選根都對到同一個 id(.claudeProjects);蒐集層以 present>unreadable>missing
-        // 折疊成單列。statusline 兩個候選各有專屬 id。
-        var out = candidateRoots.map { DiagnosticSourceDescriptor(id: .claudeProjects, url: $0) }
-        let slIds: [DiagnosticSourceID] = [.claudeStatuslineOurHook, .claudeStatuslineShared]
-        out += zip(statuslineFiles, slIds).map { DiagnosticSourceDescriptor(id: $1, url: $0) }
-        return out
-    }
-
     public func explainDataSources() -> String {
-        "Reads Claude Code session logs (*.jsonl) under ~/.claude/projects — only per-message token counts, model IDs, project paths, and timestamps. Also reads Claude Code's own statusline payload (rate_limits: official 5h/weekly used percent + reset times; optional model_scoped weekly windows such as Fable) when a statusline hook saves it locally; when that reading is stale it runs `claude /usage` in a hidden terminal (no credentials read) and keeps only the displayed used percents and reset times; and the subscription tier label (two keys narrowly decoded from ~/.claude.json; nothing else in that file is parsed). Prompts and message contents are never extracted, retained, or emitted."
+        "Reads Claude Code session logs (*.jsonl) under ~/.claude/projects — only per-message token counts, model IDs, project paths, and timestamps. For limits it runs `claude /usage` in a hidden terminal (no credentials read) and keeps only the displayed used percents and reset times. It also reads the subscription tier label (two keys narrowly decoded from ~/.claude.json; nothing else in that file is parsed). Prompts and message contents are never extracted, retained, or emitted."
     }
 
     public func explainRequiredPermissions() -> String {
@@ -158,12 +133,12 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                                      completeness: (complete && parseErrors == 0) ? .complete : .incomplete("some sources unreadable or unparsable")), newState)
     }
 
-    /// 解析 Claude Code statusline payload 落地檔中的官方 `rate_limits`。
+    /// 解析 `/usage` 探針落地檔中的官方 `rate_limits`。
     /// 這是 Claude Code 自身介面輸出的資料(非第三方格式):
     /// `{"rate_limits": {"five_hour": {"used_percentage": N, "resets_at": unix},
     ///                   "seven_day": {...}}}`
     ///
-    /// 多個落地檔(本 app hook / 其他 statusline 工具)可能一新一舊、或各缺一窗:
+    /// 傳入多個落地檔時可能一新一舊、或各缺一窗:
     /// 對 five_hour / seven_day **各自**取「該窗存在且檔案 mtime 最新」者,並以
     /// **primary-only / secondary-only 兩筆讀數**回傳、各帶自己來源檔的 mtime ——
     /// ingest 對 primary/secondary 共用 reading.observedAt,合成單筆會讓活躍檔的
@@ -182,7 +157,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
                   let limits = obj.obj("rate_limits") else { continue } // 半寫入/壞 JSON → 跳過該檔
 
-            // observedAt = hook 寫入的 captured_at(讀數真正的時間);缺鍵(舊 hook / 第三方落地)才退 mtime。
+            // observedAt = captured_at(讀數真正的時間);缺鍵才退 mtime。
             // 只看 mtime 時,複製/touch/備份還原檔案都會讓數小時前的讀數看起來是剛剛的。
             let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
                 .flatMap { $0 } ?? Date()
@@ -230,10 +205,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
 
     // MARK: - Model-scoped weekly limits (e.g. Fable)
 
-  /// Reads `model_scoped` (and legacy `seven_day_overage_included` mapped to Fable) from statusline landing files.
-    /// 多檔(hook 落地檔 / `/usage` 探針落地檔)**逐項**取該項自己 observedAt 最新者:
-    /// hook 會把舊 Fable 項帶著原始 `observed_at` 沿用進新檔(檔案 captured_at 很新),
-    /// 以「整檔 captured_at」挑檔會讓這份舊值蓋過探針剛讀到的 Fable。
+    /// Reads `model_scoped` (and legacy `seven_day_overage_included`, mapped to Fable). With several files, each
+    /// entry comes from the file where that entry was read last.
     public static func readModelScopedLimits(from urls: [URL], now: Date = Date()) -> [ModelScopedLimitWindow] {
         var best: [String: ModelScopedLimitWindow] = [:]
         var order: [String] = []
@@ -266,7 +239,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         func add(name: String, percent: Double, resetsAt: Date?, entryObservedAt: Date? = nil) {
             let key = name.lowercased()
             guard let stamp = entryObservedAt ?? observedAt, !key.isEmpty, !seen.contains(key) else { return }
-            // An ended window says nothing about the current one (the hook may carry an entry for days).
+            // An ended window says nothing about the current one.
             if let resetsAt, resetsAt <= now { return }
             seen.insert(key)
             out.append(ModelScopedLimitWindow(displayName: name, usedPercent: percent, resetsAt: resetsAt,
@@ -279,7 +252,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                       !name.isEmpty else { continue }
                 guard let percent = scopedPercent(item) else { continue }
                 let resets = resetsAt(from: item)
-                // hook 沿用上一份檔的項目時會帶 `observed_at`(該項原始讀取時間),不得借用新檔的 captured_at。
+                // 項目自帶 `observed_at`(該項原始讀取時間)時以它為準,不得借用檔案的 captured_at。
                 // 自帶 observed_at 在未來 → 該項讀取時間不明,丟棄(不得改用檔案時間而顯得剛讀到)。
                 let entryObservedAt = (item["observed_at"] as? String).flatMap { ISO8601.parse($0) }
                 if let e = entryObservedAt, e > now.addingTimeInterval(60) { continue }

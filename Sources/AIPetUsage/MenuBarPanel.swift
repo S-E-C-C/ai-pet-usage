@@ -1,12 +1,11 @@
 import SwiftUI
 import AppKit
 import UsageCore
-import PetCore
 
 // MenuBarExtra(.window)自訂面板(UIUX spec §7–§9):
-//   [狀態 header:寵物 + 各 provider 全名列 + 警示摘要]
+//   [狀態 header:各 provider 全名列 + 警示摘要]
 //   Open Dashboard ⌘D / Refresh ⌘R / Export
-//   Give Treat (N) ▸ / Show Pet / Snooze Alerts ▸
+//   Snooze Alerts ▸
 //   Settings… ⌘, / Quit ⌘Q
 // header 與選單列共用同一套 severity 上色規則:選單列標紅的 provider,
 // 面板裡同一個數字也一定標紅(視覺連續性)。
@@ -16,7 +15,6 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
-    @State private var feedExpanded = false
     @State private var snoozeExpanded = false
 
     var body: some View {
@@ -39,18 +37,6 @@ struct MenuBarPanel: View {
             PanelActionRow(title: "Export Today's Report…") {
                 dismiss()
                 model.exportToday()
-            }
-
-            if model.settings.appMode == .full {
-                PanelDivider()
-                GiveTreatSection(expanded: $feedExpanded)
-                PanelToggleRow(title: "Show Pet", isOn: model.settings.petVisible) {
-                    model.updateSettings { $0.petVisible.toggle() }
-                }
-                // A1:漫遊開關上選單(與右鍵選單/Settings 同一設定;文案三處統一)。
-                PanelToggleRow(title: "Pet Movement", isOn: model.settings.petWanderEnabled) {
-                    model.updateSettings { $0.petWanderEnabled.toggle() }
-                }
             }
 
             PanelDivider()
@@ -211,13 +197,9 @@ private struct PanelHeader: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(model.menuBarPetEmoji).font(.system(size: 15))
-                Text(model.settings.appMode == .full ? model.speciesDisplayName : "AI Pet Usage")
+                Text("AI Pet Usage")
                     .font(.headline)
                 Spacer()
-                if model.settings.appMode == .full {
-                    Text("Lv.\(model.petState.level)")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
 
             // 倒數需要走時鐘;面板開著時每 30s 重算一次即可
@@ -350,11 +332,9 @@ private struct ProviderStatusRow: View {
         let activityOnly = w.usedPercent == nil && state.todayActivityPercent != nil
         let percent = w.usedPercent ?? state.todayActivityPercent
         let label = activityOnly ? "today" : "5h"
-        let value = w.idle ? "idle" : nil
         return UsageQuotaMeterRow(
             label: label,
-            percent: w.idle ? nil : percent,
-            valueText: value,
+            percent: percent,
             warn: model.settings.core.warnThresholdPercent,
             danger: model.settings.core.dangerThresholdPercent,
             barWidth: nil,
@@ -372,15 +352,13 @@ private struct ProviderStatusRow: View {
         HStack(spacing: 4) {
             UsageQuotaMeterRow(
                 label: lbl,
-                percent: w.idle ? nil : w.usedPercent,
-                valueText: w.idle ? "idle" : nil,
+                percent: w.usedPercent,
                 warn: model.settings.core.warnThresholdPercent,
                 danger: model.settings.core.dangerThresholdPercent,
                 barWidth: nil,
                 resetText: weeklyResetDay,
                 resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth,
-                paceFraction: w.idle ? nil
-                    : ResetLabel.elapsedFraction(resetAt: w.resetAt, windowMinutes: w.windowMinutes, now: now))
+                paceFraction: ResetLabel.elapsedFraction(resetAt: w.resetAt, windowMinutes: w.windowMinutes, now: now))
             if overflow {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.caption2).foregroundStyle(.orange)
@@ -399,7 +377,7 @@ private struct ProviderStatusRow: View {
         if CursorQuotaDisplay.isQuotaChromeId(state.providerId) {
             return "Monthly \(asOf) — Cursor dashboard has not refreshed since"
         }
-        return "Weekly \(asOf) — Claude Code statusline has not refreshed since"
+        return "Weekly \(asOf) — no newer claude /usage reading since"
     }
 
     /// wk/mo 計量列尾端的重置日:`Mon 09:00`(weekly)/ `Jan 1`(monthly)。
@@ -411,7 +389,7 @@ private struct ProviderStatusRow: View {
     /// a11y 全句(視覺壓縮,朗讀仍完整念出兩窗 + 重置)。
     private func a11yLabel(brand: ProviderBrand) -> String {
         func win(_ w: LimitWindowState) -> String {
-            w.idle ? "idle" : (w.usedPercent.map { "\(Int($0.rounded())) percent" } ?? "no data")
+            w.usedPercent.map { "\(Int($0.rounded())) percent" } ?? "no data"
         }
         let weeklyAge = StatuslineAge.weeklyAsOfLabel(for: state, now: now).map { " (\($0))" } ?? ""
         let windows: String
@@ -709,67 +687,6 @@ private struct OptionalShortcut: ViewModifier {
     let key: KeyEquivalent?
     func body(content: Content) -> some View {
         if let key { content.keyboardShortcut(key) } else { content }
-    }
-}
-
-/// 勾選列(Show Pet)。
-private struct PanelToggleRow: View {
-    let title: String
-    let isOn: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark")
-                    .font(.caption.weight(.semibold))
-                    .opacity(isOn ? 1 : 0)
-                    .frame(width: 12)
-                Text(title).foregroundStyle(.primary)
-                Spacer()
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(hovering ? Color.primary.opacity(0.08) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5))
-        .onHover { hovering = $0 }
-    }
-}
-
-// MARK: - Give Treat
-
-/// 「Give Treat (N)」展開段:物種化食物名 + 成本與效果標示 + Fullness 摘要。
-private struct GiveTreatSection: View {
-    @Environment(AppModel.self) private var model
-    @Binding var expanded: Bool
-
-    var body: some View {
-        PanelActionRow(title: "Give Treat (\(model.treatsAvailable))",
-                       trailing: expanded ? "▾" : "▸") {
-            expanded.toggle()
-        }
-        if expanded {
-            ForEach(FoodItem.foods(for: model.settings.resolvedSpecies)) { food in
-                PanelActionRow(title: "\(food.emoji) \(food.name)",
-                               trailing: costLabel(food), indent: 14) {
-                    _ = model.feed(food)
-                }
-            }
-            Text("Fullness \(Int(model.petState.hunger))% · Lv.\(model.petState.level) · Treats: \(model.treatsAvailable)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.leading, 22)
-                .padding(.vertical, 2)
-        }
-    }
-
-    private func costLabel(_ food: FoodItem) -> String {
-        let cost = food.treatCost == 0 ? "free" : "\(food.treatCost)🎟"
-        return "\(cost) · +\(Int(food.satiety))"
     }
 }
 

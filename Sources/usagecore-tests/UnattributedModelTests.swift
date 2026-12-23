@@ -201,5 +201,5 @@ func m0MinimalReport(models: [ModelUsageSummary], projects: [ProjectSummary] = [
         title: "M0 Test", period: m0Interval, generatedAt: date("2026-07-26T00:00:00Z"),
         timezoneName: "UTC", totals: .zero, cost: .zero, byProvider: [], limitStates: [],
         projects: projects, models: models, buckets: [], pricingRows: [], unknownModels: [],
-        dataQuality: [], petSummary: nil)
+        dataQuality: [])
 }

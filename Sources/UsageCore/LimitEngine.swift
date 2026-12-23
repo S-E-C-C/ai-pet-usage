@@ -7,12 +7,8 @@ public struct CoreSettings: Codable, Sendable {
     public var dangerThresholdPercent: Double
     public var staleAfterMinutes: Int
     public var retentionDays: Int
-    /// Claude Code 的限額是估算:本機紀錄只有 token 數,百分比需要使用者設定預算基準。
-    public var claudeFiveHourTokenBudget: Int?
-    public var claudeWeeklyTokenBudget: Int?
-
     /// App 與 CLI 共用的設定來源:app 寫入的 settings.json 內含 `core` 欄位。
-    /// CLI 一律經由此函式讀取,確保預算/閾值/啟用清單與 GUI 一致。
+    /// CLI 一律經由此函式讀取,確保閾值/啟用清單與 GUI 一致。
     public static func loadShared(dataDir: URL) -> CoreSettings {
         struct SettingsFile: Codable { var core: CoreSettings? }
         let url = dataDir.appendingPathComponent("settings.json")
@@ -28,16 +24,12 @@ public struct CoreSettings: Codable, Sendable {
                 warnThresholdPercent: Double = 80,
                 dangerThresholdPercent: Double = 95,
                 staleAfterMinutes: Int = 30,
-                retentionDays: Int = 92,
-                claudeFiveHourTokenBudget: Int? = nil,
-                claudeWeeklyTokenBudget: Int? = nil) {
+                retentionDays: Int = 92) {
         self.enabledProviders = enabledProviders
         self.warnThresholdPercent = warnThresholdPercent
         self.dangerThresholdPercent = dangerThresholdPercent
         self.staleAfterMinutes = staleAfterMinutes
         self.retentionDays = retentionDays
-        self.claudeFiveHourTokenBudget = claudeFiveHourTokenBudget
-        self.claudeWeeklyTokenBudget = claudeWeeklyTokenBudget
     }
 }
 
@@ -96,15 +88,6 @@ public final class LimitEngine {
         var primary: PersistedWindow?
         var secondary: PersistedWindow?
         var planType: String?
-        // Claude 估算窗口的重置偵測狀態
-        var estimatedBlockEnd: Date?
-        var estimatedBlockTokens: Int?
-        var estimatedResetHandled: Bool?
-        /// #83 G2(r3 ACCEPT):estimated reset 實際**交付**時的 boundary(blockEnd)。與
-        /// `estimatedResetHandled`(處理 marker——閘壓下也會設)區分:同一 logical boundary 的
-        /// 單一 delivery identity 需要「已交付」證據,handled 不足以判別。sweep 讀側據此抑制
-        /// 同 boundary 的遲到 official 重發;suppressed(handled 而未交付)不抑制。舊檔解碼 nil。
-        var estimatedResetDeliveredAt: Date? = nil
         /// Codex 5h「消失」時點(週-only 快照的 observedAt)。不新於此的殘留 5h 讀數(如封存
         /// session 檔以新路徑被重掃重放)不得復活已凍結的 5h 槽。舊 state 檔解碼為 nil。
         var codexFiveHourAbsentSince: Date? = nil
@@ -124,7 +107,7 @@ public final class LimitEngine {
     }
     /// 非 nil 表示 limits-state 檔存在但讀不到 / 損壞;coordinator 見此中止本輪寫入,不覆寫(#44 契約 A)。
     public private(set) var loadError: Error?
-    /// #49 R3:derived-state(sweep/estimatedBlock)持久化失敗的可觀測旗標——loud-but-nonblocking,
+    /// #49 R3:derived-state(sweep)持久化失敗的可觀測旗標——loud-but-nonblocking,
     /// coordinator 讀後入 refreshQualityNotes;絕不 retroactively 否定已 durable 的 provider ingest,
     /// 絕不擋 watermark(derived 可由 durable ledger/limits 重算)。每次 derived 寫入起始清空。
     public private(set) var derivedSaveError: Error?
@@ -340,7 +323,6 @@ public final class LimitEngine {
                     provider.primary = fold(window: provider.primary, reading: w, observedAt: reading.observedAt,
                                             providerId: reading.providerId, windowName: "5h",
                                             settings: settings, fullReindex: readingFull, now: effectiveNow,
-                                            estimatedResetDeliveredAt: provider.estimatedResetDeliveredAt,
                                             transitions: &transitions)
                     if reading.providerId == "codex" { provider.codexFiveHourAbsentSince = nil }
                 }
@@ -428,20 +410,9 @@ public final class LimitEngine {
         }
     }
 
-    /// #83 U3/G2 shared boundary predicate——sweep 與 fold 的**全部** official-reset 發射點共用
-    /// 唯一規則:同一 logical 5h reset boundary 已由 estimated 路徑「交付」⇒ official 重複不發;
-    /// handled-but-not-delivered 絕不抑制(delivered 語義純淨,由 `estimatedResetDeliveredAt`
-    /// 專載)。tolerance = resetRecency(owner 2026-08-14:5h 窗結構排除同窗第二真 boundary 的
-    /// false-positive;SEV1 真實形態 estimated↔official 可差十餘分鐘,120s 會令修復失效)。
-    static func estimatedAlreadyDeliveredSameBoundary(deliveredAt: Date?, windowName: String,
-                                                      boundary: Date?) -> Bool {
-        guard windowName == "5h", let d = deliveredAt, let b = boundary else { return false }
-        return abs(b.timeIntervalSince(d)) <= resetRecency
-    }
-
     private func fold(window stored: PersistedWindow?, reading: RateLimitWindowReading, observedAt: Date,
                       providerId: String, windowName: String, settings: CoreSettings,
-                      fullReindex: Bool, now: Date, estimatedResetDeliveredAt: Date? = nil,
+                      fullReindex: Bool, now: Date,
                       transitions: inout [LimitTransition]) -> PersistedWindow {
         // 翻轉證據(本讀數)距當下太久 → 狀態照常採納,但不得發「剛剛重置」的慶祝/通知。
         let rolloverIsFresh = now.timeIntervalSince(observedAt) <= Self.resetRecency
@@ -551,21 +522,12 @@ public final class LimitEngine {
             return current
         }
 
-        // #83 U3:三個 fold 發射點與 sweep 共用同一 boundary predicate(舊窗邊界 = 本次翻轉的
-        // logical boundary;estimated 已交付同 boundary ⇒ 抑制 official 重複)。
-        // #83 W2(clearing-2):nil-resetsAt 窗(nil-reset 來源 / 未建邊界)以 observedAt 為
-        // logical reset 時點 fallback——「deliveredAt ↔ official observedAt 在既有 recency 窗內
-        // 判同一 logical reset」(owner;15 分鐘窗維持)。engine 級防禦,不依賴 per-provider 假設。
-        let boundaryAlreadyDelivered = Self.estimatedAlreadyDeliveredSameBoundary(
-            deliveredAt: estimatedResetDeliveredAt, windowName: windowName,
-            boundary: current.resetsAt ?? observedAt)
         if looksLikeNilRollover {
             // nil-reset 來源沒有 resetsAt 可比對窗口身分,維持既有行為:>20 點驟降即視為翻轉;
-            // G2/W2 的 delivery-identity 比對以 observedAt 為 logical reset 時點(上方 fallback)。
             guard observedAt > current.observedAt else { return current }
             if current.percent >= 30, reading.usedPercent < current.percent - 20, !current.expiryHandled,
-               rolloverIsFresh, !boundaryAlreadyDelivered {
-                transitions.append(.reset(providerId: providerId, window: windowName, estimated: false))
+               rolloverIsFresh {
+                transitions.append(.reset(providerId: providerId, window: windowName))
             }
             return PersistedWindow(percent: reading.usedPercent, resetsAt: reading.resetsAt,
                                    observedAt: observedAt, sourceObservedAt: reading.sourceObservedAt,
@@ -586,15 +548,15 @@ public final class LimitEngine {
 
         // 換窗需兩筆確認的唯一情境:現任窗口「可證明存活」(有具體 resets_at 且尚未到期)
         // 卻收到不同窗讀數 — 這正是後端抖動的形態。其餘情況維持原有的第一筆即接管:
-        // 現任已過期 = 預期中的翻轉(hook 恢復不必多等一筆);現任無 resets_at = 無從
-        // 證明存活,snapshot 型來源(如 statusline 落地檔)可能長時間不產生第二筆新觀測。
+        // 現任已過期 = 預期中的翻轉(讀數恢復不必多等一筆);現任無 resets_at = 無從
+        // 證明存活,snapshot 型來源(如探針落地檔)可能長時間不產生第二筆新觀測。
         // 若抖動恰在這些間隙搶佔,佔位窗隨即成為「可證明存活」的現任,真讀數兩筆內
         // 即可換回,不會如舊制永久卡死。
         let incumbentProvablyLive = current.resetsAt.map { $0 > observedAt } ?? false
         if !incumbentProvablyLive {
             if current.percent >= 30, reading.usedPercent < current.percent - 20, !current.expiryHandled,
-               rolloverIsFresh, !boundaryAlreadyDelivered {   // U3:shared boundary predicate
-                transitions.append(.reset(providerId: providerId, window: windowName, estimated: false))
+               rolloverIsFresh {
+                transitions.append(.reset(providerId: providerId, window: windowName))
             }
             return PersistedWindow(percent: reading.usedPercent, resetsAt: reading.resetsAt,
                                    observedAt: observedAt, sourceObservedAt: reading.sourceObservedAt,
@@ -622,8 +584,8 @@ public final class LimitEngine {
             if p.count >= 2 {
                 // 已確認換窗。expiryHandled 表示 sweepExpiredWindows 已為此窗發過重置,不重複。
                 if current.percent >= 30, p.percent < current.percent - 20, !current.expiryHandled,
-                   rolloverIsFresh, !boundaryAlreadyDelivered {   // U3:shared boundary predicate
-                    transitions.append(.reset(providerId: providerId, window: windowName, estimated: false))
+                   rolloverIsFresh {
+                    transitions.append(.reset(providerId: providerId, window: windowName))
                 }
                 return PersistedWindow(percent: p.percent, resetsAt: p.resetsAt,
                                        observedAt: p.observedAt, sourceObservedAt: reading.sourceObservedAt,
@@ -692,25 +654,13 @@ public final class LimitEngine {
                 guard var w = provider[keyPath: keyPath], let resetsAt = w.resetsAt,
                       resetsAt < now, !w.expiryHandled else { continue }
                 // 新鮮度閘:過期太久的 reset 只靜默標記(expiryHandled 照設,不重複檢查),不慶祝。
-                // #83 G2/U3(shared boundary predicate,讀側統一):同一 logical 5h boundary 若
-                // estimated 已**交付**,official 不再發——與 fold 三發射點共用同一 helper。
                 let windowName = keyPath == \PersistedProvider.primary ? "5h" : "weekly"
-                let estimatedDeliveredSameBoundary = Self.estimatedAlreadyDeliveredSameBoundary(
-                    deliveredAt: provider.estimatedResetDeliveredAt, windowName: windowName, boundary: resetsAt)
-                if w.percent >= 30, now.timeIntervalSince(resetsAt) <= Self.resetRecency,
-                   !estimatedDeliveredSameBoundary {
-                    transitions.append(.reset(providerId: providerId,
-                                              window: keyPath == \PersistedProvider.primary ? "5h" : "weekly",
-                                              estimated: false))
+                if w.percent >= 30, now.timeIntervalSince(resetsAt) <= Self.resetRecency {
+                    transitions.append(.reset(providerId: providerId, window: windowName))
                 }
                 w.expiryHandled = true
                 if keyPath == \PersistedProvider.primary {
                     provider.primary = w
-                    // #49 I3:同一 logical 5h reset boundary 只有一個 durable delivery identity——
-                    // official 處理(無論慶祝與否)於**同一 durable commit** 抑制 estimated fallback,
-                    // 關閉 S3 的 official→estimated 跨 cycle 重發(restore 亦不會回退到未抑制態,
-                    // 因為抑制與 official marker 同一 candidate/同一 barrier)。
-                    provider.estimatedResetHandled = true
                 } else { provider.secondary = w }
                 providerChanged = true
             }
@@ -732,76 +682,6 @@ public final class LimitEngine {
         return transitions
     }
 
-    // MARK: - Claude 估算窗口的重置偵測
-
-    /// 同一 provider+window 在同一次刷新同時出現官方(estimated:false)與估算(estimated:true)
-    /// 的 reset → 丟棄估算那筆:兩者是同一事實的兩種證據,官方勝;寵物/通知的歸因不得被
-    /// 估算蓋掉官方(慶祝採 last-wins,估算在 coordinator 流程中後到)。
-    public static func preferOfficialResets(_ transitions: [LimitTransition]) -> [LimitTransition] {
-        let official = Set(transitions.compactMap { t -> String? in
-            if case let .reset(pid, win, false) = t { return "\(pid)|\(win)" }
-            return nil
-        })
-        guard !official.isEmpty else { return transitions }
-        return transitions.filter { t in
-            if case let .reset(pid, win, true) = t, official.contains("\(pid)|\(win)") { return false }
-            return true
-        }
-    }
-
-    /// 估算型(帳本推導)5h 區塊結束時觸發重置轉變。
-    ///
-    /// `lastEventAt`:該 provider 帳本最新事件時間(顯示端仲裁同款證據)。官方 5h 窗口仍在
-    /// 治理(`hasUsableWindow`,與顯示端**同一條規則**)時,估算邊界**不得**發 reset ——
-    /// 否則 dashboard 說「官方 36%、18:20 重置」而寵物在 18:00 慶祝估算邊界,自相矛盾且
-    /// 讓估算裝成官方事實(2026-07-16 使用者實測回報:提前 20 分鐘假慶祝)。
-    /// 被壓下時仍標記 `estimatedResetHandled`:官方稍後過期也不得補發這個已成陳舊消息的邊界。
-    public func noteEstimatedBlock(providerId: String, blockEnd: Date?, blockTokens: Int,
-                                   lastEventAt: Date? = nil, now: Date = Date()) -> [LimitTransition] {
-        var provider = store[providerId] ?? PersistedProvider()
-        var transitions: [LimitTransition] = []
-        var changed = false
-        if let storedEnd = provider.estimatedBlockEnd, now > storedEnd,
-           (provider.estimatedBlockTokens ?? 0) > 0, provider.estimatedResetHandled != true {
-            // 兩道閘(缺一不發):
-            // 1. 新鮮度:邊界已過 > resetRecency = 陳舊消息(app 睡過邊界;官方治理期壓下後
-            //    官方才過期 —— 都不得補發,codex SEV1 round-2:18:00 邊界在 18:26 補發,
-            //    與官方 18:20 的 sweep reset 撞成雙通知且估算歸因蓋掉官方)。
-            // 2. 官方不治理:hasUsableWindow(與顯示端同一條規則)為真時估算邊界不得發聲。
-            if now.timeIntervalSince(storedEnd) <= Self.resetRecency,
-               !hasUsableWindow(provider.primary, now: now, lastEventAt: lastEventAt) {
-                transitions.append(.reset(providerId: providerId, window: "5h", estimated: true))
-                provider.estimatedResetDeliveredAt = storedEnd   // G2:delivery identity 記錄(同一 barrier)
-            }
-            provider.estimatedResetHandled = true
-            changed = true
-        }
-        if let blockEnd {
-            if provider.estimatedBlockEnd != blockEnd {
-                provider.estimatedBlockEnd = blockEnd
-                changed = true
-                if provider.estimatedResetHandled != false {
-                    provider.estimatedResetHandled = false
-                    changed = true
-                }
-            }
-            if provider.estimatedBlockTokens != blockTokens {
-                provider.estimatedBlockTokens = blockTokens
-                changed = true
-            }
-        }
-        if changed {
-            let backup = store   // #49 amendment:durable-marker-before-delivery(同 sweep)
-            store[providerId] = provider
-            do { try saveDurably() } catch {
-                store = backup
-                recordDerivedFailure(error)
-                return []   // marker 未 durable ⇒ estimated reset 不得交付;下輪重算重試
-            }
-        }
-        return transitions
-    }
-
     // MARK: - 對外狀態組裝
 
     public func limitState(providerId: String, ledger: UsageLedger, settings: CoreSettings,
@@ -810,33 +690,31 @@ public final class LimitEngine {
                                                    retentionDays: settings.retentionDays, now: now)   // v3.3 §1a:staleness 走 retained
         let burn = ledger.burnRatePerHour(providerId: providerId, window: 3600, now: now)
 
-        // Claude Code:官方 statusline 讀值逐窗口優先;窗口過期後由 hasUsableWindow
-        // 逐窗口決定何時退回帳本預算估算(5h 窗 reset 即退回;週窗閒置寬限 24h、有 reset 後活動則立即退回)。
+        // Claude Code: an official window that expired is unknown, not zero (see `hasUsableWindow`).
         if providerId == "claude-code" {
-            return claudeStateWithOfficialFallback(ledger: ledger, settings: settings,
-                                                   now: now, lastEvent: lastEvent, burn: burn)
+            return claudeState(settings: settings, now: now, lastEvent: lastEvent, burn: burn)
         }
         return readingBackedState(providerId: providerId, settings: settings, now: now,
                                   lastEvent: lastEvent, burn: burn)
     }
 
     /// 過期官方窗口的活動反證容差:帳本活動需領先官方檔觀測時間超過此值,
-    /// 才視為「hook 已停更」。避免 reset 邊界上 hook 與 JSONL 同批寫入的競態誤判。
+    /// 才視為「讀數已停更」。避免 reset 邊界上讀數與 JSONL 同時更新的競態誤判。
     static let expiredEvidenceTolerance: TimeInterval = 60
 
     /// 單一官方窗口是否仍值得信任:
     /// 1. 窗口尚未 reset → 可信。
     /// 1b. 5h 窗:reset 已過 → 不可信;無 resets_at 時只信任一個窗長(5h)內的讀數。
     ///     以下 2、3 只適用週窗。
-    /// 2. 已過期,但帳本在 reset 之後有新活動、而官方檔一直沒再更新 → hook 已停,
-    ///    立即不可信(交回預算估算),不得讓 recovered 0% 撐滿 24h。
+    /// 2. 已過期,但帳本在 reset 之後有新活動、而官方讀數一直沒再更新 →
+    ///    立即不可信(百分比未知),不得讓 recovered 0% 撐滿 24h。
     /// 3. 已過期且無活動反證(閒置)→ reset 後 24h 內仍代表「已恢復」的最近狀態。
     private func hasUsableWindow(_ window: PersistedWindow?, now: Date, lastEventAt: Date?) -> Bool {
         guard let window else { return false }
         if let reset = window.resetsAt, reset > now { return true }
         // 5h 窗:reset 已過、或無 resets_at 且讀數已超過一個窗長 → 不可信(未知)。
-        // 帳本看不到共用同一額度的其他用量(claude.ai、headless desktop session 不刷新 hook),
-        // 「recovered 0%」與「舊值」都是捏造;交回估算路徑(無 budget 時百分比為 nil)。
+        // 帳本看不到共用同一額度的其他用量(如 claude.ai),
+        // 「recovered 0%」與「舊值」都是捏造;百分比為 nil。
         if window.windowMinutes <= 300 {
             if window.resetsAt != nil { return false }
             return now.timeIntervalSince(window.observedAt) <= Double(window.windowMinutes) * 60
@@ -849,47 +727,24 @@ public final class LimitEngine {
         return now.timeIntervalSince(window.observedAt) < 24 * 3600
     }
 
-    private func claudeStateWithOfficialFallback(ledger: UsageLedger, settings: CoreSettings,
-                                                 now: Date, lastEvent: UsageEvent?, burn: Double) -> ProviderLimitState {
+    private func claudeState(settings: CoreSettings, now: Date, lastEvent: UsageEvent?, burn: Double) -> ProviderLimitState {
         let provider = store["claude-code"]
-        let useOfficialFiveHour = hasUsableWindow(provider?.primary, now: now, lastEventAt: lastEvent?.timestamp)
-        let useOfficialWeekly = hasUsableWindow(provider?.secondary, now: now, lastEventAt: lastEvent?.timestamp)
-        // 官方 reading 狀態章(usage ≠ limits split):只看 persisted slot + 上面兩個仲裁旗標,
-        // 在任何 early-return / mixed return 之前決定,兩條回傳路徑都帶同一組章。
-        let fiveHourOfficial = Self.officialStatus(persisted: provider?.primary != nil, usable: useOfficialFiveHour)
-        let weeklyOfficial = Self.officialStatus(persisted: provider?.secondary != nil, usable: useOfficialWeekly)
-        var estimated = claudeState(ledger: ledger, settings: settings, now: now,
-                                    lastEvent: lastEvent, burn: burn)
-        estimated.fiveHourOfficial = fiveHourOfficial
-        estimated.weeklyOfficial = weeklyOfficial
-        guard useOfficialFiveHour || useOfficialWeekly else { return estimated }
-
-        let official = readingBackedState(providerId: "claude-code", settings: settings, now: now,
-                                          lastEvent: lastEvent, burn: burn)
-        let fiveHour = useOfficialFiveHour ? official.fiveHour : estimated.fiveHour
-        let weekly = useOfficialWeekly ? official.weekly : estimated.weekly
-        let lastOfficialReading = [
-            useOfficialFiveHour ? provider?.primary?.observedAt : nil,
-            useOfficialWeekly ? provider?.secondary?.observedAt : nil
-        ].compactMap { $0 }.max()
-        let warning = deriveWarning(fiveHour: fiveHour, weekly: weekly, settings: settings,
-                                    lastEventAt: lastEvent?.timestamp,
-                                    lastReadingAt: lastOfficialReading ?? estimated.lastReadingAt,
-                                    now: now)
-        return ProviderLimitState(
-            providerId: "claude-code",
-            fiveHour: fiveHour,
-            weekly: weekly,
-            burnRateTokensPerHour: burn,
-            projectedExhaustionAt: useOfficialFiveHour ? official.projectedExhaustionAt : estimated.projectedExhaustionAt,
-            lastEventAt: lastEvent?.timestamp,
-            lastReadingAt: lastOfficialReading ?? estimated.lastReadingAt,
-            warning: warning,
-            planType: official.planType,
-            lastSourceDescription: official.lastSourceDescription ?? estimated.lastSourceDescription,
-            fiveHourOfficial: fiveHourOfficial,
-            weeklyOfficial: weeklyOfficial
-        )
+        let fiveUsable = hasUsableWindow(provider?.primary, now: now, lastEventAt: lastEvent?.timestamp)
+        let weeklyUsable = hasUsableWindow(provider?.secondary, now: now, lastEventAt: lastEvent?.timestamp)
+        var state = readingBackedState(providerId: "claude-code", settings: settings, now: now,
+                                       lastEvent: lastEvent, burn: burn)
+        if !fiveUsable {
+            state.fiveHour = LimitWindowState(windowMinutes: 300, confidence: .unknown)
+            state.projectedExhaustionAt = nil
+        }
+        if !weeklyUsable { state.weekly = LimitWindowState(windowMinutes: 10080, confidence: .unknown) }
+        state.fiveHourOfficial = Self.officialStatus(persisted: provider?.primary != nil, usable: fiveUsable)
+        state.weeklyOfficial = Self.officialStatus(persisted: provider?.secondary != nil, usable: weeklyUsable)
+        state.lastReadingAt = [fiveUsable ? provider?.primary?.observedAt : nil,
+                               weeklyUsable ? provider?.secondary?.observedAt : nil].compactMap { $0 }.max()
+        state.warning = deriveWarning(fiveHour: state.fiveHour, weekly: state.weekly, settings: settings,
+                                      lastEventAt: lastEvent?.timestamp, lastReadingAt: state.lastReadingAt, now: now)
+        return state
     }
 
     /// persisted && usable → usable;persisted && !usable → expiredUnusable;!persisted → absent。
@@ -962,127 +817,6 @@ public final class LimitEngine {
               last.at.timeIntervalSince(first.at) >= 900, last.percent > first.percent else { return nil }
         let hours = last.at.timeIntervalSince(first.at) / 3600
         return (last.percent - first.percent) / hours
-    }
-
-    // MARK: - Claude 5 小時區塊估算(帳本推導)
-
-    /// 區塊規則:第一個事件所在整點開窗,5 小時後關窗;窗外的下一個事件開新窗。
-    /// 單一演算法(FiveHourBlockAccumulator)、兩個入口:array 版保留歷史簽名與防禦性排序
-    ///(測試/任意輸入);ledger 串流版免 materialize(RAM P0 2026-09-02:兩個 production
-    /// 呼叫點原本每 tick 各複製 trailing-8d 上萬筆子陣列,純為餵本函式)。
-    public static func fiveHourBlock(events: [UsageEvent], now: Date) -> (start: Date, end: Date, tokens: Int)? {
-        var acc = FiveHourBlockAccumulator()
-        for e in events.sorted(by: { $0.timestamp < $1.timestamp }) { acc.add(e) }
-        return acc.result(now: now)
-    }
-
-    /// 免複製串流入口:走訪 ledger 的排序 COW 快照(events 依 timestamp 升冪是 indexRange
-    /// 的既有前提,故不需重排),不建中間陣列;與 array 版共用同一 accumulator,勿分岔。
-    public static func fiveHourBlock(ledger: UsageLedger, interval: DateInterval,
-                                     providerId: String, now: Date) -> (start: Date, end: Date, tokens: Int)? {
-        var acc = FiveHourBlockAccumulator()
-        ledger.forEachEvent(in: interval, providerId: providerId) { acc.add($0) }
-        return acc.result(now: now)
-    }
-
-    /// fiveHourBlock 的逐事件核心(輸入必須已按 timestamp 升冪;零事件 → result nil,
-    /// 等價於舊版的 isEmpty guard)。
-    private struct FiveHourBlockAccumulator {
-        private var blockStart: Date?
-        private var blockEnd = Date.distantPast
-        private var tokens = 0
-
-        mutating func add(_ e: UsageEvent) {
-            if e.timestamp >= blockEnd {
-                let cal = Calendar.current
-                var comps = cal.dateComponents([.year, .month, .day, .hour], from: e.timestamp)
-                comps.minute = 0; comps.second = 0
-                blockStart = cal.date(from: comps) ?? e.timestamp
-                blockEnd = blockStart!.addingTimeInterval(5 * 3600)
-                tokens = 0
-            }
-            tokens += e.tokens.total
-        }
-
-        func result(now: Date) -> (start: Date, end: Date, tokens: Int)? {
-            guard let start = blockStart, now < blockEnd else { return nil }
-            return (start, blockEnd, tokens)
-        }
-    }
-
-    private func claudeState(ledger: UsageLedger, settings: CoreSettings, now: Date,
-                             lastEvent: UsageEvent?, burn: Double) -> ProviderLimitState {
-        let block = Self.fiveHourBlock(ledger: ledger, interval: .trailing(days: 8, now: now),
-                                       providerId: "claude-code", now: now)   // RAM P0:免 12k 複本
-        let weeklyTokens = ledger.totals(in: .trailing(days: 7, now: now), providerId: "claude-code").total
-
-        func percent(_ tokens: Int, budget: Int?) -> Double? {
-            guard let budget, budget > 0 else { return nil }
-            return Double(tokens) / Double(budget) * 100
-        }
-
-        // idle = 本週有活動,但當前無 active 5h 區塊(區別於「從未使用」)。採 weekly(7d)資格窗
-        // 而非 block 計算用的 8d,避免 7d23h→8d01h 的武斷斷崖(cross-model round-2)。
-        let fiveIdle = (block == nil) && weeklyTokens > 0
-        let fiveHour: LimitWindowState
-        if let block {
-            fiveHour = LimitWindowState(
-                usedPercent: percent(block.tokens, budget: settings.claudeFiveHourTokenBudget),
-                usedTokens: block.tokens,
-                budgetTokens: settings.claudeFiveHourTokenBudget,
-                resetAt: block.end,
-                windowMinutes: 300,
-                confidence: settings.claudeFiveHourTokenBudget != nil ? .estimated : .unknown
-            )
-        } else {
-            // 無 active block:idle(本週有活動)或無資料(從未使用)。一律**不給百分比**——
-            // 即使設了 budget,percent(0,budget)=0 會被面板誤 render 成「0% 安全餘量」(cross-model
-            // round-2 的 fail-closed:漏檢只退成「—」,不造假)。usedTokens 僅 idle 給 0(誠實),
-            // 從未使用給 nil(無資料)。
-            fiveHour = LimitWindowState(
-                usedPercent: nil,
-                usedTokens: fiveIdle ? 0 : nil,
-                budgetTokens: settings.claudeFiveHourTokenBudget,
-                resetAt: nil,
-                windowMinutes: 300,
-                confidence: fiveIdle ? .estimated : .unknown,
-                idle: fiveIdle
-            )
-        }
-        // weekly 同樣不造假:本週零用量 → 百分比 nil(非 0%);usedTokens 保留(rolling 7-day 誠實計數)。
-        let weekly = LimitWindowState(
-            usedPercent: weeklyTokens > 0 ? percent(weeklyTokens, budget: settings.claudeWeeklyTokenBudget) : nil,
-            usedTokens: weeklyTokens,
-            budgetTokens: settings.claudeWeeklyTokenBudget,
-            resetAt: nil, // 帳本無法得知官方週重置點;顯示為 rolling 7-day 估算
-            windowMinutes: 10080,
-            confidence: settings.claudeWeeklyTokenBudget != nil ? .estimated : .unknown
-        )
-
-        // 投影只在有 active block 時計算:idle 後首小時的殘留 burn 不得產生「exhausts at …」(round-2)。
-        var projected: Date?
-        if let block, let budget = settings.claudeFiveHourTokenBudget, burn > 1000 {
-            let remaining = Double(budget - block.tokens)
-            if remaining > 0 { projected = now.addingTimeInterval(remaining / burn * 3600) }
-            else if block.tokens >= budget { projected = now }
-        }
-
-        let warning = deriveWarning(fiveHour: fiveHour, weekly: weekly, settings: settings,
-                                    lastEventAt: lastEvent?.timestamp, lastReadingAt: lastEvent?.timestamp, now: now)
-        return ProviderLimitState(
-            providerId: "claude-code",
-            fiveHour: fiveHour,
-            weekly: weekly,
-            burnRateTokensPerHour: burn,
-            projectedExhaustionAt: projected,
-            lastEventAt: lastEvent?.timestamp,
-            lastReadingAt: lastEvent?.timestamp,
-            warning: warning,
-            // plan 標籤與 statusline 窗口可用性無關(plan-only reading 落地於 store):
-            // 官方讀值失效退回預算估算時,chip 不得消失。
-            planType: store["claude-code"]?.planType,
-            lastSourceDescription: lastEvent.map { "\($0.sourceKind) event at \(LocalTime.format($0.timestamp))" }
-        )
     }
 
     private func deriveWarning(fiveHour: LimitWindowState, weekly: LimitWindowState, settings: CoreSettings,

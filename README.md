@@ -2,7 +2,7 @@
 
 # 🐾 AI Pet Usage
 
-**A macOS desktop pet that reacts to AI usage — quota, token burn, cost, and work rhythm.**
+**A light macOS menu-bar monitor for AI usage — limits, tokens, cost, and history.**
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
 ![Swift 5](https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white)
@@ -11,34 +11,26 @@
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 ![status](https://img.shields.io/badge/status-ACTIVE-7aa2ff)
 
-Your AI usage becomes a living companion — no dashboards to open, no commands to run.
+Your limits at a glance in the menu bar — no dashboards to open, no commands to run.
 
 **English** · [繁體中文](README.zh-Hant.md)
 
 </div>
 
-```text
-  /\_/\        tokens today   ▓▓▓▓▓▓▓░░░  68%
- ( o.o )       burn rate      steady · mood: focused
-  > ^ <        next reset     in 2h 14m
-```
-
-**Implemented and running.** A SwiftUI/AppKit menu-bar app with a floating pixel pet, built from scratch. The repo contains the working app (SwiftPM, [`Sources/`](Sources)) plus the docs that matter most: exactly which local files are read and why ([`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md)) and where the project is headed ([`ROADMAP.md`](ROADMAP.md)).
+**Implemented and running.** A SwiftUI/AppKit menu-bar app, built from scratch. The repo contains the working app (SwiftPM, [`Sources/`](Sources)) plus the docs that matter most: exactly which local files are read and why ([`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md)) and where the project is headed ([`ROADMAP.md`](ROADMAP.md)).
 
 ## ✨ Highlights
 
-- 🍎 **Native macOS** — SwiftUI + AppKit menu-bar app with a floating pixel-pet panel.
+- 🍎 **Native macOS** — SwiftUI + AppKit menu-bar app.
 - 📊 **Three pages, not one crowded dashboard** — Today, Limits, and Projects, plus a Trends view with usage heatmap and streaks.
 - 🔌 **Provider adapters** — Codex and Claude Code (with official 5h/weekly limits); **Cursor IDE** and Grok Code enabled by default (token usage from local logs; no subscription-% limits from the IDE for Cursor or Grok); **Agy** (off by default — Settings → Providers; per-turn tokens from `~/.gemini/antigravity-cli/brain` transcripts); **OpenCode** (off by default — Settings → Providers; token usage + opencode-reported cost per project/model from its local SQLite, read strictly read-only with a runtime column allowlist).
-- 💳 **OpenRouter credits (opt-in, off by default)** — running opencode on OpenRouter prepaid credits? Turn on Settings → Providers → OpenRouter credits to see your remaining balance (with a bar and its age) in the menu-bar dropdown and the pet's bubble. Reads only opencode's stored key, talks only to openrouter.ai, persists nothing — details in [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md).
+- 💳 **OpenRouter credits (opt-in, off by default)** — running opencode on OpenRouter prepaid credits? Turn on Settings → Providers → OpenRouter credits to see your remaining balance (with a bar and its age) in the menu-bar dropdown. Reads only opencode's stored key, talks only to openrouter.ai, persists nothing — details in [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md).
 - 🧮 **Local ledger + limit engine** — quota, reset windows, token burn rate, and per-model costs from a pricing registry that is sourced & dated per entry.
-- 🐕 **Feeding/XP loop and mood engine** — the pet reacts to signals such as quota remaining, burn rate, stale data, focus sessions, and usage milestones.
 - 📄 **Offline HTML report export** — a local, offline-readable snapshot of Today, Limits, Projects, pricing assumptions, and data-quality notes.
 - 🖥️ **macOS desktop widget** — small, medium, and large sizes showing each provider's 5h and weekly limits. A weekly value older than 30 minutes (Claude, Antigravity, Cursor) is drawn dimmed and VoiceOver reads its age ("as of 10h ago"), the same as the menu bar. Signing and install notes: [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md).
 - 👀 **Live updates & scheduled exports** — FSEvents file-watching keeps data fresh; report export can run on a schedule.
-- 🪶 **Monitor-only (low RAM) mode** — Settings → General: the floating pet window and animations are never created, and the feeding/XP engine is only instantiated in full-pet mode (switching to monitor-only releases it); usage tracking, menu bar, pages, notifications, and export keep working.
 - 🎨 **Appearance** — Settings → General: System / Light / Dark, font style (System, Rounded, Serif, Monospaced) and text size, dashboard text color (System, High contrast, or custom main/secondary colors), and menu-bar badge options — label style (short codes, short names, or full names), text color (match menu bar, light, dark, or custom), and an optional per-provider badge label.
-- ⌨️ **Headless `aipet` CLI** — status, reports, and sprite export from the terminal.
+- ⌨️ **Headless `aipet` CLI** — status and reports from the terminal.
 
 ## 📦 Install (beta)
 
@@ -84,51 +76,9 @@ open "dist/AI Pet Usage.app"
 - The app lives in the menu bar; enable **launch at login** in Settings if you want it always on. It can **check GitHub for updates** (opt-in — Settings → General → *Automatically check for updates*; a version check only, no usage data is sent), or check on demand from the menu bar.
 - Developer ID–signed/notarized downloads are planned (see [`ROADMAP.md`](ROADMAP.md)).
 
-### Claude Code official limits (optional statusline hook)
+### Claude Code limits
 
-Claude Code pipes its official rate limits (the real 5-hour / weekly `used_percentage`) into whatever `statusLine` command you configure. If a hook saves that payload locally, the app shows **provider-reported** limits — no manual token budget needed.
-
-**Easiest: one command.** The `aipet` CLI ships inside the app bundle and installs everything (writes the bundled hook, backs up `settings.json` first, and — if your `statusLine` already points at a **script file** — wraps that script untouched):
-
-```bash
-"/Applications/AI Pet Usage.app/Contents/MacOS/aipet" install-hook          # Homebrew / zip install
-.build/debug/aipet install-hook                                             # built from source
-```
-
-Add `--dry-run` to preview without writing. If your existing `statusLine` is a **compound command** (with pipes/arguments) rather than a single script path, it won't guess — it refuses with guidance and leaves everything unchanged, so you can wrap it manually (see below). It also refuses (changing nothing) on symlinked/dotfiles-managed settings, non-`command` statusLine types, and unmanaged hook references, and prints the revert line after installing.
-
-**Hook path moved or deleted?** If your `statusLine.command` still points at a `claude-statusline-hook.sh` in an old location (for example a clone you moved or deleted), install-hook refuses and changes nothing. It only manages the exact command it writes for its current hook and cannot prove who wrote anything else, so it never rewrites another command that mentions the hook. To recover: save your current `statusLine.command` somewhere (rollback = paste it back), then edit `settings.json` yourself — if the old command wrapped a statusline of your own (`--wrap …`), set `statusLine.command` back to your own script; otherwise remove the `statusLine` block. Then re-run `install-hook` (`--dry-run` previews first). If the command is a manual install or a wrapper you set up on purpose and it still works, keep it.
-
-**Manual alternative** — the same hook lives in the repo at [`Scripts/claude-statusline-hook.sh`](Scripts/claude-statusline-hook.sh) (not in the app bundle — Homebrew users: clone the repo or grab the file from the source zip of a release).
-
-Fresh install (you don't have a custom statusline yet) — add to `~/.claude/settings.json`:
-
-```json
-"statusLine": {"type": "command", "command": "/bin/bash /path/to/ai-pet-usage/Scripts/claude-statusline-hook.sh"}
-```
-
-**Already have a custom statusline?** Use wrapper mode — your script is **never modified**, and its stdin (the exact original JSON bytes), stdout, stderr, and exit code all pass through untouched:
-
-1. Open `~/.claude/settings.json`, find your current `statusLine.command`, and save that string somewhere (rollback = paste it back).
-2. Replace it with the hook wrapping your command:
-
-```json
-"statusLine": {"type": "command", "command": "/bin/bash /path/to/ai-pet-usage/Scripts/claude-statusline-hook.sh --wrap /Users/you/.claude/statusline-command.sh"}
-```
-
-- The wrap target must be **executable**; for a plain shell script without the executable bit, use `--wrap /bin/bash -- /path/to/script.sh`.
-- Extra arguments go after `--`, one per argument (`--wrap /path/to/cmd -- --compact`); compound shell command strings are not accepted.
-- What gets persisted is a **frozen allowlist only** — this exact shape, nothing else (session ids, transcript paths, cwd, and any unknown fields are dropped at every level):
-
-```json
-{"schema_version": 1, "captured_at": "<UTC ISO8601>",
- "model": {"id": "...", "display_name": "..."},
- "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": 1789000000},
-                 "seven_day":  {"used_percentage": 81, "resets_at": 1789400000}}}
-```
-
-- The hook makes **no network requests**; the file stays under `~/Library/Application Support/AIPetUsage/`. A payload without usable `rate_limits` never overwrites the last good file; staleness is judged by the app from the file's mtime.
-- Alternative: any other tool that already saves the payload to `~/.claude/usage-status.json` works too — then you don't need this hook at all.
+Nothing to set up. When the Claude Code provider is on and the `claude` CLI is installed, the app runs `claude /usage` in a hidden terminal at most every 5 minutes and shows the 5-hour, weekly and per-model percentages it prints. Without a current reading there is no percentage; the app never guesses one from token counts. If you installed the statusline hook of an earlier version (`claude-statusline-hook.sh`), set `statusLine` in `~/.claude/settings.json` back to your own command, or remove it: this version no longer ships or reads it.
 
 ## 🚀 Build & run
 
@@ -139,7 +89,6 @@ Scripts/build-app.sh                     # produce dist/AI Pet Usage.app
 open "dist/AI Pet Usage.app"
 
 .build/debug/aipet status                # headless status (CLI)
-.build/debug/aipet sprites               # export pixel-pet contact sheets → dist/sprite-preview/
 .build/debug/aipet report --out r.html   # headless HTML export
 ```
 
@@ -158,8 +107,7 @@ This machine's CommandLineTools installation has two version-mismatch defects (a
 | Path | What lives there |
 | --- | --- |
 | [`Sources/UsageCore`](Sources/UsageCore) | Provider adapters, ledger, limit engine, pricing, HTML report — no UI dependencies, so the parser logic can be reused by a CLI or Tauri build later. Model prices live in [`model-prices.json`](Sources/UsageCore/Resources/model-prices.json) (sourced & dated per entry; see [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md)). |
-| [`Sources/PetCore`](Sources/PetCore) | Feeding/XP engine and mood engine — consumes only normalized `UsageCore` state. |
-| [`Sources/AIPetUsage`](Sources/AIPetUsage) | The macOS app: menu bar, floating pet panel, the three pages, settings. |
+| [`Sources/AIPetUsage`](Sources/AIPetUsage) | The macOS app: menu bar, the pages, settings. |
 | [`Sources/aipet`](Sources/aipet) | Headless CLI for verification and scripting. |
 | [`Sources/usagecore-tests`](Sources/usagecore-tests) | Test suite with synthetic fixtures. |
 | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | Exactly which local files are read, and why. |
@@ -167,10 +115,10 @@ This machine's CommandLineTools installation has two version-mismatch defects (a
 ## 🛡️ Privacy — local-first by default
 
 - ✅ Reads only known local usage files or user-configured paths.
-- 🚫 Does not upload usage data. The app itself makes four kinds of optional network check, and none sends usage data: the GitHub update check (automatic checking is off by default; you can also check manually at any time — Settings → General), and the OpenRouter credits, Grok quota and Cursor plan-usage checks (opt-in, off by default — Settings → Providers). Separately, when Codex is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local `codex app-server` helper to read your Codex limits; when Claude Code is enabled (the default) and its limit reading is stale, it runs `claude /usage` in a hidden terminal (a short Claude Code session, including your hooks); and — only if you turn them on — it runs `colab usage` and `agy -p /usage`. The full per-integration boundary is in `docs/DATA_BOUNDARY.md`.
+- 🚫 Does not upload usage data. The app itself makes four kinds of optional network check, and none sends usage data: the GitHub update check (automatic checking is off by default; you can also check manually at any time — Settings → General), and the OpenRouter credits, Grok quota and Cursor plan-usage checks (opt-in, off by default — Settings → Providers). Separately, when Codex is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local `codex app-server` helper to read your Codex limits; when Claude Code is enabled (the default) and its limit reading is stale, it runs `claude /usage` in a hidden terminal (a short Claude Code session, including your hooks and statusline command); and — only if you turn them on — it runs `colab usage` and `agy -p /usage`. The full per-integration boundary is in `docs/DATA_BOUNDARY.md`.
 - 🚫 Does not require account credentials — no app account, no login. (The optional OpenRouter, Grok and Cursor checks reuse a credential the CLI or IDE already stored — or, for Cursor, a bearer file you choose to maintain or the `CURSOR_ACCESS_TOKEN` environment variable — only as a request header; the app has no sign-in of its own.)
 - 💬 macOS may ask for notification permission when the app starts (notifications are on by default); you can turn notifications off in Settings → General.
-- 🧩 Provider adapters stay isolated, so data-source changes do not affect the pet engine.
+- 🧩 Provider adapters stay isolated, so data-source changes do not affect the rest of the app.
 
 See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA_BOUNDARY.md`](docs/DATA_BOUNDARY.md) for the per-data-class checklist of where each thing can (and can't) go.
 
@@ -184,12 +132,7 @@ The app and the `aipet` CLI share `~/Library/Application Support/AIPetUsage/`. T
 
 ## 🧭 Product direction
 
-The app combines two ideas:
-
-1. A lightweight **desktop pet** with engagement mechanics.
-2. A **local-first AI usage monitor** for tools such as Codex, Claude Code, Antigravity, Grok Code, and later OpenCode.
-
-The pet makes usage state visible without requiring the user to open dashboards or run commands, reacting to useful signals such as quota remaining, reset windows, token burn rate, stale data, focus sessions, and usage milestones.
+A **local-first AI usage monitor** for tools such as Codex, Claude Code, Antigravity, Grok Code, Cursor and OpenCode: limits, reset times, token burn and cost are visible without opening a dashboard or running a command.
 
 The product deliberately avoids a crowded single-page dashboard: usage is separated into the three pages (Today, Limits, Projects), and the HTML report export is part of the product scope as a local, offline-readable snapshot of the same data.
 
@@ -197,9 +140,9 @@ The product deliberately avoids a crowded single-page dashboard: usage is separa
 
 macOS-first; Windows and Linux are planned as the next platform step after the macOS MVP is stable.
 
-- **SwiftUI + AppKit** for the desktop shell, floating pet window, menu bar, notifications, and launch-at-login.
+- **SwiftUI + AppKit** for the windows, menu bar, notifications, and launch-at-login.
 - **A separate usage core** with provider adapters, so the parser logic can later be reused by a Tauri or CLI version.
-- **Local JSON or SQLite storage** for settings, achievements, and daily summaries.
+- **Local JSON or SQLite storage** for settings and usage history.
 
 Provider priority: **v1 core** — Codex and Claude Code · **shipped, limited data** — Grok Code (enabled by default; token usage + plan tier; this app does not yet ingest Grok's official limits) · **research** — Antigravity, if a reliable local data source appears · **v2** — OpenCode.
 
@@ -216,6 +159,6 @@ Provider priority: **v1 core** — Codex and Claude Code · **shipped, limited d
 
 Copyright (C) 2026 F-e-u-e-r
 
-This project is licensed under the [GNU AGPL-3.0-only](LICENSE). All code and pixel art (the dog, cat, and bird string-grid sprites) are original to this repository and carry the same license.
+This project is licensed under the [GNU AGPL-3.0-only](LICENSE). All code is original to this repository and carries the same license.
 
 The app reads local data files produced by third-party tools (Claude Code, Codex, and Grok CLI session logs and status files). Reading them does not change their respective ownership or terms, and this project never redistributes their contents — everything stays on your machine (see [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md)).

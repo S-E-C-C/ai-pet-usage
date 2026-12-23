@@ -2,6 +2,15 @@ import Foundation
 @testable import UsageCore
 
 final class HuntPricingTests: XCTestCase {
+    func testDayKeyIsZeroPaddedLocalDay() {
+        var cal = Calendar(identifier: .gregorian)
+        let date = ISO8601.parse("2026-01-04T23:30:00Z")!
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        XCTAssertEqual(PricingRegistry.dayKey(for: date, calendar: cal), "2026-01-04")
+        cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        XCTAssertEqual(PricingRegistry.dayKey(for: date, calendar: cal), "2026-01-05")
+    }
+
     func testUserOverridePreservesWildcardRatesAndExactModelId() {
         let wildcard = ModelPrice(
             providerId: "claude-code", modelId: "claude-opus-4-6*", displayName: "wildcard",

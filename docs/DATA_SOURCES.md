@@ -52,18 +52,9 @@ Deduplication key is `message.id + requestId` (streaming rewrites the same messa
 declares only the metadata and usage fields listed above (`message.id`/`message.model`/`message.usage`,
 `requestId`, `cwd`, `timestamp`, `uuid`). Prompts, assistant/tool message content, attachments, and
 file-history snapshots are **not decoded into retained objects, written to the ledger, or included in
-reports/diagnostics.**
+reports.**
 
-**Official Claude Code limits (preferred source).** Claude Code feeds its statusline command a JSON payload that includes `rate_limits` — the official `five_hour` / `seven_day` `used_percentage` and `resets_at` (unix). Any statusline hook that saves this payload to disk gives the app provider-reported limits (confidence: high), exactly like Codex. The adapter checks:
-
-- `~/Library/Application Support/AIPetUsage/claude-statusline.json` — written by this repo's own hook, `Scripts/claude-statusline-hook.sh` (install via `settings.json → statusLine`; see the README's "Claude Code official limits" section). The hook persists a **frozen allowlist only**: `{"schema_version":1,"captured_at":"<UTC ISO8601>","model":{"id","display_name"},"rate_limits":{"five_hour":{"used_percentage","resets_at"},"seven_day":{…}}}` — everything else in the payload (session id, transcript path, cwd, unknown fields at any level) is discarded, and a payload without a usable window never overwrites the last good file (staleness decays via mtime, below). Users with an existing custom statusline keep it intact via wrapper mode (`--wrap /path/to/their-command`): the hook lands the same file, then forwards the original stdin/stdout/stderr/exit code to their command untouched.
-- `~/.claude/usage-status.json` — the same payload as saved by other statusline tools
-
-When several statusline files exist, the 5-hour and weekly windows are each taken from the file with the freshest `mtime` that carries that window, and each window keeps its own source file's observation time (a stale file can never borrow freshness from an active one).
-
-**Fable / model-scoped weekly limits.** When Claude Code includes `rate_limits.model_scoped` or `rate_limits.seven_day_overage_included` in the statusline payload, the hook also persists a narrowed `model_scoped` array (display name, `used_percentage`, optional `resets_at` only). The Limits tab shows these under **Model-scoped weekly** (e.g. **Fable weekly**). Token usage for `claude-fable-*` models is already attributed from session JSONL and priced when a curated row exists in `model-prices.json`. Older Claude Code builds may omit `model_scoped` from stdin — only account-level 5h/weekly limits appear until an upgrade exposes the extra fields.
-
-**Fallback estimation.** Without a statusline payload, session logs contain only token counts, so the app estimates the 5-hour window with the standard block rule (first event floors to the hour, window = start + 5h) and shows a percent only when the user sets a token budget in Settings → Limits. Weekly is a rolling 7-day sum. Estimated values are always labelled `estimated`.
+**Claude Code limits.** Session logs carry no limits, so the app asks the CLI: when the newest reading is at least 5 minutes old it runs `claude /usage` in a hidden terminal (at most every 5 minutes) and saves the percentages and reset times it prints to `claude-usage-probe.json` in the app's data folder. That file is the only source of Claude limits. It holds the 5-hour and weekly windows and any per-model weekly window (e.g. **Fable weekly**), each with the time it was read. See `docs/DATA_BOUNDARY.md`, "Local helpers". When a window has no usable reading its percentage is blank; the app does not estimate one from token counts.
 
 ## Grok Code (`providerId: grok-code`)
 
@@ -262,7 +253,7 @@ notifications, reports, or the CLI.
 
 **What is shown, and how honestly**
 
-- The dropdown panel row and pet-bubble lines show the **derived** remaining balance
+- The dropdown panel row shows the **derived** remaining balance
   (`total_credits − total_usage`) with its age. It is presented as *calculated from OpenRouter-reported
   totals* — the app never labels the derived number "official". Overspend shows as a real negative
   ("over by $0.12"), never a fake `$0.00`; an account with no prepaid credits shows a fixed
@@ -271,7 +262,7 @@ notifications, reports, or the CLI.
   expire) clears the balance entirely. All error text comes from a **closed vocabulary** — raw error or
   response text is never rendered.
 - **Nothing is persisted**: the snapshot lives in memory only; disabling the toggle (or quitting) discards
-  it. Credit figures never appear in HTML reports, `aipet diag`, the CLI, or any export.
+  it. Credit figures never appear in HTML reports, the CLI, or any export.
 
 ## Limit calculation policy
 
@@ -281,8 +272,8 @@ Policy:
 - Within one active window, a usage percent never goes **down** because an older/stale source event appeared. A single newer-but-lower reading does not lower it either.
 - **Temporal mutation authority (#49 I2, 2026-08-13 — supersedes the earlier unconditional same-window max).** Once a window has a committed observation at time `T`, any observation with `observedAt <= T` (equal included — no max tie-break) cannot mutate the committed value in any direction. Timestamps are the single mutation authority; this is what makes replay after a crash/watermark loss idempotent (no re-raised values, no duplicate threshold transitions). An explicit **Full Reindex** is the rebuild authorization and is exempt.
 - A percent may drop only through three channels: (a) the window rolls over (resets_at changes); (b) an explicit **Full Reindex**; or (c) **two consecutive newer official readings** — strictly increasing observation times, each more than 0.5pt below the stored value (e.g. after a plan upgrade or a backend recompute). Channels (b) and (c) are labelled `corrected` in the UI, reports, and CLI for 24 hours after the correction, then the label clears on its own.
-- Expired windows (resets_at in the past) display as recovered (0%, confidence `estimated`) until fresh data arrives — **except the Claude Code 5-hour window**: once its `resets_at` has passed (or, with no `resets_at`, once the reading is older than 5 hours) the official value is treated as unusable and the 5-hour % shows as unknown (or the token-budget estimate, if one is configured). The ledger cannot see usage that shares the same quota outside Claude Code's JSONL logs, and Claude Code desktop (Code tab) sessions do not invoke the statusline hook, so "recovered 0%" would be invented.
-- Claude Code statusline readings are timed by the hook's `captured_at` (file mtime only as a fallback). Weekly and model-scoped (e.g. Fable) values older than 30 minutes keep their value but are labelled with their age ("as of 10h ago"). Model-scoped entries the hook carries over from a previous payload keep their own original `observed_at`.
+- Expired windows (resets_at in the past) display as recovered (0%, confidence `estimated`) until fresh data arrives — **except the Claude Code 5-hour window**: once its `resets_at` has passed (or, with no `resets_at`, once the reading is older than 5 hours) the official value is treated as unusable and the 5-hour % shows as unknown. The ledger cannot see usage that shares the same quota outside Claude Code's JSONL logs, so "recovered 0%" would be invented.
+- Claude Code readings are timed by their `captured_at` (file mtime only as a fallback). Weekly and model-scoped (e.g. Fable) values older than 30 minutes keep their value but are labelled with their age ("as of 10h ago").
 
 ## Local storage
 
@@ -295,7 +286,6 @@ Most app-owned data lives in `~/Library/Application Support/AIPetUsage/`:
 | `limits-state.json` | folded rate-limit windows (monotonic guard state) + plan/tier labels |
 | `pricing-overrides.json` | user model-price overrides (highest precedence) |
 | `settings.json` | app settings (`core` section is shared with the CLI) |
-| `pet-state.json` | fullness / XP / feeding state |
 | `refresh.lock` | flock file serializing app↔CLI write phases |
 
 **Local paths persist on disk (but are redacted in what you share).** A ledger event's `projectId` is the
@@ -304,7 +294,7 @@ event also records its `sourcePath` (the log file it was read from). `scan-state
 **full log-file paths** it has scanned and may hold parse context such as the last `cwd`. These are used
 only for stable grouping / incremental resume. The UI and HTML reports display only **redacted project
 names** (basename), never the full path — but the raw `ledger.jsonl` / `scan-state.json` on disk do contain
-paths, so **sharing those files is not as safe as sharing an HTML report or `aipet diag`.**
+paths, so **sharing those files is not as safe as sharing an HTML report.**
 
 **Not all state is in that folder.** Update-check preferences (auto-check toggle, last-check time, skipped
 version) live in macOS **UserDefaults**; the optional scheduled export writes a **LaunchAgent** under
@@ -339,4 +329,4 @@ The report is a **sink-side fail-closed** artifact: project names are reduced to
 path-shaped or missing name is redacted, never emitted as a full path), and data-quality notes are emitted
 as **closed-vocabulary** messages (raw parser-error text is never rendered). Reports contain project
 **names**, aggregate token counts, costs, model IDs, limit percentages / reset times / confidence, activity
-timeline + streak, and an optional pet summary — but never full local paths, prompts, or message contents.
+and timeline + streak — but never full local paths, prompts, or message contents.

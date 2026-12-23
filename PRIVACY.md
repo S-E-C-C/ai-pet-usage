@@ -1,7 +1,7 @@
 # Privacy
 
 AI Pet Usage is a **local-first** macOS menu-bar app. It reads AI-coding-CLI usage logs that are already on
-your Mac and shows quota / cost / activity, with a desktop pet. This document is the plain-language version
+your Mac and shows quota / cost / activity. This document is the plain-language version
 of the boundary; [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) is the exact, file-by-file source of truth
 and [`docs/DATA_BOUNDARY.md`](docs/DATA_BOUNDARY.md) is a per-data-class checklist of where each thing can go.
 
@@ -27,8 +27,7 @@ Read-only, from the documented locations only (full list in `docs/DATA_SOURCES.m
 counts**, model IDs, project paths (cwd), timestamps, and — where the provider exposes them locally —
 official **rate-limit percentages** and reset times. It also reads a few narrow labels: your Claude
 subscription **plan** (two keys from `~/.claude.json`) and Codex **plan** (a `plan_type` field on its
-rate-limit line), the Grok **tier** label (one field from a billing log line), and the Claude **statusline**
-payload if a hook saves it locally. Claude session lines are parsed through a **narrow decoder** that
+rate-limit line), and the Grok **tier** label (one field from a billing log line). Claude session lines are parsed through a **narrow decoder** that
 declares only those fields — message content is not among them. If you enable the optional OpenRouter
 credits monitor (below), it additionally reads **one** API key from opencode's `auth.json` — used only as
 the request's `Authorization` header, never stored or shown.
@@ -44,15 +43,11 @@ the request's `Authorization` header, never stored or shown.
   or message content. Its remaining text fields — model IDs and pricing-source labels — are provider/curated
   values shown after a defensive absolute-path scrub (a path-shaped model ID is reduced to its basename; a
   pricing label containing an absolute path collapses to a fixed placeholder); token counts and limit
-  percentages are numbers. The `aipet diag`
-  diagnostic goes
-  further: it is **closed-vocabulary** (status codes, counts, bucketed ages) with **no project names,
-  prompts, or real local paths** — its source labels are fixed canonical names like `~/.codex/sessions`,
-  never your actual paths — built to be pasteable into a bug report. (Note: `aipet status` / `aipet sources`
+  percentages are numbers. (`aipet status` / `aipet sources`
   suppress raw paths and raw error text by default — a custom log location prints as
   `custom root (details hidden)`, errors as a fixed line, `--full` opts back into the raw text for local
-  debugging — but they still show project basenames, plan labels and exact times, so they are convenience
-  output, not hardened share artifacts. Prefer `aipet diag` or an HTML report when sharing.)
+  debugging — but they still show project basenames, plan labels and exact times, so prefer an HTML report
+  when sharing.)
 
 ## The network checks (four, each optional — none sends usage data)
 
@@ -99,7 +94,7 @@ The app itself contacts the network only for these checks — the automatic ones
 
 When the Codex provider is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local helper (`codex app-server`) at most about once a minute to read your official Codex rate limits. From its reply the app keeps only the 5-hour and weekly limit percentages, the window lengths that tell those two apart, their reset times, and a sanitized plan label, stored with your other limit readings. The helper is a program from your installed Codex CLI, not part of this app; this document does not describe the helper's own behavior. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes.
 
-**`claude /usage`** (Claude Code limits): when the Claude Code provider is enabled (the default), the `claude` CLI is installed, and the newest Claude limit reading is at least 5 minutes old (the desktop app never calls the statusline hook), the app runs `claude /usage` in a hidden terminal, at most every 5 minutes, and reads the 5-hour, weekly and per-model percentages and reset times off the screen. Each run is a short Claude Code session: the CLI uses its own login and may contact Anthropic, your `SessionStart` and statusline hooks run, and Claude Code leaves a small session file under `~/.claude/projects/`. `/usage` is a local command, so no model request is made. The app reads no credential and saves only the percentages and reset times, in `claude-usage-probe.json` in its data folder. There is no separate switch: turning off the Claude Code provider stops it.
+**`claude /usage`** (Claude Code limits): when the Claude Code provider is enabled (the default), the `claude` CLI is installed, and the newest Claude limit reading is at least 5 minutes old, the app runs `claude /usage` in a hidden terminal, at most every 5 minutes, and reads the 5-hour, weekly and per-model percentages and reset times off the screen. Each run is a short Claude Code session: the CLI uses its own login and may contact Anthropic, your `SessionStart` hooks and any statusline command you configured run, and Claude Code leaves a small session file under `~/.claude/projects/`. `/usage` is a local command, so no model request is made. The app reads no credential and saves only the percentages and reset times, in `claude-usage-probe.json` in its data folder. There is no separate switch: turning off the Claude Code provider stops it.
 
 Only if you turn them on (both off by default, Settings → Providers), the app also runs:
 

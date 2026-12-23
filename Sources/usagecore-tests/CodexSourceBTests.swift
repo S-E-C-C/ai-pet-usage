@@ -29,7 +29,6 @@ private final class FakeCodexAdapter: ProviderAdapter, @unchecked Sendable {
     }
     func explainDataSources() -> String { "" }
     func explainRequiredPermissions() -> String { "" }
-    func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
 }
 
 /// Source A codex adapter 替身,refreshUsage **throw**(模擬 rollout 讀取失敗)→ 用於驗證
@@ -46,7 +45,6 @@ private final class ThrowingCodexAdapter: ProviderAdapter, @unchecked Sendable {
     func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) { throw Boom() }
     func explainDataSources() -> String { "" }
     func explainRequiredPermissions() -> String { "" }
-    func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
 }
 
 /// transport 替身(decode/fetch 測試用):回傳固定 result bytes 或 throw。

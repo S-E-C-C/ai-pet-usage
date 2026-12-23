@@ -154,6 +154,12 @@ public struct PricingRegistry: Sendable {
         return PricingRegistry(entries: entries)
     }
 
+    /// Local calendar day as `yyyy-MM-dd`, the `effectiveFrom` of a price the user enters today.
+    public static func dayKey(for date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+    }
+
     /// 讀取隨 app 打包的價目表(repo 的 Sources/UsageCore/Resources/*.json;
     /// generated 檔以 Scripts/update-price-list.py 重新產生)。
     /// 穩健定位 SwiftPM 資源包,不呼叫會在資源遺失時 fatalError 的 Bundle.module。

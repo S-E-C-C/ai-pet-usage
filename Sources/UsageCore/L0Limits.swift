@@ -8,7 +8,7 @@ import Foundation
 /// selection; the CLI passes `states(from:now:)`, the expansions available from on-disk state.
 public enum L0Limits {
     /// Dashboard limit states with the expansions that only need on-disk state: Antigravity `agy /usage`
-    /// buckets (`antigravity-quota.json`) and Claude model-scoped weekly windows (statusline).
+    /// buckets (`antigravity-quota.json`) and Claude model-scoped weekly windows.
     public static func states(from dashboard: DashboardState, now: Date) -> [ProviderLimitState] {
         let antigravity = AntigravityQuotaDisplay.expandLimitStates(dashboard.limitStates,
                                                                     quota: dashboard.antigravityQuota, now: now)

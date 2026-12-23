@@ -102,10 +102,6 @@ public struct AgyAdapter: ProviderAdapter {
         return ProviderAvailability(available: true, detail: "found \(root.path)", disclosure: disclosure)
     }
 
-    public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        brainRoots.prefix(1).map { DiagnosticSourceDescriptor(id: .agyBrain, url: $0) }
-    }
-
     public func explainDataSources() -> String {
         "Reads Antigravity CLI brain transcripts (transcript.jsonl) under ~/.gemini/antigravity-cli/brain — per-turn input/output tokens and cache_read deltas. Optional Settings → Antigravity official quota runs `agy -p \"/usage\" --output-format json` when enabled (may trigger agy sign-in). Workspace paths come from cache/conversation_metadata.json. Prompts and message bodies are never read."
     }

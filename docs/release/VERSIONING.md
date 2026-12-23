@@ -81,7 +81,7 @@ At runtime `AppVersionInfo` is the only reader:
   no update prompts.
 - **Display version.** For a release build it is the tag without `v` (e.g. `0.1.0-beta.1`), which differs
   for every iteration. Otherwise it is the numeric core (e.g. `0.0.0` on source builds). It is used in the
-  update dialogs, `aipet diag`, request User-Agents and the Grok kill marker.
+  update dialogs, request User-Agents and the Grok kill marker.
 
 ## GitHub Releases
 

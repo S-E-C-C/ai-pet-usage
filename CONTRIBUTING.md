@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. This is a local-first, no-upload AI-usage monitor with a desktop pet; the bar for
+Thanks for helping. This is a local-first, no-upload AI-usage monitor; the bar for
 anything touching **privacy, provider parsing, or pricing** is high. Please read the relevant section
 before opening a PR.
 
@@ -59,5 +59,5 @@ guessing (the UI shows `$X+` for unpriced usage — never a fake `$0`).
 ## Labels (triage)
 
 `bug`, `enhancement`, `documentation` · `provider/claude-code`, `provider/codex`, `provider/grok-code`,
-`provider/antigravity` · `area/privacy`, `area/pet`, `area/pricing` · `needs-redacted-fixture`,
+`provider/antigravity` · `area/privacy`, `area/pricing` · `needs-redacted-fixture`,
 `beta-blocker`.

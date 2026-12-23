@@ -270,8 +270,7 @@ final class TrustWiringTests: XCTestCase {
         }
         func explainDataSources() -> String { "mock" }
         func explainRequiredPermissions() -> String { "mock" }
-        func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
-    }
+        }
 
     private func runRefresh(_ coord: UsageCoordinator) {
         let sem = DispatchSemaphore(value: 0)

@@ -1,5 +1,4 @@
 import Foundation
-import UsageCore
 
 // Provider 識別徽章系統(UIUX spec):
 //   dot 顏色 = provider 身分,恆定不變,絕不隨用量改色;
@@ -173,17 +172,14 @@ public struct MenuBadge: Sendable, Equatable, Identifiable {
     public let displayName: String
     public let dotColor: UInt32
     public let needsOutline: Bool
-    /// 5h 滾動窗;nil = 該窗無資料 / idle(顯示 "-",不併入 no-data)。
+    /// 5h 滾動窗;nil = 該窗無資料(顯示 "-",不併入 no-data)。
     public let fiveHour: Window?
     /// weekly 滾動窗;nil = 該窗無資料(顯示 "-")。
     public let weekly: Window?
-    /// true = 該 provider 有近期活動但**兩窗皆無資料** → 顯示中性「idle」而非百分比(不丟徽章)。
-    public let idle: Bool
-
     public var id: String { providerId }
 
     public init(providerId: String, code: String, badgeLabel: String? = nil, displayName: String,
-                dotColor: UInt32, needsOutline: Bool, fiveHour: Window?, weekly: Window?, idle: Bool = false) {
+                dotColor: UInt32, needsOutline: Bool, fiveHour: Window?, weekly: Window?) {
         self.providerId = providerId
         self.code = code
         self.badgeLabel = badgeLabel ?? code
@@ -192,7 +188,6 @@ public struct MenuBadge: Sendable, Equatable, Identifiable {
         self.needsOutline = needsOutline
         self.fiveHour = fiveHour
         self.weekly = weekly
-        self.idle = idle
     }
 
     /// compact 過濾用的整體 severity:兩窗取較嚴重者(排序仍依 displayName 字母序,與此無關)。
@@ -226,10 +221,10 @@ public enum MenuBadgeBuilder {
     /// 依顯示名稱字母序穩定排序(不得依 severity 重排)、identity 色恆定、
     /// 每窗 severity 只上在該窗自己的百分比文字;compact(onlyWarnings)= **任一窗**達 warn 才顯示
     /// (否則高 weekly 會在 compact 模式消失 —— 正是本功能要防的漏報)。
-    /// 兩窗皆無資料:idle → 顯示中性「idle」徽章(compact 省略);非 idle → 略過(未偵測/無資料)。
+    /// 兩窗皆無資料 → 略過(未偵測/無資料)。
     public static func badges(
         from states: [(id: String, displayName: String?, badgeLabel: String?, fiveHour: Double?, weekly: Double?,
-                       idle: Bool, todayActivityPercent: Double?)],
+                       todayActivityPercent: Double?)],
         warn: Double, danger: Double,
         onlyWarnings: Bool = false
     ) -> [MenuBadge] {
@@ -241,7 +236,7 @@ public enum MenuBadgeBuilder {
             let brand = ProviderBrands.brand(for: st.id, displayName: st.displayName)
             let chromeLabel = MenuBadgeLabel.resolve(override: st.badgeLabel, default: brand.code)
             let weeklyOnly = LimitMeterChrome.skipsFiveHourMeter(st.id)
-            var fiveHour = weeklyOnly ? nil : window(st.fiveHour)
+            let fiveHour = weeklyOnly ? nil : window(st.fiveHour)
             let weekly = window(st.weekly)
             // 兩窗皆無資料:本機今日 token 刻度 → 5h 槽顯示 activity%;週/月-only provider 改放 weekly 槽。
             if fiveHour == nil, weekly == nil {
@@ -250,20 +245,16 @@ public enum MenuBadgeBuilder {
                                           displayName: brand.displayName,
                                           dotColor: brand.dotColor, needsOutline: brand.needsOutline,
                                           fiveHour: weeklyOnly ? nil : w,
-                                          weekly: weeklyOnly ? w : nil, idle: false)
+                                          weekly: weeklyOnly ? w : nil)
                     if onlyWarnings, badge.aggregateSeverity == .normal { return nil }
                     return badge
                 }
-                guard st.idle, !onlyWarnings else { return nil }
-                return MenuBadge(providerId: st.id, code: brand.code, badgeLabel: chromeLabel,
-                                 displayName: brand.displayName,
-                                 dotColor: brand.dotColor, needsOutline: brand.needsOutline,
-                                 fiveHour: nil, weekly: nil, idle: true)
+                return nil
             }
             let badge = MenuBadge(providerId: st.id, code: brand.code, badgeLabel: chromeLabel,
                                   displayName: brand.displayName,
                                   dotColor: brand.dotColor, needsOutline: brand.needsOutline,
-                                  fiveHour: fiveHour, weekly: weekly, idle: false)
+                                  fiveHour: fiveHour, weekly: weekly)
             // compact:任一窗達 warn 才顯示。
             if onlyWarnings, badge.aggregateSeverity == .normal { return nil }
             return badge
@@ -280,7 +271,6 @@ public enum MenuBadgeBuilder {
             parts.append("No usage data")
         } else {
             parts.append(contentsOf: badges.map { badge in
-                if badge.idle { return "\(badge.displayName) idle" }
                 func say(_ label: String, _ w: MenuBadge.Window?) -> String {
                     w.map { "\(label) \($0.percent) percent, \($0.severity.accessibilityWord)" }
                         ?? "\(label) no data"
@@ -293,5 +283,22 @@ public enum MenuBadgeBuilder {
             })
         }
         return parts.joined(separator: ". ") + "."
+    }
+}
+
+// MARK: - Provider 短代號(選單列同時顯示多家用)
+
+public func shortProviderCode(_ providerId: String) -> String {
+    switch providerId {
+    case "claude-code": return "CC"
+    case "codex": return "CX"
+    case "antigravity": return "AG"
+    case "antigravity-gemini": return "Gm"
+    case "antigravity-claude-gpt": return "3P"
+    case "antigravity-argon": return "Ar"
+    case "grok-code": return "GK"
+    case "opencode": return "OC"
+    case "cursor-ide": return "CU"
+    default: return String(providerId.prefix(2)).uppercased()
     }
 }

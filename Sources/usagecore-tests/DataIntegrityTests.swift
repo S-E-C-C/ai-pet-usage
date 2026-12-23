@@ -151,7 +151,6 @@ final class MockAdapter: ProviderAdapter {
     }
     func explainDataSources() -> String { "mock" }
     func explainRequiredPermissions() -> String { "mock" }
-    func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
 }
 
 private func runRefresh(_ coord: UsageCoordinator, fullReindex: Bool = false) -> RefreshOutcome {

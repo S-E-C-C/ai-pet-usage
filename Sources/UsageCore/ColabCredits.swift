@@ -311,8 +311,6 @@ public struct ColabCreditsStatus: Sendable, Equatable {
         public var age: String?
         public var stale: Bool
         public var tooltip: String
-        public var bubbleUsageLine: String?
-        public var bubbleDataLine: String?
     }
 
     public func presentation(now: Date, staleAfterMinutes: Int = 30) -> Presentation {
@@ -327,37 +325,28 @@ public struct ColabCreditsStatus: Sendable, Equatable {
                 return Presentation(
                     primary: line, detail: "last \(bal) · \(ageText)",
                     age: ageText, stale: true,
-                    tooltip: "\(line). Last known balance \(bal), as of \(ageText) ago.",
-                    bubbleUsageLine: nil,
-                    bubbleDataLine: "Colab \(Self.shortState(for: lastOutcome!)) · \(ageText)")
+                    tooltip: "\(line). Last known balance \(bal), as of \(ageText) ago.")
             }
             let rate = Self.fmtUnits(snap.consumptionRatePerHour)
             let detail = "\(rate)/hr · \(snap.activeAssignments) active"
-            let staleSuffix = stale ? " · \(ageText)" : ""
             return Presentation(
                 primary: "\(bal) CU",
                 detail: detail,
                 age: ageText,
                 stale: stale,
                 tooltip: "Colab compute units: \(bal) balance, \(rate) per hour burn, "
-                    + "\(snap.activeAssignments) active VM(s). As of \(ageText) ago.",
-                bubbleUsageLine: "Colab \(bal) CU\(staleSuffix)",
-                bubbleDataLine: "Colab reported · \(ageText)")
+                    + "\(snap.activeAssignments) active VM(s). As of \(ageText) ago.")
         }
         let line: String
-        let short: String
         switch lastOutcome {
         case nil:
-            line = "checking…"; short = "checking"
+            line = "checking…"
         case .some(let outcome):
             line = Self.stateLine(for: outcome)
-            short = Self.shortState(for: outcome)
         }
         return Presentation(
             primary: line, detail: nil, age: nil, stale: lastOutcome != nil,
-            tooltip: "Colab credits: \(line).",
-            bubbleUsageLine: nil,
-            bubbleDataLine: lastOutcome == nil ? nil : "Colab \(short)")
+            tooltip: "Colab credits: \(line).")
     }
 
     private static func isSuccess(_ o: ColabCreditsOutcome) -> Bool {
@@ -373,17 +362,6 @@ public struct ColabCreditsStatus: Sendable, Equatable {
         case .authFailed: return "login expired — run colab once"
         case .timedOut, .networkError: return "can't reach Colab"
         case .badReply: return "unexpected output from colab"
-        }
-    }
-
-    static func shortState(for outcome: ColabCreditsOutcome) -> String {
-        switch outcome {
-        case .success: return "ok"
-        case .cliMissing: return "no CLI"
-        case .notLoggedIn: return "not signed in"
-        case .authFailed: return "login expired"
-        case .timedOut, .networkError: return "unreachable"
-        case .badReply: return "bad output"
         }
     }
 

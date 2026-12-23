@@ -467,7 +467,7 @@ public enum WidgetSnapshotBuilder {
         }
 
         var rows: [WidgetSnapshotRow] = []
-        var rowIndexByProviderId: [String: Int] = [:]
+        var seenProviderIds = Set<String>()
         for st in states {
             let display = names[st.providerId] ?? st.providerId
             // Grok 只用 weekly 欄(credits → weekly,confidence .estimated);5h 永不發佈。
@@ -475,12 +475,10 @@ public enum WidgetSnapshotBuilder {
             let five: Int? = monthlyOnly || st.fiveHour.confidence == .unknown
                 ? nil : intPercent(st.fiveHour.usedPercent)
             let week: Int? = st.weekly.confidence == .unknown ? nil : intPercent(st.weekly.usedPercent)
-            let idle = st.fiveHour.idle && five == nil && week == nil
-            if five == nil, week == nil, !idle { continue }
+            if five == nil, week == nil { continue }
             // 同一 provider 重複的 state:一個 provider 只佔一個 row(避免重複 id 佔掉 row cap)。
-            // 第一個有數字的勝出;先到的只是 idle 時,由後到的有數字 state 取代。
-            let existingIndex = rowIndexByProviderId[st.providerId]
-            if let existingIndex, !(rows[existingIndex].idle && !idle) { continue }
+            // 第一個有數字的勝出。
+            guard seenProviderIds.insert(st.providerId).inserted else { continue }
             let meta = WidgetProviderChrome.meta(for: st.providerId, displayName: display)
             let row = WidgetSnapshotRow(
                 providerId: st.providerId,
@@ -489,7 +487,7 @@ public enum WidgetSnapshotBuilder {
                 dotColor: meta.dotColor,
                 fiveHourPercent: five,
                 weeklyPercent: week,
-                idle: idle,
+                idle: false,
                 weeklyAsOf: WidgetSnapshotRow.carryWeeklyObservation(providerId: st.providerId, weeklyPercent: week)
                     ? st.weekly.observedAt : nil,
                 weeklyEstimated: st.weekly.confidence == .estimated && week != nil,
@@ -500,12 +498,7 @@ public enum WidgetSnapshotBuilder {
                 fiveHourResetAt: five == nil ? nil : st.fiveHour.resetAt,
                 weeklyResetAt: week == nil ? nil : st.weekly.resetAt
             )
-            if let existingIndex {
-                rows[existingIndex] = row
-            } else {
-                rowIndexByProviderId[st.providerId] = rows.count
-                rows.append(row)
-            }
+            rows.append(row)
         }
 
         rows.sort {
@@ -556,7 +549,7 @@ public enum WidgetSnapshotBuilder {
     }
 }
 
-/// Widget-local provider chrome (mirrors PetCore/ProviderBrand without a UsageCore → PetCore dependency).
+/// Widget-local provider chrome (mirrors ProviderBrand).
 enum WidgetProviderChrome {
     struct Meta {
         let shortName: String

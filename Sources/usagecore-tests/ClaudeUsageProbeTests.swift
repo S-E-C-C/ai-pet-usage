@@ -141,12 +141,8 @@ final class ClaudeUsageProbeTests: XCTestCase {
         XCTAssertEqual(older.first?.observedAt, probeAt)
     }
 
-    func testDefaultStatuslineFilesKeepDiagnosticIds() {
-        let adapter = ClaudeCodeAdapter()
-        XCTAssertEqual(adapter.statuslineFiles.last?.lastPathComponent, ClaudeUsageProbe.landingFileName)
-        let ids = adapter.diagnosticSources().filter { $0.id != .claudeProjects }
-        XCTAssertEqual(ids.first { $0.id == .claudeStatuslineOurHook }?.url.lastPathComponent, "claude-statusline.json")
-        XCTAssertEqual(ids.first { $0.id == .claudeStatuslineShared }?.url.lastPathComponent, "usage-status.json")
+    func testDefaultLimitSourceIsOnlyTheProbeFile() {
+        XCTAssertEqual(ClaudeCodeAdapter().statuslineFiles.map(\.lastPathComponent), [ClaudeUsageProbe.landingFileName])
     }
 
     // MARK: - 2026-11-16 審查修正(sol / Fable / Argon / Claude hunter)

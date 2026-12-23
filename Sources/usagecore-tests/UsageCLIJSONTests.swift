@@ -322,9 +322,7 @@ final class UsageCLIJSONTests: XCTestCase {
                                        lastEventAt: now, lastSourceDescription: "")
         var dash = minimalDash(at: now, limits: [state])
         dash.reportedLimits = [ProviderReportedLimits(providerId: "codex", fiveHour: .notProvidedBySource,
-                                                      weekly: .notProvidedBySource, cue: .none,
-                                                      statuslinePresent: nil, fiveHourEstimateActive: false,
-                                                      weeklyEstimateActive: false)]
+                                                      weekly: .notProvidedBySource, cue: .none)]
         let json = UsageCLIJSON.renderSchema1(dashboard: dash, enabledProviders: ["codex"],
                                               pricesAsOf: "2026-01-01", now: now)
         assertUsedPercentNull(json, provider: "codex")

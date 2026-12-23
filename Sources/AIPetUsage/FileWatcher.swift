@@ -3,7 +3,7 @@ import CoreServices
 
 /// FSEvents 目錄樹監看:對 `dirs` 啟動一個 stream;僅當變更路徑命中 `triggers`(等於或位於其下)
 /// 才在 debounce 後觸發 `onChange`。以「路徑白名單」過濾,可安全監看含我方寫入檔的目錄
-/// (如 App Support 內的帳本/設定與 statusline 同目錄)而不會自我觸發 refresh。
+/// (如 App Support 內的帳本/設定與 Claude 探針落地檔同目錄)而不會自我觸發 refresh。
 ///
 /// 執行緒模型:stream / pending / triggers 一律 queue-confined;C callback 只透過 Unmanaged
 /// 取回 self,不傳遞非 Sendable 物件。生命週期由持有者(AppModel)以 start/stop 管理。
@@ -47,8 +47,8 @@ final class FileWatcher {
             let paths = (unsafeBitCast(eventPaths, to: NSArray.self) as? [String]) ?? []
             watcher.handle(changedPaths: paths)
         }
-        // FileEvents:回報「檔案層」路徑;否則 FSEvents 只給父目錄,精確 statusline 檔 trigger
-        //   永遠不命中(provider 目錄前綴 trigger 仍可,但單獨的 statusline 更新會漏)。
+        // FileEvents:回報「檔案層」路徑;否則 FSEvents 只給父目錄,精確檔案 trigger
+        //   永遠不命中(provider 目錄前綴 trigger 仍可,但單獨的檔案更新會漏)。
         // UseCFTypes:eventPaths 以 CFArray<CFString> 交付,方便取回 [String] 做路徑白名單過濾。
         // IgnoreSelf:順帶忽略我方進程自身寫入(白名單已足夠,這是額外保險 + 降低喚醒次數)。
         let flags = UInt32(kFSEventStreamCreateFlagNoDefer

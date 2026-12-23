@@ -1,6 +1,5 @@
 import SwiftUI
 import UsageCore
-import PetCore
 
 // MARK: - 共用格式化
 
@@ -324,62 +323,6 @@ struct StatusBadge: View {
     }
 }
 
-/// Limits 頁 Claude 本機估算 bar(v0.8 A2b)。**顯示的 main / secondary 文字全部**來自
-/// `EstimateBarText.render`(→ `EstimateRowText`);本 view 不自呼 `ResetLabel.countdown`、
-/// 不讀 `Date()`、不自行格式化 tokens / % / `no budget set` / `rolling 7-day` —— 所有相對 reset
-/// 文字由呼叫端注入的 `now` 控制,與 Today 卡 / CLI 同一張 estimate vocabulary。gauge 由 estimate-domain
-/// `usedPercent` 餵、affordance 用抽出的共用 predicate(規則不改);`.help` 是固定句 chrome(非 vocabulary)。
-struct EstimateBar: View {
-    @Environment(\.openSettings) private var openSettings
-    let title: String
-    let window: LimitWindowState
-    let kind: LimitWindowKind
-    let now: Date
-    let warn: Double
-    var danger: Double = 99.5
-    var showBudgetAffordance = false
-
-    var body: some View {
-        let m = EstimateBarText.render(window: window, kind: kind, now: now)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.caption.weight(.medium)).foregroundStyle(Theme.textPrimary)
-                Spacer()
-                Text(m.main).font(.caption).monospacedDigit().foregroundStyle(Theme.textPrimary)
-            }
-            GaugeBar(percent: m.gaugePercent ?? 0, warn: warn, danger: danger)
-                .frame(height: 6)
-                .opacity(m.gaugePercent == nil ? 0.25 : 1)
-            HStack {
-                Text(m.secondary).font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textSecondary)
-                Spacer()
-            }
-            // affordance predicate byte-semantic unchanged(抽成共用 helper);chrome 保留。
-            if BudgetAffordance.limitsEstimateBarShowsBudgetButton(window: window, showBudgetAffordance: showBudgetAffordance) {
-                HStack(spacing: 6) {
-                    Text("Percent unavailable").font(.caption2).foregroundStyle(Theme.textMuted)
-                    Button("Set estimated budget…") {
-                        NSApp.activate(ignoringOtherApps: true)
-                        openSettings()
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption2)
-                }
-            }
-        }
-        .help(helpText)
-    }
-
-    /// idle / no-data 的固定說明句 tooltip(chrome;非 vocabulary —— 不格式化任何數值,只依 window 布林選一句)。
-    private var helpText: String {
-        if window.idle { return "No active 5h window found in local Claude logs." }
-        if window.usedPercent == nil, window.usedTokens == nil, showBudgetAffordance {
-            return "No local Claude usage found."
-        }
-        return ""
-    }
-}
-
 /// 純 SwiftUI 長條時間軸:單一 plot-area hover,tooltip 跟隨游標(A4)。
 struct HourlyChart: View {
     let buckets: [HourBucket]
@@ -584,12 +527,6 @@ struct TodayView: View {
                     StatTile(title: "Estimated cost", value: cost.value, caption: cost.caption)
                     StatTile(title: "Burn rate", value: "\(tk(Int(dash.burnRateTokensPerHour)))/h",
                              caption: burnCaption(dash))
-                    if model.settings.appMode == .full {
-                        StatTile(title: "Pet",
-                                 value: "\(model.speciesDisplayName) · \(model.mood.mood.rawValue)",
-                                 caption: model.mood.reason)
-                            .help("\(PetInfo.tooltip)\n\nLv.\(model.petState.level) · fullness \(Int(model.petState.hunger))%")
-                    }
                 }
 
                 Text("Coding agents").font(Theme.FontScale.cardTitle)
@@ -1043,7 +980,6 @@ struct CursorQuotaMetersView: View {
 
 struct AgentCard: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
     let snapshot: UsageSnapshot
     let limit: ProviderLimitState?
     /// provider-reported 四態投影(usage ≠ limits split,M1);與本機用量是兩個資料域。
@@ -1069,7 +1005,7 @@ struct AgentCard: View {
                 Spacer()
                 StatusBadge(status: snapshot.status)
             }
-            .help("\(brand.displayName) — shown as \(brand.code) in the menu bar and pet gauges")
+            .help("\(brand.displayName) — shown as \(brand.code) in the menu bar")
 
             // 2. 本機用量:today 大數字 + in/out/cache(domain 由共用 caption 標示)
             metric("today", tk((snapshot.tokenInput ?? 0) + (snapshot.tokenOutput ?? 0) + (snapshot.tokenCache ?? 0)))
@@ -1080,22 +1016,6 @@ struct AgentCard: View {
             // 3. provider-reported 限額:5h/weekly 併一行;整組不提供 → 單行(不重複兩次 Not provided)。四態投影不變。
             limitsLine
 
-            // 4. estimate:僅在有 active estimate 窗時 render(非 claude / 缺載體 / official 治理中 → 不渲染,
-            // 不留恆置 `—`)。行只在 claude 有內容時出現,故不再需要舊那條「available for Claude Code only」help。
-            if let est = meaningfulEstimateLine {
-                Text(est)
-                    .font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textMuted)
-            }
-
-            // 5. Set estimated budget 按鈕(predicate 與今日 byte-identical;estimate 域控制,D13)
-            if BudgetAffordance.todayButtonVisible(snapshot: snapshot, limit: limit) {
-                Button("Set estimated budget…") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openSettings()
-                }
-                .buttonStyle(.link)
-                .font(.caption2)
-            }
             // 6. 既有 shareSafeError 行(條件行,不改;error 保持可見)
             if let err = snapshot.shareSafeError {
                 Text(err).font(.caption2).foregroundStyle(.red).lineLimit(2)
@@ -1167,21 +1087,6 @@ struct AgentCard: View {
         return false
     }
 
-    /// Today 卡第 7 行:claude 至少一窗 active → estimate 文字;非 claude / 載體缺席 → `—`。
-    private var estimateLine: String {
-        guard let reported, let limit else { return "—" }
-        return EstimateRowText.todayLine(reported: reported, limit: limit, now: now)
-    }
-
-    /// estimate 列文字,僅在有 active estimate 窗時回傳(claude-code ∧ official ∈ {expiredUnusable, absent},
-    /// 即 `EstimateRowText.todayLine` :248 產生實質內容的同一訊號);否則 nil → compact 卡不渲染該行
-    ///(隱藏非 claude 的 `—`,也隱藏「official 窗治理中」的 `… · —` 尾巴,對齊 owner mockup)。
-    private var meaningfulEstimateLine: String? {
-        guard let reported, reported.fiveHourEstimateActive || reported.weeklyEstimateActive else { return nil }
-        let line = estimateLine
-        return (line == "—" || line.isEmpty) ? nil : line
-    }
-
     private func metric(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(.caption2).foregroundStyle(Theme.textMuted)
@@ -1213,14 +1118,6 @@ struct LimitsView: View {
                              danger: model.settings.core.dangerThresholdPercent)
                 }
 
-                // D7:提示改由 presence 驅動 —— 任一 hook 落地檔皆不存在(`.hookNotInstalled` 的超集,
-                // 殘留 provided 期間也顯);不再用 `usedPercent == nil` 猜。提示句不改字。
-                if dash.reportedLimits.first(where: { $0.providerId == "claude-code" })?.statuslinePresent == false {
-                    Label("Claude Code official limits appear automatically when a statusline hook saves Claude Code's payload locally — run `aipet install-hook` once to set it up (if your statusLine already points at a script, it wraps that script untouched). Without it, set an estimated token budget in Settings → Limits.",
-                          systemImage: "info.circle")
-                        .font(Theme.FontScale.note)
-                        .foregroundStyle(Theme.textSecondary)
-                }
             }
             .padding(16)
         }
@@ -1251,7 +1148,7 @@ struct LimitRow: View {
                 Spacer()
                 if let snapshot { StatusBadge(status: snapshot.status) }
             }
-            .help("\(brand.displayName) — shown as \(brand.code) in the menu bar and pet gauges")
+            .help("\(brand.displayName) — shown as \(brand.code) in the menu bar")
             // provider-reported 標題(封閉字串;與 Today 卡同一張表)
             if limit.providerId == "antigravity", let quota = antigravityQuota, !quota.groups.isEmpty {
                 AntigravityQuotaGroupsView(quota: quota, now: now, presentation: .limits,
@@ -1277,23 +1174,6 @@ struct LimitRow: View {
                     }
                     reportedBar("\(LimitMeterChrome.periodLimitLabel(providerId: limit.providerId).capitalized) window",
                                 reported?.weekly ?? .unknownCapability)
-                }
-            }
-            // 本機估算 bar(v0.8 A2b:新 EstimateBar,文字全來自 EstimateRowText、reset 由注入 now 控制):
-            // 只 claude、只該窗 estimate active 時渲染(D16/D30)
-            if let reported, reported.providerId == "claude-code",
-               reported.fiveHourEstimateActive || reported.weeklyEstimateActive {
-                HStack(alignment: .top, spacing: 24) {
-                    if reported.fiveHourEstimateActive {
-                        EstimateBar(title: "Estimated from local logs (your budget) · 5-hour",
-                                    window: limit.fiveHour, kind: .fiveHour, now: now,
-                                    warn: warn, danger: danger, showBudgetAffordance: true)
-                    }
-                    if reported.weeklyEstimateActive {
-                        EstimateBar(title: "Estimated from local logs (your budget) · Weekly",
-                                    window: limit.weekly, kind: .weekly, now: now,
-                                    warn: warn, danger: danger, showBudgetAffordance: true)
-                    }
                 }
             }
             HStack(spacing: 16) {
@@ -1329,8 +1209,6 @@ struct LimitRow: View {
 }
 
 /// provider-reported 限額的 bar(D27):輸入**只有** `ReportedLimitText` 投影輸出 + `corrected` chrome 旗標。
-/// 刻意**沒有** `LimitWindowState` / `showBudgetAffordance` 參數 —— 型別層保證 `Percent unavailable` /
-/// `Set estimated budget…` 這類 estimate 域 affordance 絕不會出現在 provider-reported 區塊。
 struct ReportedLimitBar: View {
     let title: String
     let main: String

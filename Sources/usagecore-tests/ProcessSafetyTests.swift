@@ -78,20 +78,37 @@ final class SharedSettingsTests: XCTestCase {
             var core: CoreSettings
         }
         var core = CoreSettings()
-        core.claudeFiveHourTokenBudget = 123_000
+        core.retentionDays = 123
         core.warnThresholdPercent = 70
         core.enabledProviders = ["codex"]
         try AtomicJSON.write(FakeAppSettings(core: core), to: dir.appendingPathComponent("settings.json"))
 
         let loaded = CoreSettings.loadShared(dataDir: dir)
-        XCTAssertEqual(loaded.claudeFiveHourTokenBudget, 123_000)
+        XCTAssertEqual(loaded.retentionDays, 123)
         XCTAssertEqual(loaded.warnThresholdPercent, 70)
         XCTAssertEqual(loaded.enabledProviders, ["codex"])
 
         // 檔案不存在 → 預設值
         let fallback = CoreSettings.loadShared(dataDir: makeTempDir())
         XCTAssertEqual(fallback.warnThresholdPercent, 80)
-        XCTAssertNil(fallback.claudeFiveHourTokenBudget)
+        XCTAssertEqual(fallback.retentionDays, 92)
+    }
+
+    /// 舊 settings.json 的 core 仍帶已移除的兩個 token budget 鍵 → 照樣載入,其他值不變(不得整份退回預設)。
+    func testSettingsWithRemovedBudgetKeysStillLoad() throws {
+        let dir = makeTempDir()
+        let legacy = """
+        {"appMode":"monitorOnly","core":{"claudeFiveHourTokenBudget":123000,"claudeWeeklyTokenBudget":456000,
+         "dangerThresholdPercent":91,"enabledProviders":["codex"],"retentionDays":45,"staleAfterMinutes":12,
+         "warnThresholdPercent":70}}
+        """
+        try Data(legacy.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        let loaded = CoreSettings.loadShared(dataDir: dir)
+        XCTAssertEqual(loaded.enabledProviders, ["codex"])
+        XCTAssertEqual(loaded.warnThresholdPercent, 70)
+        XCTAssertEqual(loaded.dangerThresholdPercent, 91)
+        XCTAssertEqual(loaded.staleAfterMinutes, 12)
+        XCTAssertEqual(loaded.retentionDays, 45)
     }
 }
 

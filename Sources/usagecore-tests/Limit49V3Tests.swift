@@ -430,52 +430,17 @@ final class Limit49V3Tests: XCTestCase {
         }
     }
 
-    /// G2 正腿:estimated reset 已**交付**(非僅 handled)後,同一 logical boundary 的遲到 official
-    /// 窗到期不得再發——同 boundary 只有一個 delivery identity(讀側統一)。
-    func testV3G2EstimatedDeliveredSuppressesLateOfficialSameBoundary() {
-        let dir = makeTempDir()
-        let e = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"),
-                            durabilityOps: DurabilityOpsRecorder().ops)
-        // official 窗(resetsAt 17:58)先入;estimated block(end 18:00)同一 logical boundary
-        //(|end−resetsAt| = 2min ≤ recency)。事件持續到 17:59(> resetsAt、觀測 stale > 60s)
-        // ⇒ hasUsableWindow=false ⇒ estimated 得以交付(SEV1 的真實形態)。
-        _ = e.ingestTransitions(readings: [rd("claude-code", 60, at: "2026-01-15T17:00:00Z",
-                                              resetsAt: "2026-01-15T17:58:00Z")],
-                                settings: CoreSettings(), now: date("2026-01-15T17:01:00Z"))
-        _ = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                 now: date("2026-01-15T17:59:30Z"))
-        let tEst = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                        blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                        now: date("2026-01-15T18:05:00Z"))
-        XCTAssertEqual(tEst.filter(isReset).count, 1, "前置:estimated reset 已交付")
-        // 遲到 official 到期(17:58 < 18:06,recency 內)⇒ 同 boundary 不得再發。
-        let tOff = e.sweepExpiredWindows(now: date("2026-01-15T18:06:00Z"))
-        XCTAssertEqual(tOff.filter(isReset).count, 0,
-                       "G2:estimated 已交付 ⇒ 同 boundary 的 official sweep 不得雙發(得到 \(tOff))")
-    }
-
-    /// G2 反腿:estimated 僅被閘壓下(handled 但**未交付**)⇒ 新鮮的 official 到期必須照發
-    ///(不得因 handled 誤吞唯一一次通知)。
-    func testV3G2SuppressedEstimatedDoesNotSwallowFreshOfficial() {
+    /// G2:新鮮的 official 到期由 sweep 照發(唯一一次通知)。
+    func testV3G2FreshOfficialExpiryFiresOnSweep() {
         let dir = makeTempDir()
         let e = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"),
                             durabilityOps: DurabilityOpsRecorder().ops)
         _ = e.ingestTransitions(readings: [rd("claude-code", 60, at: "2026-01-15T17:00:00Z",
                                               resetsAt: "2026-01-15T18:10:00Z")],
                                 settings: CoreSettings(), now: date("2026-01-15T17:01:00Z"))
-        _ = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T17:50:00Z"),
-                                 now: date("2026-01-15T17:55:00Z"))
-        // app 睡過邊界:18:20 才處理(> recency 15min)⇒ estimated 壓下(handled、未交付)。
-        let tEst = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                        blockTokens: 500, lastEventAt: date("2026-01-15T17:50:00Z"),
-                                        now: date("2026-01-15T18:20:00Z"))
-        XCTAssertEqual(tEst.filter(isReset).count, 0, "前置:estimated 被新鮮度閘壓下")
         // official(18:10)在 18:20 到期處理:recency 內 ⇒ 必須照發(唯一一次)。
         let tOff = e.sweepExpiredWindows(now: date("2026-01-15T18:20:30Z"))
-        XCTAssertEqual(tOff.filter(isReset).count, 1,
-                       "G2 反腿:estimated 未交付 ⇒ official 不得被誤吞(得到 \(tOff))")
+        XCTAssertEqual(tOff.filter(isReset).count, 1, "G2:official 到期必須照發(得到 \(tOff))")
     }
 
     private func isReset(_ t: LimitTransition) -> Bool { if case .reset = t { return true } else { return false } }
@@ -521,7 +486,7 @@ final class Limit49V3Tests: XCTestCase {
     }
 
     /// U2(poison 完全 fail-closed):poisoned provider 必須也被排除於 refresh 尾的全域
-    /// sweep / estimated 派生寫入——不得寫 marker、不得交付 reset。
+    /// sweep 派生寫入——不得寫 marker、不得交付 reset。
     /// coordinator 的 refresh 無 now 注入面 ⇒ sweep 可交付窗以磁碟態構造:
     /// 「(真實 now 的)60 秒前過期、recency 內、percent≥30、未 handled」。
     func testV3U2PoisonExcludedFromDerivedPasses() throws {
@@ -555,55 +520,19 @@ final class Limit49V3Tests: XCTestCase {
                        "U2:poisoned provider 的 limits record 不得被任何派生寫入改動(含 expiryHandled)")
     }
 
-    /// U3(shared boundary predicate):estimated 已交付後,fold 的換窗路徑(非 sweep)收到
-    /// 官方新窗讀數——同 logical boundary 不得再發 official reset。
-    func testV3U3FoldRolloverSuppressedAfterEstimatedDelivery() {
-        let dir = makeTempDir()
-        let e = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"),
-                            durabilityOps: DurabilityOpsRecorder().ops)
-        // 同 G2 正腿佈置:official 17:58 窗 60%、estimated end 18:00 於 18:05 交付。
-        _ = e.ingestTransitions(readings: [rd("claude-code", 60, at: "2026-01-15T17:00:00Z",
-                                              resetsAt: "2026-01-15T17:58:00Z")],
-                                settings: CoreSettings(), now: date("2026-01-15T17:01:00Z"))
-        _ = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                 now: date("2026-01-15T17:59:30Z"))
-        let tEst = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                        blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                        now: date("2026-01-15T18:05:00Z"))
-        XCTAssertEqual(tEst.filter(isReset).count, 1, "前置:estimated 已交付")
-        // 官方新窗讀數(5%@18:06,resetsAt 22:58)→ fold 換窗接管路徑(舊窗 17:58 已過期,
-        // incumbent 不可證存活)→ 現行在 fold 內發 official reset = 同 boundary 雙發。
-        let tFold = e.ingestTransitions(readings: [rd("claude-code", 5, at: "2026-01-15T18:06:00Z",
-                                                      resetsAt: "2026-01-15T22:58:00Z")],
-                                        settings: CoreSettings(), now: date("2026-01-15T18:06:30Z"))
-        XCTAssertEqual(tFold.filter(isReset).count, 0,
-                       "U3:同 boundary 已由 estimated 交付 ⇒ fold 換窗不得再發 official(得到 \(tFold))")
-    }
-
-    /// U3 反腿:estimated 僅 suppressed(未交付)⇒ fold 換窗的合法 official reset 照發。
-    func testV3U3FoldRolloverStillFiresWhenEstimatedSuppressed() {
+    /// U3:fold 換窗(舊窗已過期、尚未 sweep)的合法 official reset 照發。
+    func testV3U3FoldRolloverFiresOfficialReset() {
         let dir = makeTempDir()
         let e = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"),
                             durabilityOps: DurabilityOpsRecorder().ops)
         _ = e.ingestTransitions(readings: [rd("claude-code", 60, at: "2026-01-15T17:00:00Z",
                                               resetsAt: "2026-01-15T17:58:00Z")],
                                 settings: CoreSettings(), now: date("2026-01-15T17:01:00Z"))
-        _ = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                 now: date("2026-01-15T17:59:30Z"))
-        // 睡過邊界 → 18:20 處理 → suppressed(handled,未交付)。
-        let tEst = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                        blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                        now: date("2026-01-15T18:20:00Z"))
-        XCTAssertEqual(tEst.filter(isReset).count, 0, "前置:estimated suppressed")
-        // 官方新窗讀數(5%@18:06,於 18:06:30 進批;rolloverIsFresh 對 now−observedAt ≤ recency 成立)
-        // ⇒ 沒有 delivered 記錄,不得誤吞。
+        // 官方新窗讀數(5%@18:06,於 18:06:30 進批;rolloverIsFresh 對 now−observedAt ≤ recency 成立)。
         let tFold = e.ingestTransitions(readings: [rd("claude-code", 5, at: "2026-01-15T18:06:00Z",
                                                       resetsAt: "2026-01-15T22:58:00Z")],
                                         settings: CoreSettings(), now: date("2026-01-15T18:06:30Z"))
-        XCTAssertEqual(tFold.filter(isReset).count, 1,
-                       "U3 反腿:未交付 ⇒ fold 換窗 official 照發(得到 \(tFold))")
+        XCTAssertEqual(tFold.filter(isReset).count, 1, "U3:fold 換窗 official 照發(得到 \(tFold))")
     }
 
     /// U4(first authoritative construction → full fold):first contact 的 decrease-ending
@@ -669,7 +598,7 @@ final class Limit49V3Tests: XCTestCase {
     // MARK: clearing-2 counterlegs(W1–W5;owner 授權 2026-08-14 最後一輪 bounded clearing)
 
     /// CL1(W1):poisoned ∧ 暫時 unavailable 的 provider 仍必須被 pre-pass 排除——
-    /// sweep 與 estimated 派生 pass 皆不得寫入/交付。
+    /// sweep 派生 pass 不得寫入/交付。
     func testV3W1UnavailablePoisonedStillExcludedFromDerivedPasses() throws {
         let dir = makeTempDir()
         let seed = MockAdapter("claude-code") { _ in
@@ -682,15 +611,11 @@ final class Limit49V3Tests: XCTestCase {
         let c1 = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["claude-code"]),
                                   adapters: [seed], limitsDurabilityOps: DurabilityOpsRecorder().ops)
         _ = runRefresh(c1)   // gen=1
-        // 磁碟構造:sweep 可交付窗(剛過期、未 handled)+ estimated 可交付 block(過期 recency 內、
-        // 未 handled)+ poison(ack 超前)。
+        // 磁碟構造:sweep 可交付窗(剛過期、未 handled)+ poison(ack 超前)。
         var lim = readLimits(dir)
         lim["claude-code"]?.primary?.resetsAt = Date(timeIntervalSinceNow: -60)
         lim["claude-code"]?.primary?.expiryHandled = false
         lim["claude-code"]?.primary?.percent = 60
-        lim["claude-code"]?.estimatedBlockEnd = Date(timeIntervalSinceNow: -90)
-        lim["claude-code"]?.estimatedBlockTokens = 500
-        lim["claude-code"]?.estimatedResetHandled = false
         writeLimits(dir, lim)
         var scan = readScan(dir); scan["claude-code"]?.ackGeneration = 9; writeScan(dir, scan)
         let limBefore = readLimits(dir)["claude-code"]
@@ -702,52 +627,21 @@ final class Limit49V3Tests: XCTestCase {
                                   adapters: [idle], limitsDurabilityOps: DurabilityOpsRecorder().ops)
         let out = runRefresh(c2)
         XCTAssertEqual(out.transitions.filter(isReset).count, 0,
-                       "W1:unavailable∧poisoned 仍須排除於 sweep/estimated(得到 \(out.transitions))")
+                       "W1:unavailable∧poisoned 仍須排除於 sweep(得到 \(out.transitions))")
         XCTAssertEqual(readLimits(dir)["claude-code"], limBefore,
                        "W1:poisoned provider 的 limits record 一 byte 不得動")
     }
 
-    /// CL2(W2)正腿:雙 nil-resetsAt 的 official rollover,在 estimated 已交付同一 logical reset
-    ///(observedAt 距 deliveredAt ≤ recency)後不得再發。15 分鐘窗維持(owner)。
-    func testV3W2NilBoundaryRolloverSuppressedAfterEstimatedDelivery() {
-        let dir = makeTempDir()
-        let e = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"),
-                            durabilityOps: DurabilityOpsRecorder().ops)
-        // nil-resetsAt 官方窗(60%),觀測已 25h 舊 ⇒ hasUsableWindow=false ⇒ estimated 可交付。
-        _ = e.ingestTransitions(readings: [rd("claude-code", 60, at: "2026-01-14T17:00:00Z", resetsAt: nil)],
-                                settings: CoreSettings(), now: date("2026-01-14T17:01:00Z"))
-        _ = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                 now: date("2026-01-15T17:59:30Z"))
-        let tEst = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                        blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                        now: date("2026-01-15T18:05:00Z"))
-        XCTAssertEqual(tEst.filter(isReset).count, 1, "前置:estimated 交付(官方 nil 窗 25h 舊不 usable)")
-        // 官方雙 nil rollover(60→5)於 18:06 觀測:距 deliveredAt(18:00)6min ≤ recency ⇒ 同一 reset。
-        let tRoll = e.ingestTransitions(readings: [rd("claude-code", 5, at: "2026-01-15T18:06:00Z", resetsAt: nil)],
-                                        settings: CoreSettings(), now: date("2026-01-15T18:06:30Z"))
-        XCTAssertEqual(tRoll.filter(isReset).count, 0,
-                       "W2:nil-boundary rollover 需以 observedAt↔deliveredAt recency 判同一 reset(得到 \(tRoll))")
-    }
-
-    /// CL2(W2)反腿:estimated 僅 handled(未交付)⇒ 官方 nil rollover 照發,不得誤吞。
-    func testV3W2NilBoundaryRolloverFiresWhenEstimatedSuppressed() {
+    /// CL2(W2):雙 nil-resetsAt 的官方 rollover 照發,不得誤吞。
+    func testV3W2NilBoundaryRolloverFiresOfficialReset() {
         let dir = makeTempDir()
         let e = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"),
                             durabilityOps: DurabilityOpsRecorder().ops)
         _ = e.ingestTransitions(readings: [rd("claude-code", 60, at: "2026-01-14T17:00:00Z", resetsAt: nil)],
                                 settings: CoreSettings(), now: date("2026-01-14T17:01:00Z"))
-        _ = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                 now: date("2026-01-15T17:59:30Z"))
-        let tEst = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T18:00:00Z"),
-                                        blockTokens: 500, lastEventAt: date("2026-01-15T17:59:00Z"),
-                                        now: date("2026-01-15T18:20:00Z"))   // 睡過邊界 ⇒ suppressed
-        XCTAssertEqual(tEst.filter(isReset).count, 0, "前置:estimated suppressed(handled 未交付)")
         let tRoll = e.ingestTransitions(readings: [rd("claude-code", 5, at: "2026-01-15T18:06:00Z", resetsAt: nil)],
                                         settings: CoreSettings(), now: date("2026-01-15T18:06:30Z"))
-        XCTAssertEqual(tRoll.filter(isReset).count, 1,
-                       "W2 反腿:未交付 ⇒ 官方 nil rollover 照發(得到 \(tRoll))")
+        XCTAssertEqual(tRoll.filter(isReset).count, 1, "W2:官方 nil rollover 照發(得到 \(tRoll))")
     }
 
     /// CL3(W3):A first-contact 的 full 豁免必須 provider-scoped——同批混入 established B 的

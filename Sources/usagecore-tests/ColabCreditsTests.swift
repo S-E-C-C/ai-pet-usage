@@ -1,6 +1,5 @@
 import Foundation
 import UsageCore
-import PetCore
 
 final class ColabCreditsTests: XCTestCase {
 
@@ -42,14 +41,12 @@ final class ColabCreditsTests: XCTestCase {
         XCTAssertEqual(fresh.primary, "100.00 CU")
         let stale = st.presentation(now: now)
         XCTAssertTrue(stale.stale)
-        XCTAssertEqual(stale.bubbleUsageLine, "Colab 100.00 CU · 31m")
     }
 
     func testPresentationErrors() {
         let st = ColabCreditsStatus(lastOutcome: .notLoggedIn)
         let p = st.presentation(now: Date())
         XCTAssertEqual(p.primary, "not signed in — run colab once")
-        XCTAssertNil(p.bubbleUsageLine)
     }
 
     func testFetcherInjectedRun() {
@@ -80,8 +77,4 @@ final class ColabCreditsTests: XCTestCase {
         XCTAssertEqual(ColabCreditsEngine.classifyFailure(stderr: Data(), exitCode: 0), .badReply)
     }
 
-    func testBubbleComposeWithColabExtra() {
-        let lines = BubblePages.compose(providerLines: ["CC 12% 5h"], extraLine: "Colab 50.00 CU")
-        XCTAssertEqual(lines, ["CC 12% 5h", "Colab 50.00 CU"])
-    }
 }

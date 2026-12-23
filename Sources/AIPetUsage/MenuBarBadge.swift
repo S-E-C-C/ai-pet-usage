@@ -1,10 +1,9 @@
 import SwiftUI
 import AppKit
-import PetCore
 import UsageCore
 
 // 選單列彩色徽章(UIUX spec P0):
-//   🐶 ● CC 91% ● CX 53%
+//   🐾 ● CC 91% ● CX 53%
 // dot = provider 身分(恆定),百分比顏色 = severity。
 // MenuBarExtra 的 label 會被系統以 template 單色渲染,顏色必須先烤成
 // 非 template 的 NSImage(2x)再塞回 label。
@@ -69,11 +68,7 @@ struct MenuBarBadgeView: View {
                     Text(badge.badgeLabel)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(baseColor.opacity(0.85))
-                    if badge.idle {
-                        Text("idle")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(baseColor.opacity(0.55))
-                    } else if LimitMeterChrome.skipsFiveHourMeter(badge.providerId) {
+                    if LimitMeterChrome.skipsFiveHourMeter(badge.providerId) {
                         windowText(badge.weekly ?? badge.fiveHour)
                     } else {
                         // 5h / weekly 兩窗:各自依自身 severity 上色;nil 窗顯示 "-"。
@@ -107,7 +102,7 @@ struct MenuBarBadgeView: View {
         .fixedSize()
     }
 
-    /// 單窗文字:有值 → "N%"(依該窗 severity 上色);nil → "-"(淡色,代表該窗 idle/無資料)。
+    /// 單窗文字:有值 → "N%"(依該窗 severity 上色);nil → "-"(淡色,代表該窗無資料)。
     @ViewBuilder
     private func windowText(_ w: MenuBadge.Window?) -> some View {
         if let w {

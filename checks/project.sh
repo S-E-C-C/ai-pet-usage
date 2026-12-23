@@ -23,7 +23,7 @@ fi
 
 if [ "${SKIP_USAGE_TESTS_RUN:-0}" != "1" ]; then
   echo "project: usagecore-tests (run)"
-  Scripts/swiftpm.sh run usagecore-tests
+  Scripts/run-tests.sh
 else
   echo "project: usagecore-tests run skipped (SKIP_USAGE_TESTS_RUN=1)"
 fi

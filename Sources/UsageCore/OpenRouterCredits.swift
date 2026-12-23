@@ -193,10 +193,6 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
         public var barFraction: Double?
         /// tooltip / a11y 全句(computed 值不冠「official」;來源歸因 + recency)。
         public var tooltip: String
-        /// 泡泡第 0 頁(用量頁)行;錯誤 / 無快照 → nil(整行省略,不顯示假值)。
-        public var bubbleUsageLine: String?
-        /// 泡泡第 2 頁(資料頁)行:狀態 / 來源 + 年齡。
-        public var bubbleDataLine: String?
     }
 
     public func presentation(now: Date, staleAfterMinutes: Int = 30) -> Presentation {
@@ -217,21 +213,16 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
                     primary: line, detail: "\(lastKnown) · \(ageText)",
                     age: ageText, stale: true, barFraction: nil,
                     tooltip: "\(line). Last known: \(hasCredits ? "balance \(left)" : "no prepaid credits"), "
-                        + "from OpenRouter-reported totals \(ageText) ago.",
-                    bubbleUsageLine: nil,
-                    bubbleDataLine: "OR \(Self.shortState(for: lastOutcome!)) · \(ageText)")
+                        + "from OpenRouter-reported totals \(ageText) ago.")
             }
 
-            let staleSuffix = stale ? " · \(ageText)" : ""
             guard hasCredits else {
                 // 有官方回應但沒有預付額度:固定字句,絕不渲染「$0.00 left of $0」。
                 // 這是成功取得的資料 → 泡泡用量頁照樣呈現(R2 codex F4)。
                 return Presentation(
                     primary: "no prepaid credits", detail: nil, age: ageText, stale: stale,
                     barFraction: nil,
-                    tooltip: "OpenRouter reports no prepaid credits on this account (as of \(ageText) ago).",
-                    bubbleUsageLine: "OR no credits\(staleSuffix)",
-                    bubbleDataLine: "OR no credits · \(ageText)")
+                    tooltip: "OpenRouter reports no prepaid credits on this account (as of \(ageText) ago).")
             }
 
             let primary = snap.remaining < 0 ? "over by \(Self.fmtUSD(-snap.remaining))" : "\(left) left"
@@ -242,26 +233,20 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
                 barFraction: snap.remainingFraction,
                 tooltip: "OpenRouter credits: calculated from OpenRouter-reported totals — "
                     + "\(Self.fmtUSD(snap.totalCredits)) purchased, \(Self.fmtUSD(snap.totalUsage)) used, "
-                    + "\(left) left. As of \(ageText) ago.",
-                bubbleUsageLine: "OR \(primary)\(staleSuffix)",
-                bubbleDataLine: "OR reported · \(ageText)")
+                    + "\(left) left. As of \(ageText) ago.")
         }
 
         // 無快照:純狀態(loading / noKey / 各式錯誤)。
         let line: String
-        let short: String
         switch lastOutcome {
         case nil:
-            line = "checking…"; short = "checking"
+            line = "checking…"
         case .some(let outcome):
             line = Self.stateLine(for: outcome)
-            short = Self.shortState(for: outcome)
         }
         return Presentation(
             primary: line, detail: nil, age: nil, stale: lastOutcome != nil,
-            barFraction: nil, tooltip: "OpenRouter credits: \(line).",
-            bubbleUsageLine: nil,
-            bubbleDataLine: lastOutcome == nil ? nil : "OR \(short)")
+            barFraction: nil, tooltip: "OpenRouter credits: \(line).")
     }
 
     private static func isSuccess(_ o: OpenRouterCreditsOutcome) -> Bool {
@@ -277,17 +262,6 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
         case .keyRejected: return "key rejected — re-log in with opencode"
         case .serverError, .networkError: return "can't reach OpenRouter"
         case .badReply: return "unexpected reply from OpenRouter"
-        }
-    }
-
-    /// 泡泡資料頁用短狀態詞。
-    static func shortState(for outcome: OpenRouterCreditsOutcome) -> String {
-        switch outcome {
-        case .success: return "ok"
-        case .noKey: return "no key"
-        case .keyRejected: return "key rejected"
-        case .serverError, .networkError: return "unreachable"
-        case .badReply: return "bad reply"
         }
     }
 

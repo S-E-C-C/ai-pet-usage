@@ -143,66 +143,6 @@ final class Limit49V2Tests: XCTestCase {
         XCTAssertEqual(pct("2026-01-15T14:08:30Z"), 6, "S2-6:換窗照舊")
     }
 
-    // MARK: I3 — reset delivery identity(cases 5/6)
-
-    /// case 5(S3 cross-cycle):official reset durable+delivered → 之後 estimated 路徑(recency 內)零重複。
-    func testV2C5OfficialThenEstimatedCrossCycleZeroDuplicate() {
-        let dir = makeTempDir()
-        let url = dir.appendingPathComponent("limits.json")
-        let rec = DurabilityOpsRecorder()
-        let e = LimitEngine(stateURL: url, durabilityOps: rec.ops)
-        // 佈置:official 窗(已知 boundary)+ estimated block 同 boundary;official 先過期並 sweep 交付。
-        _ = e.ingestTransitions(readings: [rd("codex", 60, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T11:00:00Z")],
-                                settings: settings, now: date("2026-01-15T10:05:00Z"))
-        _ = e.noteEstimatedBlock(providerId: "codex", blockEnd: date("2026-01-15T11:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T10:50:00Z"),
-                                 now: date("2026-01-15T10:55:00Z"))
-        let t1 = e.sweepExpiredWindows(now: date("2026-01-15T11:05:00Z"))
-        XCTAssertEqual(t1.filter(isReset).count, 1, "前置:official reset 交付一次")
-        // #83 U6/G3 rewrite(vacuity probe receipt:xcheck-49-aprime-r1/attempt-001/U6-probe-receipt.txt):
-        // 舊腿宣稱測「marker save 失敗 → restore → retry」,但 official 交付已把
-        // estimatedResetHandled 以同一 barrier durable 化 ⇒ 相同 blockEnd 的後續 note 是
-        // **結構性 no-op**(changed=false,saveDurably 不被呼叫)——fault seam 不可達,注入
-        // 從未行使(r3 G3「C5 restore 腿 vacuous」本尊)。重寫為顯式斷言該結構排除:
-        // official 交付後,estimated 路徑對同 boundary 零寫入、零交付(injector 零呼叫為證);
-        // seam 真行使的 failure-semantics 覆蓋 = V2C6(estimated-only fail→retry 恰一)。
-        rec.calls.removeAll()
-        rec.failSyncFile = true   // 若有任何寫入企圖,此注入會使其失敗——斷言證明企圖本身不存在
-        let t2 = e.noteEstimatedBlock(providerId: "codex", blockEnd: date("2026-01-15T11:00:00Z"),
-                                      blockTokens: 500, lastEventAt: date("2026-01-15T10:50:00Z"),
-                                      now: date("2026-01-15T11:06:00Z"))
-        rec.failSyncFile = false
-        XCTAssertTrue(rec.calls.isEmpty,
-                      "U6/G3:official 已交付 ⇒ 同 boundary 的 estimated note 必須是結構性 no-op(零 barrier 呼叫;得到 \(rec.calls))")
-        XCTAssertEqual(t2.filter(isReset).count, 0,
-                       "I3:同一 logical boundary,official 已交付 ⇒ estimated 任何時點不得再發(得到 \(t2))")
-    }
-
-    /// case 6(marker durable 失敗 → 零交付;retry 恰一)—— estimated 版(official 版 = AM-3 既有 lock)。
-    func testV2C6EstimatedMarkerFailureZeroThenExactlyOne() {
-        let dir = makeTempDir()
-        let url = dir.appendingPathComponent("limits.json")
-        let rec = DurabilityOpsRecorder()
-        let e = LimitEngine(stateURL: url, durabilityOps: rec.ops)
-        _ = e.noteEstimatedBlock(providerId: "codex", blockEnd: date("2026-01-15T11:00:00Z"),
-                                 blockTokens: 500, lastEventAt: date("2026-01-15T10:50:00Z"),
-                                 now: date("2026-01-15T10:55:00Z"))
-        rec.failSyncFile = true
-        let t1 = e.noteEstimatedBlock(providerId: "codex", blockEnd: date("2026-01-15T11:00:00Z"),
-                                      blockTokens: 500, lastEventAt: date("2026-01-15T10:50:00Z"),
-                                      now: date("2026-01-15T11:05:00Z"))
-        XCTAssertEqual(t1.filter(isReset).count, 0, "marker 未 durable ⇒ estimated reset 不得交付")
-        rec.failSyncFile = false
-        let t2 = e.noteEstimatedBlock(providerId: "codex", blockEnd: date("2026-01-15T11:00:00Z"),
-                                      blockTokens: 500, lastEventAt: date("2026-01-15T10:50:00Z"),
-                                      now: date("2026-01-15T11:06:00Z"))
-        XCTAssertEqual(t2.filter(isReset).count, 1, "retry 成功 ⇒ 恰一次")
-        let t3 = e.noteEstimatedBlock(providerId: "codex", blockEnd: date("2026-01-15T11:00:00Z"),
-                                      blockTokens: 500, lastEventAt: date("2026-01-15T10:50:00Z"),
-                                      now: date("2026-01-15T11:07:00Z"))
-        XCTAssertEqual(t3.filter(isReset).count, 0, "已 durable handled ⇒ 不重發")
-    }
-
     // MARK: I4 — full-reindex recovery semantics(cases 7/8;9/10 = AM-5/AM-6 既有 lock)
 
     private func runRefresh(_ c: UsageCoordinator, full: Bool = false) -> RefreshOutcome {

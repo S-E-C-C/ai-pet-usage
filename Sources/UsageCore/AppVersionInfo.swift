@@ -1,7 +1,7 @@
 import Foundation
 
 /// app 版本身分的**唯一**讀取點(docs/release/VERSIONING.md §Bundle):UpdateChecker、Grok / OpenRouter 的 UA 與
-/// Grok kill 標記、`aipet diag` 都經此,不再各自讀 Info.plist。純值型別,輸入是注入的 Info 字典(可測)。
+/// Grok kill 標記都經此,不再各自讀 Info.plist。純值型別,輸入是注入的 Info 字典(可測)。
 ///
 /// Info.plist 契約(由 `Scripts/write-info-plist.sh` 產生並驗證):
 /// - `CFBundleShortVersionString` = `X.Y.Z`(Apple 要求純數字;絕不含 `-beta.N`)
@@ -66,5 +66,14 @@ public enum GrokKillIdentity {
               executableModified.timeIntervalSince1970 < Double(Int.max),
               executableModified.timeIntervalSince1970 >= Double(Int.min) else { return base }
         return "\(base)+\(Int(executableModified.timeIntervalSince1970))"
+    }
+}
+
+/// 建置通道(來自 Info.plist 的 AIPetUsageBuildChannel:source/dev/release)。未知 → nil。
+public enum BuildChannel: String, Codable, Sendable {
+    case source, dev, release
+    public init?(known raw: String?) {
+        guard let raw, let c = BuildChannel(rawValue: raw) else { return nil }
+        self = c
     }
 }

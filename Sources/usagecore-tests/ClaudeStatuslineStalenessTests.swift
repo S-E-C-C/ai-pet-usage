@@ -1,10 +1,9 @@
 import Foundation
 @testable import UsageCore
 
-/// Claude Code statusline 讀數的「誠實陳舊度」:Claude Code desktop(Code tab)的 headless
-/// stream-json session 不呼叫 statusLine 指令,hook 可能數小時不寫檔 —— 舊讀數不得冒充即時值。
+/// Claude 限額讀數的「誠實陳舊度」:讀數可能停更(`claude /usage` 失敗或沒跑)—— 舊讀數不得冒充即時值。
 final class ClaudeStatuslineStalenessTests: XCTestCase {
-    let settings = CoreSettings()   // 無 budget:估算路徑不給百分比
+    let settings = CoreSettings()
 
     // MARK: (a) 5h:reset 已過 / 無 reset 且 >5h → unknown
 
@@ -78,61 +77,6 @@ final class ClaudeStatuslineStalenessTests: XCTestCase {
         XCTAssertEqual(scoped.first { $0.displayName == "Fable" }?.observedAt, date("2026-01-15T00:00:00Z"),
                        "沿用的舊 Fable 不得借用新檔的 captured_at")
         XCTAssertEqual(scoped.first { $0.displayName == "Other" }?.observedAt, date("2026-01-15T10:00:00Z"))
-    }
-
-    // MARK: hook 端到端
-
-    private func runHook(dataDir: URL, payload: String) throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [root.appendingPathComponent("Scripts/claude-statusline-hook.sh").path]
-        var env = ProcessInfo.processInfo.environment
-        env["AIPET_DATA_DIR"] = dataDir.path
-        env.removeValue(forKey: "AIPET_STATUSLINE_HOOK_ACTIVE")
-        process.environment = env
-        let stdin = Pipe()
-        process.standardInput = stdin
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        try process.run()
-        stdin.fileHandleForWriting.write(payload.data(using: .utf8)!)
-        stdin.fileHandleForWriting.closeFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0)
-    }
-
-    private static let seededFile = #"{"schema_version":1,"captured_at":"2026-01-15T00:00:00Z","model":null,"rate_limits":{"five_hour":{"used_percentage":9},"seven_day":{"used_percentage":30}},"model_scoped":[{"display_name":"Fable","used_percentage":41}]}"#
-
-    func testHookCarriesModelScopedWithOriginalTimestamp() throws {
-        let dataDir = makeTempDir()
-        let landed = dataDir.appendingPathComponent("claude-statusline.json")
-        try Self.seededFile.data(using: .utf8)!.write(to: landed)
-        try runHook(dataDir: dataDir,
-                    payload: #"{"rate_limits":{"five_hour":{"used_percentage":6},"seven_day":{"used_percentage":39}}}"#)
-        let readings = ClaudeCodeAdapter.readStatuslineRateLimits(from: [landed])
-        XCTAssertEqual(readings.first?.primary?.usedPercent, 6, "新的帳戶窗照常落地")
-        let scoped = ClaudeCodeAdapter.readModelScopedLimits(from: [landed])
-        XCTAssertEqual(scoped.count, 1)
-        XCTAssertEqual(scoped.first?.usedPercent, 41)
-        XCTAssertEqual(scoped.first?.observedAt, date("2026-01-15T00:00:00Z"),
-                       "沿用的 Fable 必須帶原始時間,app 才能標示其年齡")
-
-        // 第二次沿用:時間仍是最初那一筆,不得被中間那份檔的 captured_at 洗新
-        try runHook(dataDir: dataDir,
-                    payload: #"{"rate_limits":{"five_hour":{"used_percentage":7}}}"#)
-        XCTAssertEqual(ClaudeCodeAdapter.readModelScopedLimits(from: [landed]).first?.observedAt,
-                       date("2026-01-15T00:00:00Z"))
-    }
-
-    func testHookPayloadWithoutRateLimitsKeepsPreviousFile() throws {
-        let dataDir = makeTempDir()
-        let landed = dataDir.appendingPathComponent("claude-statusline.json")
-        try Self.seededFile.data(using: .utf8)!.write(to: landed)
-        try runHook(dataDir: dataDir, payload: #"{"model":{"id":"claude-fable-5","display_name":"Fable"}}"#)
-        XCTAssertEqual(try String(contentsOf: landed, encoding: .utf8), Self.seededFile,
-                       "payload 缺 rate_limits → 保留上一份好檔(不得用空 rate_limits + 新 captured_at 覆蓋)")
     }
 
     // MARK: (b) 週窗 / model-scoped:保留數值,超過 30 分鐘標示年齡

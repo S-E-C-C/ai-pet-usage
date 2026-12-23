@@ -27,8 +27,7 @@ private func makeReport(projects: [ProjectSummary], dataQuality: [String],
         buckets: [],
         pricingRows: pricingRows,
         unknownModels: [],
-        dataQuality: dataQuality,
-        petSummary: nil
+        dataQuality: dataQuality
     )
     return ReportGenerator.generateHTML(data)
 }
@@ -114,13 +113,12 @@ final class PrivacyRedactionTests: XCTestCase {
         XCTAssertFalse(out.contains("Optional("), "provider prefix must not render as Optional(...): \(out)")
         XCTAssertTrue(out.hasPrefix("claude-code:"), out)
     }
-    // grok S2-2:含 repo 相對路徑的固定樣板不得被 "/" 守門摧毀,而是對映到無路徑的乾淨訊息。
+    // grok S2-2:固定樣板不得被 "/" 守門摧毀,而是對映到乾淨訊息(只含指令名,不含任何路徑)。
     func testSafeDataQualityPercentUnavailableKeptWithoutPath() throws {
-        let out = PrivacyRedaction.safeDataQuality("claude-code: percent unavailable — install the statusline hook (Scripts/claude-statusline-hook.sh) for official limits, or set a token budget in Settings")
-        XCTAssertTrue(out.contains("percent unavailable"), out)
-        XCTAssertFalse(out.contains("Scripts/"), out)
-        XCTAssertFalse(out.contains("/"), out)
-        XCTAssertTrue(out != "A data-quality note was recorded.", "known template must not be generalized away")
+        for tail in ["no current reading from `claude /usage`", "see Scripts/secret.sh at /Users/alice/x"] {
+            let out = PrivacyRedaction.safeDataQuality("claude-code: percent unavailable — \(tail)")
+            XCTAssertEqual(out, "claude-code: usage percent unavailable (no current reading from claude /usage)")
+        }
     }
 }
 

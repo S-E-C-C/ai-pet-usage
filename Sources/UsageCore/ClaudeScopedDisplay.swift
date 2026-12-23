@@ -1,9 +1,9 @@
 import Foundation
 
-/// 「as of …」年齡標籤:provider 回報值(Claude statusline 週窗 / model-scoped)超過門檻仍保留數值,
-/// 但必須標出讀數年齡 —— desktop(Code tab)session 不呼叫 statusline hook,讀數可能停更數小時。
+/// 「as of …」年齡標籤:provider 回報值(Claude 週窗 / model-scoped)超過門檻仍保留數值,
+/// 但必須標出讀數年齡。
 public enum StatuslineAge {
-    /// 30 分鐘:hook 在 terminal session 活躍時每次刷新都寫檔,半小時沒更新已足以代表「不是即時值」,
+    /// 30 分鐘:探針約每 5 分鐘更新一次,半小時沒更新已足以代表「不是即時值」,
     /// 又不會在正常的短暫閒置中頻繁閃現標籤。
     public static let labelThreshold: TimeInterval = 30 * 60
 
@@ -86,7 +86,7 @@ public enum ClaudeScopedDisplay {
         providerId == "claude-code" || isScopedChromeId(providerId)
     }
 
-    /// After the account row, append one limit row per model-scoped weekly window from statusline.
+    /// After the account row, append one limit row per model-scoped weekly window.
     public static func expandLimitStates(_ states: [ProviderLimitState]) -> [ProviderLimitState] {
         var out: [ProviderLimitState] = []
         for st in states {
@@ -109,9 +109,8 @@ public enum ClaudeScopedDisplay {
             resetAt: row.resetsAt,
             windowMinutes: 10_080,
             confidence: base.weekly.confidence == .stale ? .stale : .high,
-            idle: false,
             observedAt: row.observedAt)
-        let five = LimitWindowState(windowMinutes: 300, confidence: .high, idle: true)
+        let five = LimitWindowState(windowMinutes: 300, confidence: .high)
         return ProviderLimitState(
             providerId: providerId,
             fiveHour: five,
@@ -121,7 +120,7 @@ public enum ClaudeScopedDisplay {
             lastReadingAt: row.observedAt,
             warning: .ok,
             planType: base.planType,
-            lastSourceDescription: "Claude Code statusline · \(row.displayName)",
+            lastSourceDescription: "claude /usage · \(row.displayName)",
             fiveHourOfficial: .absent,
             weeklyOfficial: .usable,
             todayActivityPercent: nil,

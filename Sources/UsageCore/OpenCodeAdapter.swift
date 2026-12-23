@@ -72,13 +72,6 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
         return ProviderAvailability(available: true, detail: "found \(dbURL.path)", disclosure: disclosure)
     }
 
-    /// db 與 wal 同 id 各報一筆:WAL 模式下寫入常只落 `-wal`,主檔 mtime 可能停在上次
-    /// checkpoint —— diag 的同 id 合併取較新者,WAL 活躍不得誤判 stale(R2 grok F3)。
-    public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        [DiagnosticSourceDescriptor(id: .opencodeDb, url: dbURL),
-         DiagnosticSourceDescriptor(id: .opencodeDb, url: URL(fileURLWithPath: dbURL.path + "-wal"))]
-    }
-
     public func explainDataSources() -> String {
         "Reads opencode's local SQLite database (~/.local/share/opencode/opencode.db, or under XDG_DATA_HOME) strictly read-only — only the per-session usage counters: token counts (input/output/reasoning/cache), opencode's own cost figure, model ID, project directory, and timestamps from the `session` table. A runtime SQLite authorizer allowlists exactly those columns: message/prompt content tables and the credential/account tables that share this database are never queried. Standard WAL read coordination only; database content is never modified. Costs are opencode-reported (models.dev rates) and labelled estimated. OpenCode exposes no usage limits locally, so no usage percent is shown."
     }

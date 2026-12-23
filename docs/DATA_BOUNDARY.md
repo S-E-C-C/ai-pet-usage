@@ -8,32 +8,30 @@ Columns:
 - **Read?** — does the app read it from your machine at all.
 - **Persisted locally** — whether it is written to app storage on disk, and where.
 - **HTML report** — whether it can appear in an exported HTML report.
-- **`aipet diag`** — whether it can appear in the redacted diagnostic.
 - **Network** — whether it is ever sent off the machine.
 
-| Data class | Read? | Persisted locally | HTML report | `aipet diag` | Network |
-|---|---|---|---|---|---|
-| Prompts, assistant / tool message content, attachments | Scanned as bytes, **not extracted** † | No | No | No | **No** |
-| Auth files, API keys, tokens | **No** — except the reviewed narrow credential rows below (‡, §) | No | No | No | **No** |
-| opencode `auth.json` → the `openrouter` API key (only while the **opt-in** credits monitor is on) | Narrow ‡ | No | No | No | **Only** as the `Authorization` header to `openrouter.ai` (HTTPS, redirects refused) |
-| OpenRouter credit totals (purchased / used / derived remaining) | Received from openrouter.ai (opt-in) | No — memory only | No | No | Received only; never re-sent |
-| Colab CLI OAuth (Keychain `google-colab-cli` or legacy `token.json`) | **No** — subprocess-only; app never reads credentials | No | No | No | **No** (subprocess uses the CLI's own session) |
-| Colab compute-unit balance / burn rate / active VMs | Parsed from `colab usage` stdout (opt-in) | Balance and hourly rate in `widget-snapshot.json` (widget); the rest memory only | No | No | CLI talks to Google; app does not open its own HTTPS connection |
-| Grok CLI `auth.json` → the session token (only while the **opt-in** Grok quota card is on; *Phase 1, shipped* §) | Narrow § | No | No | No | **Only** as auth headers to `cli-chat-proxy.grok.com` (HTTPS, redirects refused) |
-| Grok quota response (received) | Received (opt-in); only `creditUsagePercent` and the billing-period end are extracted | Rounded % and reset time in `widget-snapshot.json` (widget) | No | No | Received only; never re-sent |
-| Cursor dashboard token — bearer file, env `CURSOR_ACCESS_TOKEN`, or the plaintext `cursorAuth/accessToken` row of `state.vscdb` (only while the **opt-in** Cursor plan usage is on and allowed) | Narrow; never Keychain | No (a locked `state.vscdb` is copied to a temporary folder for the read, then deleted) | No | No | **Only** as the `Authorization: Bearer` header to `api2.cursor.sh` (HTTPS, redirects refused) |
-| Cursor plan usage response (received) | Received (opt-in); only the two plan percentages and billing-cycle dates are extracted | Rounded % and reset time in `widget-snapshot.json` (widget) | No | No | Received only; never re-sent |
-| Antigravity `agy -p /usage` reply (opt-in) | Parsed from the agy subprocess stdout | `antigravity-quota.json`; the Gemini Models reading also as the "Limit percentages" row; `widget-snapshot.json` | As the "Limit percentages" row | As the "Limit percentages" row | App makes no call; the agy CLI talks to Antigravity |
-| Codex limit replies from the local `codex app-server` helper | Received over local stdio when Codex is enabled (default) and the Codex CLI is installed | Only percentages, window lengths, reset times and the sanitized plan, as the "Limit percentages" and "Plan" rows | As those rows | As those rows | Not sent by the app (received from the helper over local stdio; this inventory does not describe the helper's own traffic — see "Local helpers") |
-| Per-event **token counts** (usage) | Yes | `ledger.jsonl` | Yes | Yes | **No** |
-| **Full local paths** — cwd/`projectId`, `sourcePath`, scan-state keys, export folder | Yes | `ledger.jsonl`, `scan-state.json`, `settings.json` (export folder), LaunchAgent | **No** (basename only) | **No** | **No** |
-| Project **names** (basename, redacted) | Derived | `ledger.jsonl` (shown redacted) | Yes | No | **No** |
-| Model IDs | Yes | `ledger.jsonl` | Yes | **No** | **No** |
-| Limit percentages, reset times, confidence | Yes (when provider exposes) | `limits-state.json` | Yes | Yes | **No** |
-| Plan / subscription-tier label | Yes (narrow) | `limits-state.json` | **No** | No | **No** |
-| Activity timestamps | Yes | `ledger.jsonl` | Yes (times) | **Bucketed age only** | **No** |
-| App version | — | — | No | Yes | **Version only**, in the update-check `User-Agent` |
-| OS version | — | — | No | Yes | **No** (diag only; not on the wire) |
+| Data class | Read? | Persisted locally | HTML report | Network |
+|---|---|---|---|---|
+| Prompts, assistant / tool message content, attachments | Scanned as bytes, **not extracted** † | No | No | **No** |
+| Auth files, API keys, tokens | **No** — except the reviewed narrow credential rows below (‡, §) | No | No | **No** |
+| opencode `auth.json` → the `openrouter` API key (only while the **opt-in** credits monitor is on) | Narrow ‡ | No | No | **Only** as the `Authorization` header to `openrouter.ai` (HTTPS, redirects refused) |
+| OpenRouter credit totals (purchased / used / derived remaining) | Received from openrouter.ai (opt-in) | No — memory only | No | Received only; never re-sent |
+| Colab CLI OAuth (Keychain `google-colab-cli` or legacy `token.json`) | **No** — subprocess-only; app never reads credentials | No | No | **No** (subprocess uses the CLI's own session) |
+| Colab compute-unit balance / burn rate / active VMs | Parsed from `colab usage` stdout (opt-in) | Balance and hourly rate in `widget-snapshot.json` (widget); the rest memory only | No | CLI talks to Google; app does not open its own HTTPS connection |
+| Grok CLI `auth.json` → the session token (only while the **opt-in** Grok quota card is on; *Phase 1, shipped* §) | Narrow § | No | No | **Only** as auth headers to `cli-chat-proxy.grok.com` (HTTPS, redirects refused) |
+| Grok quota response (received) | Received (opt-in); only `creditUsagePercent` and the billing-period end are extracted | Rounded % and reset time in `widget-snapshot.json` (widget) | No | Received only; never re-sent |
+| Cursor dashboard token — bearer file, env `CURSOR_ACCESS_TOKEN`, or the plaintext `cursorAuth/accessToken` row of `state.vscdb` (only while the **opt-in** Cursor plan usage is on and allowed) | Narrow; never Keychain | No (a locked `state.vscdb` is copied to a temporary folder for the read, then deleted) | No | **Only** as the `Authorization: Bearer` header to `api2.cursor.sh` (HTTPS, redirects refused) |
+| Cursor plan usage response (received) | Received (opt-in); only the two plan percentages and billing-cycle dates are extracted | Rounded % and reset time in `widget-snapshot.json` (widget) | No | Received only; never re-sent |
+| Antigravity `agy -p /usage` reply (opt-in) | Parsed from the agy subprocess stdout | `antigravity-quota.json`; the Gemini Models reading also as the "Limit percentages" row; `widget-snapshot.json` | As the "Limit percentages" row | App makes no call; the agy CLI talks to Antigravity |
+| Codex limit replies from the local `codex app-server` helper | Received over local stdio when Codex is enabled (default) and the Codex CLI is installed | Only percentages, window lengths, reset times and the sanitized plan, as the "Limit percentages" and "Plan" rows | As those rows | Not sent by the app (received from the helper over local stdio; this inventory does not describe the helper's own traffic — see "Local helpers") |
+| Per-event **token counts** (usage) | Yes | `ledger.jsonl` | Yes | **No** |
+| **Full local paths** — cwd/`projectId`, `sourcePath`, scan-state keys, export folder | Yes | `ledger.jsonl`, `scan-state.json`, `settings.json` (export folder), LaunchAgent | **No** (basename only) | **No** |
+| Project **names** (basename, redacted) | Derived | `ledger.jsonl` (shown redacted) | Yes | **No** |
+| Model IDs | Yes | `ledger.jsonl` | Yes | **No** |
+| Limit percentages, reset times, confidence | Yes (when provider exposes) | `limits-state.json` | Yes | **No** |
+| Plan / subscription-tier label | Yes (narrow) | `limits-state.json` | **No** | **No** |
+| Activity timestamps | Yes | `ledger.jsonl` | Yes (times) | **No** |
+| App version | — | — | No | **Version only**, in the update-check `User-Agent` |
 
 † **Scanned vs extracted.** To find usage lines, the scanner reads raw log bytes; what is guaranteed is that
 message content is **never extracted into the app's data model, retained, written to disk, exported, or
@@ -109,7 +107,7 @@ The app starts these command-line programs; each may contact its own service wit
 app never reads.
 
 - **Codex official limits.** When the Codex provider is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local helper (`codex app-server`) at most about once a minute to read your official Codex rate limits. From its reply the app keeps only the 5-hour and weekly limit percentages, the window lengths that tell those two apart, their reset times, and a sanitized plan label, stored with your other limit readings. The helper is a program from your installed Codex CLI, not part of this app; this document does not describe the helper's own behavior. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes.
-- **Claude Code limits** (`claude /usage`): when the Claude Code provider is enabled (the default), the `claude` CLI is installed, and the newest Claude limit reading is at least 5 minutes old (the desktop app never calls the statusline hook), the app runs `claude /usage` in a hidden terminal, at most every 5 minutes, and reads the 5-hour, weekly and per-model percentages and reset times off the screen. Each run is a short Claude Code session: the CLI uses its own login and may contact Anthropic, your `SessionStart` and statusline hooks run, and Claude Code leaves a small session file under `~/.claude/projects/`. `/usage` is a local command, so no model request is made. The app reads no credential and saves only the percentages and reset times, in `claude-usage-probe.json` in its data folder. There is no separate switch: turning off the Claude Code provider stops it.
+- **Claude Code limits** (`claude /usage`): when the Claude Code provider is enabled (the default), the `claude` CLI is installed, and the newest Claude limit reading is at least 5 minutes old, the app runs `claude /usage` in a hidden terminal, at most every 5 minutes, and reads the 5-hour, weekly and per-model percentages and reset times off the screen. Each run is a short Claude Code session: the CLI uses its own login and may contact Anthropic, your `SessionStart` hooks and any statusline command you configured run, and Claude Code leaves a small session file under `~/.claude/projects/`. `/usage` is a local command, so no model request is made. The app reads no credential and saves only the percentages and reset times, in `claude-usage-probe.json` in its data folder. There is no separate switch: turning off the Claude Code provider stops it.
 - **Colab credits** (opt-in, off by default — Settings → Providers): runs `colab usage` about every
   15 minutes, on enable and on manual Refresh (and `zsh -l -c "command -v colab"` to locate it). Only the
   three labeled stdout fields are parsed; the balance and hourly rate also go to the widget snapshot.
@@ -133,17 +131,17 @@ local paths and raw error text (custom roots print as `custom root (details hidd
 line; data-quality notes go through the closed-vocabulary templates; every dynamic string is
 control-character-stripped) — but it still shows project **basenames**, plan labels, usage numbers and
 exact times, so it is **not** a public share artifact. `--full` opts back into raw paths and raw error
-text for local debugging (with a stderr warning). For anything you paste publicly, use `aipet diag` or a
-default HTML report — those are the paste-hardened artifacts.
+text for local debugging (with a stderr warning). For anything you paste publicly, use a
+default HTML report — that is the paste-hardened artifact.
 
 ### The contributor rule
 
-A change may not move a **No** to **Yes** in the *HTML report*, *`aipet diag`*, or *Network* columns without
+A change may not move a **No** to **Yes** in the *HTML report* or *Network* columns without
 review — that is the boundary this file exists to protect. Message content must stay **No** everywhere, and
 auth material stays **No** everywhere except the reviewed credential rows above (the opencode key ‡, the
 Grok token §, and the Cursor dashboard token): each may appear **only** as auth headers of its own opt-in request to its one
-hardcoded host, never in storage, reports, diagnostics, or any other host. (The one transient exception: when
+hardcoded host, never in storage, reports, or any other host. (The one transient exception: when
 Cursor's `state.vscdb` is locked, the database — which holds the token — is copied to a temporary folder for the
-read and deleted afterwards.) "Usage token counts" (allowed in ledger/report/diag) are **not** the same as
+read and deleted afterwards.) "Usage token counts" (allowed in ledger/report) are **not** the same as
 "auth tokens / keys". See [`CONTRIBUTING.md`](../CONTRIBUTING.md) and
 [`ADAPTER_CONTRACT.md`](ADAPTER_CONTRACT.md).

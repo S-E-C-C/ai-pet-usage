@@ -24,13 +24,12 @@ let package = Package(
             // 否則無 --product 的 `build -c release` 在 usagecore-tests 失敗(debug 本就預設開啟)。
             swiftSettings: swift5 + [.unsafeFlags(["-enable-testing"], .when(configuration: .release))]
         ),
-        .target(name: "PetCore", dependencies: ["UsageCore"], swiftSettings: swift5),
-        .executableTarget(name: "AIPetUsage", dependencies: ["UsageCore", "PetCore"], swiftSettings: swift5),
-        .executableTarget(name: "aipet", dependencies: ["UsageCore", "PetCore"], swiftSettings: swift5),
+        .executableTarget(name: "AIPetUsage", dependencies: ["UsageCore"], swiftSettings: swift5),
+        .executableTarget(name: "aipet", dependencies: ["UsageCore"], swiftSettings: swift5),
         // 註:此機器的 CLT 不含 XCTest,測試以獨立執行檔跑:`Scripts/swiftpm.sh run usagecore-tests`
         .executableTarget(
             name: "usagecore-tests",
-            dependencies: ["UsageCore", "PetCore"],
+            dependencies: ["UsageCore"],
             resources: [.copy("Fixtures")],
             swiftSettings: swift5
         ),

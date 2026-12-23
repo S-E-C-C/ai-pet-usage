@@ -1,16 +1,15 @@
 import Foundation
 import AppKit
 import UsageCore
-import PetCore
 
 // Appearance V1(owner-locked contract,reviews/appearance-v1/DESIGN-NOTE.md):
 //   * app 層級偏好 System / Light / Dark,經 `NSApp.appearance` 整 app 一體套用;
 //   * 持久化在 GUI-only `AppSettings`,缺鍵/未知值 fail-soft → `.system`,不得毒化 sibling 設定;
 //   * badge exception:選單列徽章跟隨**系統**外觀(注入 `systemIsDark`),不讀 NSApp.effectiveAppearance。
-// 證據分工(owner tightening 2):PetCore 單元測試證可抽出的語意;source guard 鎖 app target 的
+// 證據分工(owner tightening 2):UsageCore 單元測試證可抽出的語意;source guard 鎖 app target 的
 // 可執行接線(usagecore-tests 無法 import executable target);live 手動切換 / 重啟持久化 = runtime acceptance。
 
-// MARK: - PetCore 語意
+// MARK: - UsageCore 語意
 
 final class AppearanceTests: XCTestCase {
     /// 模擬 `AppSettings` 的逐鍵寬容解碼形狀:appearance 走 `decodeTolerant`,sibling 各自逐鍵解碼。
@@ -177,13 +176,13 @@ final class AppearanceTests: XCTestCase {
         let badges = MenuBadgeBuilder.badges(from: [
             (id: "claude-code", displayName: nil,
              badgeLabel: "  Alpha\n\tBeta\tGamma Delta  ",
-             fiveHour: 1, weekly: nil, idle: false, todayActivityPercent: nil),
+             fiveHour: 1, weekly: nil, todayActivityPercent: nil),
         ], warn: 80, danger: 95)
         XCTAssertEqual(badges.first?.badgeLabel, "Alpha Beta Gam")
 
         let fallback = MenuBadgeBuilder.badges(from: [
             (id: "claude-code", displayName: nil, badgeLabel: " \n\t ",
-             fiveHour: 1, weekly: nil, idle: false, todayActivityPercent: nil),
+             fiveHour: 1, weekly: nil, todayActivityPercent: nil),
         ], warn: 80, danger: 95)
         XCTAssertEqual(fallback.first?.badgeLabel, "CC")
 
@@ -261,7 +260,7 @@ final class AppearanceTests: XCTestCase {
 
 /// 鎖住 usagecore-tests 無法直接執行的 glue:AppSettings 用 tolerant decode、AppModel 單一 refresh authority、
 /// 啟動/手動變更都走 `applyAppearancePreference()`、MenuBarLabel 把系統外觀注入 renderer、CoreSettings/CLI 零耦合。
-/// 這些守則只鎖接線形狀;行為證據在上方 PetCore 測試 + runtime acceptance(owner tightening 2)。
+/// 這些守則只鎖接線形狀;行為證據在上方 UsageCore 測試 + runtime acceptance(owner tightening 2)。
 final class AppearanceWiringGuardTests: XCTestCase {
     private func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 

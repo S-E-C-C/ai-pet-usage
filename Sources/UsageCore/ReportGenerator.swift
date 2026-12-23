@@ -15,7 +15,6 @@ public struct ReportData: Sendable {
     public var pricingRows: [ModelPrice]
     public var unknownModels: [(String, Int)]
     public var dataQuality: [String]
-    public var petSummary: String?
     public var streak: UsageStreak
     public var dailyHeat: [DayBucket]
 
@@ -23,7 +22,7 @@ public struct ReportData: Sendable {
                 totals: TokenBreakdown, cost: CostResult, byProvider: [ProviderDaySummary],
                 limitStates: [ProviderLimitState], projects: [ProjectSummary], models: [ModelUsageSummary],
                 buckets: [(String, Int)], pricingRows: [ModelPrice], unknownModels: [(String, Int)],
-                dataQuality: [String], petSummary: String?,
+                dataQuality: [String],
                 streak: UsageStreak = UsageStreak(current: 0, longest: 0),
                 dailyHeat: [DayBucket] = []) {
         self.title = title
@@ -40,7 +39,6 @@ public struct ReportData: Sendable {
         self.pricingRows = pricingRows
         self.unknownModels = unknownModels
         self.dataQuality = dataQuality
-        self.petSummary = petSummary
         self.streak = streak
         self.dailyHeat = dailyHeat
     }
@@ -186,15 +184,11 @@ public enum ReportGenerator {
             html += "</ul>"
         }
         html += """
-        <p class="note">Values marked <em>estimated</em> derive from local token counts and configurable budgets,
-        not from provider-reported percentages. <em>High</em> confidence limit rows come directly from
+        <p class="note">Values marked <em>estimated</em> are the app's own figures (for example a
+        window that has just reset), not provider-reported percentages. <em>High</em> confidence limit rows come directly from
         provider-reported rate-limit data found in local logs.</p>
         </section>
         """
-
-        if let pet = data.petSummary {
-            html += "<section><h2>Pet summary</h2><p>\(esc(pet))</p></section>"
-        }
 
         html += """
         <footer>
@@ -210,20 +204,8 @@ public enum ReportGenerator {
 
     private static func limitRow(providerId: String, name: String, w: LimitWindowState, warning: WarningState, df: DateFormatter) -> String {
         var used = "—"
-        if w.idle {
-            used = "idle"
-        } else if let p = w.usedPercent {
-            used = pct(p)
-            if let t = w.usedTokens, let b = w.budgetTokens {
-                used += " (\(fmtTokens(t)) / \(fmtTokens(b)))"
-            }
-        } else if let t = w.usedTokens {
-            used = "\(fmtTokens(t)) tokens (no budget set)"
-        }
-        var resets = w.idle ? "no active 5h window" : (w.resetAt.map { df.string(from: $0) } ?? "—")
-        if name == "Weekly", w.resetAt == nil, w.usedTokens != nil {
-            resets = "rolling 7-day"
-        }
+        if let p = w.usedPercent { used = pct(p) }
+        let resets = w.resetAt.map { df.string(from: $0) } ?? "—"
         let stateBadge: String
         switch warning {
         case .exhausted: stateBadge = "<span class=\"badge bad\">exhausted</span>"

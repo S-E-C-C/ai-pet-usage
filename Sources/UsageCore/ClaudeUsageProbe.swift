@@ -1,24 +1,19 @@
 import Foundation
 import Darwin
 
-/// Claude Code 額度的 **`/usage` 探針**(statusline 的備援來源)。
-///
-/// 為何需要:Claude desktop 的 session **從不呼叫** statusLine 指令(實測 2026-11-16:探針記錄
-/// 整段 desktop session 0 次呼叫;終端機 `claude` 每則訊息都呼叫)。只用 desktop 時
-/// `claude-statusline.json` 會停在幾小時前,meter 顯示的是舊值。
+/// Claude Code 額度的 **`/usage` 探針**:Claude 限額的唯一來源。
 ///
 /// 做法(與 Codex app-server 同精神:問 CLI,不碰登入憑證):
 ///   - 在隱藏的 pseudo-terminal 裡跑 `claude /usage`(cwd = home 底下專用的空目錄,沿用 home 的信任),讀畫面文字後確定性拆除。
 ///   - **不讀 Keychain、不抽 token、不打 API**;`/usage` 是本機指令,不發模型請求(實測 session 檔
 ///     只有 local_command 紀錄、無 assistant/usage)。
-///   - 解析結果寫成與 hook 相同 schema 的落地檔 `claude-usage-probe.json`,由
-///     `ClaudeCodeAdapter` 既有的「各窗取最新 captured_at」邏輯併入;另含 Fable 等 model-scoped 週窗
-///     (statusline payload 沒有這欄)。
+///   - 解析結果寫成落地檔 `claude-usage-probe.json`,由
+///     `ClaudeCodeAdapter` 併入;另含 Fable 等 model-scoped 週窗。
 ///   - fail-soft:找不到 claude / 未登入 / 信任提示 / 畫面格式變了 / 逾時 → 不寫檔(絕不造 0%)。
 ///
 /// 已知副作用(owner 2026-11-16 知悉):每次探針會啟動一個 Claude Code session —— 觸發使用者的
-/// SessionStart hook 與 statusline hook,並在 `~/.claude/projects/<探針工作目錄>/` 留一個小 session 檔。
-/// 故只在 statusline 讀數陳舊時才跑,且受最小間隔閘限制。
+/// SessionStart hook 與使用者自己設定的 statusline 指令,並在 `~/.claude/projects/<探針工作目錄>/` 留一個小 session 檔。
+/// 故只在讀數陳舊時才跑,且受最小間隔閘限制。
 public enum ClaudeUsageProbe {
 
     public static let landingFileName = "claude-usage-probe.json"
@@ -27,7 +22,7 @@ public enum ClaudeUsageProbe {
         AppPaths.dataDirectory().appendingPathComponent(landingFileName)
     }
 
-    /// statusline / 探針讀數多舊才跑探針。
+    /// 讀數多舊才跑探針。
     public static let staleAfter: TimeInterval = 5 * 60
     /// 兩次探針的最小間隔(單調時鐘;含手動)。
     public static let minInterval: TimeInterval = 5 * 60
@@ -240,7 +235,7 @@ public enum ClaudeUsageProbe {
         }.min()
     }
 
-    // MARK: - 落地檔(與 hook 同 schema)
+    // MARK: - 落地檔
 
     public static func landingJSON(_ p: Parsed, capturedAt: Date) -> Data? {
         func win(_ w: Window) -> [String: Any] {
@@ -300,8 +295,7 @@ public enum ClaudeUsageProbe {
         }
     }
 
-    /// 各 statusline 來源的讀數時間,與 `ClaudeCodeAdapter` 同規則:`captured_at`,缺鍵才退檔案 mtime
-    /// (第三方工具寫的 `~/.claude/usage-status.json` 是官方 payload 原文,沒有 captured_at)。
+    /// 各落地檔的讀數時間,與 `ClaudeCodeAdapter` 同規則:`captured_at`,缺鍵才退檔案 mtime。
     /// 缺檔 / 壞檔 / rate_limits 裡沒有任何可用的 5h/週窗百分比 → nil(空殼不能證明新鮮)。
     public static func freshnessStamps(of urls: [URL]) -> [Date?] {
         urls.map { url in
@@ -317,7 +311,7 @@ public enum ClaudeUsageProbe {
         }
     }
 
-    /// 只有在**所有**來源(statusline hook 與上一次探針)都陳舊或缺檔時才探。
+    /// 只有在上一次讀數陳舊或缺檔時才探。
     /// 未來時間戳(時鐘漂移/竄改)視為不可信 → 不能拿來證明新鮮。
     public static func shouldProbe(capturedAts: [Date?], now: Date, staleAfter: TimeInterval = staleAfter) -> Bool {
         let trusted = capturedAts.compactMap { $0 }.filter { $0 <= now.addingTimeInterval(60) }

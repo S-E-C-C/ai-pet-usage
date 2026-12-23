@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 import UsageCore
-import PetCore
 
 @main
 struct AIPetUsageApp: App {

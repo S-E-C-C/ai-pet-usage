@@ -1,6 +1,6 @@
 import SwiftUI
 import AppKit
-import PetCore
+import UsageCore
 
 // MARK: - Dashboard text colors
 

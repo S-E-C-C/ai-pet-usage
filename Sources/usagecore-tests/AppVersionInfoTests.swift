@@ -114,7 +114,9 @@ final class VersionIdentityWiringGuardTests: XCTestCase {
             XCTAssertFalse(text.contains("infoDictionary"), "\(f) reads Info.plist directly")
             XCTAssertFalse(text.contains("\"CFBundleShortVersionString\""), "\(f) reads CFBundleShortVersionString directly")
             XCTAssertFalse(text.contains("\"AIPetUsageBuildChannel\""), "\(f) reads AIPetUsageBuildChannel directly")
-            XCTAssertTrue(text.contains("AppVersionInfo"), "\(f) must use AppVersionInfo")
+            if f != "Sources/aipet/main.swift" {   // the CLI shows no version; it must only not read one directly
+                XCTAssertTrue(text.contains("AppVersionInfo"), "\(f) must use AppVersionInfo")
+            }
         }
         let dirs = ["Sources/AIPetUsage", "Sources/aipet"]
         for d in dirs {

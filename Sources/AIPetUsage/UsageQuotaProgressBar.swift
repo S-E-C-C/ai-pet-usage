@@ -1,5 +1,5 @@
 import SwiftUI
-import PetCore
+import UsageCore
 
 /// Compact horizontal quota meter (OpenBot rail style): used % with warn/danger fill.
 struct UsageQuotaProgressBar: View {
@@ -43,7 +43,6 @@ struct UsageQuotaProgressBar: View {
 struct UsageQuotaMeterRow: View {
     let label: String
     var percent: Double?
-    var valueText: String?
     var warn: Double = 80
     var danger: Double = 99.5
     /// nil = fill the space between label and value (menu panel rows).
@@ -81,7 +80,6 @@ struct UsageQuotaMeterRow: View {
     }
 
     private var displayValue: String {
-        if let valueText { return valueText }
         guard let percent else { return "—" }
         return "\(Int(percent.rounded()))%"
     }
@@ -90,5 +88,31 @@ struct UsageQuotaMeterRow: View {
         guard let percent else { return .secondary }
         let severity = UsageSeverity.of(percent: percent, warn: warn, danger: danger)
         return severityColor(severity) ?? .primary
+    }
+}
+
+struct GaugeBar: View {
+    let percent: Double
+    let warn: Double
+    /// 紅色門檻:與 severity 上色一致改用 danger 閾值(預設維持既有 99.5 相容)。
+    var danger: Double = 99.5
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                if percent > 0 {
+                    Capsule()
+                        .fill(color)
+                        .frame(width: max(3, geo.size.width * min(1, percent / 100)))
+                }
+            }
+        }
+    }
+
+    private var color: Color {
+        if percent >= danger { return .red }
+        if percent >= warn { return .orange }
+        return .blue
     }
 }

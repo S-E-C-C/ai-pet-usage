@@ -125,17 +125,6 @@ public struct CursorIdeAdapter: ProviderAdapter {
         return ProviderAvailability(available: true, detail: detail, disclosure: disclosure)
     }
 
-    public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        var out: [DiagnosticSourceDescriptor] = []
-        if let root = candidateRoots.first {
-            out.append(DiagnosticSourceDescriptor(id: .cursorStructuredLogs, url: root))
-        }
-        if let host = agentHostLogFile {
-            out.append(DiagnosticSourceDescriptor(id: .cursorAgentHostLog, url: host))
-        }
-        return out
-    }
-
     public func explainDataSources() -> String {
         """
         Reads Cursor IDE structured logs (Cursor Structured Logs*.log) under ~/Library/Application Support/Cursor/logs \

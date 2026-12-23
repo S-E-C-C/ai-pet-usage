@@ -89,7 +89,8 @@ if [ "$STAGED_ONLY" = "1" ]; then
   # Diff the saved HEAD and index tree (checked before and after Phase 1), not the live index.
   DIFF_HEAD="$(git diff --name-only "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null | head -80 || true)"
   STAT="$(git diff --stat "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null || true)"
-  DIFF_PATCH="$(git diff "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
+  # Deleted files are listed by name only: their old text tells a reviewer nothing the stat does not.
+  DIFF_PATCH="$(git diff -M --irreversible-delete "$STAGED_HEAD" "$STAGED_TREE" 2>/dev/null | head -n "$DIFF_MAX_LINES" || true)"
   PACKET_SCOPE="Staged index vs HEAD (slice review)"
   DIFF_RANGE="HEAD"
 elif git rev-parse --verify "$BASE_REF" >/dev/null 2>&1; then

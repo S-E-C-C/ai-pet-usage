@@ -2,7 +2,6 @@ import Foundation
 import UsageCore
 
 // RAM P0(2026-09-02)測試面。
-// C:fiveHourBlock 串流入口 —— array/streaming parity + 絕對語義 pin(防兩入口同壞)。
 // D:scan-state fingerprint 讀取快取 + 「canonical == durable 才寫」——
 //    跨行程 oracle(A 快取後,B 改 durable 狀態,A 下一輪必須看見且不得 clobber)、
 //    idle tick 不重寫(inode/mtime 不動)、malformed 仍照 #44 契約 A 中止。
@@ -30,73 +29,6 @@ private func ramTempDir() -> URL {
 private func ramEvent(_ id: String, _ providerId: String, at ts: Date, input: Int) -> UsageEvent {
     UsageEvent(id: id, providerId: providerId, timestamp: ts,
                tokens: TokenBreakdown(input: input), sourceKind: "test")
-}
-
-// MARK: - C:fiveHourBlock parity
-
-final class FiveHourBlockParityTests: XCTestCase {
-    func testStreamingEntryMatchesArrayEntryAndPinnedSemantics() throws {
-        let dir = ramTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let now = ISO8601.parse("2026-09-02T10:30:00Z")!
-        let ledger = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
-        // 宣告輸入集(窗分組 tz-invariant,見下方 pin 註解):第一窗 = c1(+c2,相隔 1h);
-        // 第二窗 = c3(距 c1 5.5h,必越窗)+c4;夾雜 codex 事件必須被 providerId 過濾。
-        let c1 = ramEvent("c1", "claude-code", at: now.addingTimeInterval(-390 * 60), input: 10)
-        let c2 = ramEvent("c2", "claude-code", at: now.addingTimeInterval(-330 * 60), input: 20)
-        let c3 = ramEvent("c3", "claude-code", at: now.addingTimeInterval(-60 * 60), input: 40)
-        let c4 = ramEvent("c4", "claude-code", at: now.addingTimeInterval(-30 * 60), input: 80)
-        let x1 = ramEvent("x1", "codex", at: now.addingTimeInterval(-360 * 60), input: 999)
-        let x2 = ramEvent("x2", "codex", at: now.addingTimeInterval(-45 * 60), input: 999)
-        XCTAssertEqual(ledger.append([c1, x1, c2, c3, x2, c4]), 6)
-
-        let interval = DateInterval(start: now.addingTimeInterval(-8 * 86400), end: now)
-        let viaArray = LimitEngine.fiveHourBlock(
-            events: ledger.events(in: interval, providerId: "claude-code"), now: now)
-        let viaStream = LimitEngine.fiveHourBlock(
-            ledger: ledger, interval: interval, providerId: "claude-code", now: now)
-
-        // parity
-        XCTAssertEqual(viaArray?.start, viaStream?.start)
-        XCTAssertEqual(viaArray?.end, viaStream?.end)
-        XCTAssertEqual(viaArray?.tokens, viaStream?.tokens)
-        // 絕對語義 pin,tz-portable(xcheck r1 sol S1:舊版釘 UTC 絕對值,在非整點
-        // offset 時區(如 +05:45)假紅)。真正契約 =「Calendar.current 的本地整點
-        // floor 開窗、5 小時關窗」:以同一測試環境的 local calendar components 斷言
-        // floor 性質與視窗關係,不從 UTC 字串/固定 offset 推。窗分組(c1,c2 同窗;
-        // c3,c4 新窗)對任意 ≤1h 粒度的 offset 恆成立(c2−c1=1h<4h≤窗餘;
-        // c3−c1=5.5h>5h≥窗長)。tokens = c3+c4(codex 排除)。
-        guard let start = viaStream?.start, let end = viaStream?.end else {
-            return XCTFail("第二窗應為 active(now < end)")
-        }
-        let floorComps = Calendar.current.dateComponents([.minute, .second], from: start)
-        XCTAssertEqual(floorComps.minute, 0, "窗起點應為本地整點(minute==0)")
-        XCTAssertEqual(floorComps.second, 0, "窗起點應為本地整點(second==0)")
-        XCTAssertTrue(start <= c3.timestamp && c3.timestamp < start.addingTimeInterval(3600),
-                      "c3 應落在其本地整點 floor 起的一小時內")
-        XCTAssertEqual(end, start.addingTimeInterval(5 * 3600), "end == start + 5h")
-        XCTAssertEqual(viaStream?.tokens, 120)
-
-        // array 入口的防禦性排序仍在:亂序輸入結果不變。
-        let shuffled = LimitEngine.fiveHourBlock(events: [c4, c1, c3, c2], now: now)
-        XCTAssertEqual(shuffled?.start, viaStream?.start)
-        XCTAssertEqual(shuffled?.tokens, viaStream?.tokens)
-
-        // 視窗已收(now 越過 blockEnd)→ 兩入口皆 nil。
-        let later = now.addingTimeInterval(10 * 3600)
-        XCTAssertNil(LimitEngine.fiveHourBlock(
-            events: ledger.events(in: interval, providerId: "claude-code"), now: later))
-        XCTAssertNil(LimitEngine.fiveHourBlock(
-            ledger: ledger, interval: interval, providerId: "claude-code", now: later))
-
-        // 空區間 → 兩入口皆 nil。
-        let empty = DateInterval(start: now.addingTimeInterval(-16 * 86400),
-                                 end: now.addingTimeInterval(-15 * 86400))
-        XCTAssertNil(LimitEngine.fiveHourBlock(
-            events: ledger.events(in: empty, providerId: "claude-code"), now: now))
-        XCTAssertNil(LimitEngine.fiveHourBlock(
-            ledger: ledger, interval: empty, providerId: "claude-code", now: now))
-    }
 }
 
 // MARK: - D:scan-state 快取與寫出省略

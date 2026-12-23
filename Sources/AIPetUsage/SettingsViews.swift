@@ -1,12 +1,10 @@
 import SwiftUI
 import UsageCore
-import PetCore
 
 struct SettingsRoot: View {
     var body: some View {
         TabView {
             GeneralSettings().tabItem { Label("General", systemImage: "gear") }
-            PetSettings().tabItem { Label("Pet", systemImage: "pawprint") }
             ProviderSettings().tabItem { Label("Providers", systemImage: "puzzlepiece.extension") }
             DataHealthSettings().tabItem { Label("Data Health", systemImage: "waveform.path.ecg") }
             LimitsPricingSettings().tabItem { Label("Limits & Pricing", systemImage: "dollarsign.gauge.chart.lefthalf.righthalf") }
@@ -16,7 +14,7 @@ struct SettingsRoot: View {
     }
 }
 
-// MARK: - General(含 App Mode / 低 RAM 模式)
+// MARK: - General
 
 struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
@@ -34,21 +32,6 @@ struct GeneralSettings: View {
                 }
                 .padding(.vertical, 4)
             }
-            Section {
-                Picker("App mode", selection: Binding(
-                    get: { model.settings.appMode },
-                    set: { mode in model.updateSettings { $0.appMode = mode } }
-                )) {
-                    ForEach(AppMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.radioGroup)
-                Text("Monitor only skips the floating pet window, animations, and the feeding/XP engine entirely — useful when RAM is tight. Usage tracking, the menu bar, all three pages, notifications, and HTML export keep working.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
             // Appearance V1:app 層級 System / Light / Dark(整 app 一體;選單列徽章例外,跟系統)。
             // caption 決定尚未定案 —— 此候選刻意不加說明行。
             Section {
@@ -153,7 +136,7 @@ struct GeneralSettings: View {
             }
 
             Section {
-                Text("Limits shown in the menu bar, menu dropdown, and pet rings (Today and Limits pages always list enabled providers).")
+                Text("Limits shown in the menu bar and menu dropdown (Today and Limits pages always list enabled providers).")
                     .font(.caption).foregroundStyle(.secondary)
                 if model.chromeLimitStateOptions.isEmpty {
                     Text("Enable providers on the Providers tab, then refresh.")
@@ -221,7 +204,7 @@ struct GeneralSettings: View {
                     Text("Launch at login needs the bundled app (Scripts/build-app.sh).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Toggle("Quiet mode (freeze animations, silence notifications)", isOn: Binding(
+                Toggle("Quiet mode (silence notifications)", isOn: Binding(
                     get: { model.settings.quietMode },
                     set: { v in model.updateSettings { $0.quietMode = v } }
                 ))
@@ -291,119 +274,6 @@ struct GeneralSettings: View {
             Text("\(label) (\(code))")
                 .padding(.leading, indented ? 12 : 0)
         }
-    }
-}
-
-// MARK: - Pet
-
-struct PetSettings: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Form {
-            if model.settings.appMode == .monitorOnly {
-                Section {
-                    Label("Pet is disabled in Monitor-only mode. Switch back in General to re-enable.",
-                          systemImage: "moon.zzz")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Section {
-                // 物種:pack id 為統一選擇語意(A1/B5)。dog/cat 走 enum;Bird 走
-                // speciesPackIdOverride(無 enum case,V2 demo 通道,G1)。
-                Picker("Pet", selection: Binding(
-                    get: { model.settings.speciesPackId },
-                    set: { id in
-                        model.updateSettings {
-                            if let species = PetSpecies(packId: id) {
-                                $0.species = species
-                                $0.speciesPackIdOverride = nil
-                            } else {
-                                $0.speciesPackIdOverride = id
-                            }
-                        }
-                    }
-                )) {
-                    ForEach(PetSpecies.allCases, id: \.self) { s in
-                        Text(s.displayName).tag(s.packId)
-                    }
-                    if model.settings.petEngineV2Enabled {
-                        Text("Bird (V2 demo)").tag("bird")
-                    }
-                }
-                Toggle("Pet movement (wander when idle)", isOn: Binding(
-                    get: { model.settings.petWanderEnabled },
-                    set: { v in model.updateSettings { $0.petWanderEnabled = v } }
-                ))
-                Slider(value: Binding(
-                    get: { model.settings.petWanderRangePercent },
-                    set: { v in model.updateSettings { $0.petWanderRangePercent = v } }
-                ), in: 10...100, step: 5) {
-                    Text("Movement range (\(Int(model.settings.petWanderRangePercent))% of screen)")
-                }
-                .disabled(!model.settings.petWanderEnabled)
-                Text("The pet stays near where you last placed it — walking pets roam a horizontal band; the flying bird treats the range as a home box (smaller range = smaller area and lower flight). Movement pauses during warnings, quiet mode, and when Reduce Motion is enabled.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("Speech bubbles on mood changes", isOn: Binding(
-                    get: { model.settings.petSpeechEnabled },
-                    set: { v in model.updateSettings { $0.petSpeechEnabled = v } }
-                ))
-                Toggle("Show pet", isOn: Binding(
-                    get: { model.settings.petVisible },
-                    set: { v in model.updateSettings { $0.petVisible = v } }
-                ))
-                Slider(value: Binding(
-                    get: { model.settings.petSize },
-                    set: { v in model.updateSettings { $0.petSize = v } }
-                ), in: 64...160, step: 8) {
-                    Text("Size (\(Int(model.settings.petSize))pt)")
-                }
-                Slider(value: Binding(
-                    get: { model.settings.petOpacity },
-                    set: { v in model.updateSettings { $0.petOpacity = v } }
-                ), in: 0.35...1.0) {
-                    Text("Opacity")
-                }
-                Toggle("Click-through (pet ignores the mouse)", isOn: Binding(
-                    get: { model.settings.clickThrough },
-                    set: { v in model.updateSettings { $0.clickThrough = v } }
-                ))
-                Text("Drag the pet anywhere; its position is remembered. Click it for a status bubble; right-click to feed.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(model.settings.appMode == .monitorOnly)
-
-            Section("Experimental") {
-                Toggle("Pet Engine V2 (physics + behavior engine)", isOn: Binding(
-                    get: { model.settings.petEngineV2Enabled },
-                    set: { v in
-                        model.updateSettings {
-                            $0.petEngineV2Enabled = v
-                            // 關閉時若停在 Bird(V2 專屬),退回 dog(避免 dog 皮孤兒狀態)。
-                            if !v, $0.speciesPackIdOverride == "bird" {
-                                $0.speciesPackIdOverride = nil
-                                $0.species = .dog
-                            }
-                        }
-                    }
-                ))
-                Text("Experimental. Enables the new locomotion engine and the Bird species (flies, hovers, lands). Known limits until E3: dragging the pet while enabled snaps back to the engine's position; Bird uses the dog food menu.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(model.settings.appMode == .monitorOnly)
-
-            if model.settings.appMode == .full {
-                Section("Care") {
-                    LabeledContent("Level", value: "\(model.petState.level)  (\(Int(model.petState.xp)) XP)")
-                    LabeledContent("Fullness", value: "\(Int(model.petState.hunger))%")
-                    LabeledContent("Treats available", value: "\(model.treatsAvailable)")
-                    LabeledContent("Total feeds", value: "\(model.petState.totalFeeds)")
-                    Text("Treats are earned by real work time (1 per 25 active minutes, max 6/day). Token XP caps at 200/day; finishing a day without warnings grants +50 XP. Burning tokens for its own sake earns nothing extra.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .formStyle(.grouped)
     }
 }
 
@@ -780,19 +650,6 @@ struct LimitsPricingSettings: View {
                 }
             }
 
-            Section("Claude Code estimated budgets (fallback)") {
-                Text("Statusline official values take priority; token budgets are fallback estimates. Claude Code's own statusline payload carries official 5h/weekly percentages — run `aipet install-hook` once (bundled CLI; if your statusLine already points at a script, it wraps that script untouched) and they appear on their own. Budgets only kick in when no fresh statusline data exists. Codex never needs budgets.")
-                    .font(.caption).foregroundStyle(.secondary)
-                BudgetField(label: "5-hour budget (tokens)", value: Binding(
-                    get: { model.settings.core.claudeFiveHourTokenBudget },
-                    set: { v in model.updateSettings { $0.core.claudeFiveHourTokenBudget = v } }
-                ))
-                BudgetField(label: "Weekly budget (tokens)", value: Binding(
-                    get: { model.settings.core.claudeWeeklyTokenBudget },
-                    set: { v in model.updateSettings { $0.core.claudeWeeklyTokenBudget = v } }
-                ))
-            }
-
             Section("Model pricing (last 30 days of models seen)") {
                 if seenModels.isEmpty {
                     Text("No models seen yet.").foregroundStyle(.secondary)
@@ -854,30 +711,13 @@ struct LimitsPricingSettings: View {
             input: input,
             output: output,
             cacheRead: Double(cachePrice),
-            effectiveFrom: PetStateData.dayKey(for: Date())
+            effectiveFrom: PricingRegistry.dayKey(for: Date())
         )
         editingModel = nil
         Task {
             await model.coordinator.addPricingOverride(price)
             seenModels = await model.coordinator.modelsSeenWithPricing()
             await model.refreshNow()
-        }
-    }
-}
-
-struct BudgetField: View {
-    let label: String
-    @Binding var value: Int?
-    @State private var text = ""
-
-    var body: some View {
-        HStack {
-            TextField(label, text: $text, prompt: Text("empty = percent off"))
-                .textFieldStyle(.roundedBorder)
-                .onAppear { text = value.map(String.init) ?? "" }
-                .onSubmit { value = Int(text.replacingOccurrences(of: ",", with: "")) }
-            Button("Apply") { value = Int(text.replacingOccurrences(of: ",", with: "")) }
-                .controlSize(.small)
         }
     }
 }

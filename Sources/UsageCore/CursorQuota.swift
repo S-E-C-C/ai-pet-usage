@@ -228,9 +228,9 @@ public enum CursorQuotaDisplay {
                 providerId: pid,
                 fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
                 weekly: expired
-                    ? LimitWindowState(windowMinutes: win, confidence: .high, idle: false)
+                    ? LimitWindowState(windowMinutes: win, confidence: .high)
                     : LimitWindowState(usedPercent: used, resetAt: reset, windowMinutes: win,
-                                       confidence: .high, idle: false, observedAt: quota.fetchedAt),
+                                       confidence: .high, observedAt: quota.fetchedAt),
                 burnRateTokensPerHour: base?.burnRateTokensPerHour ?? 0,
                 lastEventAt: base?.lastEventAt,
                 lastReadingAt: quota.fetchedAt,
@@ -265,26 +265,6 @@ public enum CursorQuotaDisplay {
             }
             if isQuotaChromeId(st.providerId) { continue }
             out.append(st)
-        }
-        return out
-    }
-
-    /// Pet ring: one Cursor arc (Cursor models monthly primary).
-    public static func collapseForPetRings(_ states: [ProviderLimitState]) -> [ProviderLimitState] {
-        var out: [ProviderLimitState] = []
-        var inserted = false
-        for st in states {
-            if isQuotaChromeId(st.providerId) {
-                guard !inserted else { continue }
-                if let auto = states.first(where: { $0.providerId == autoId }) {
-                    out.append(auto)
-                } else if let any = states.first(where: { isQuotaChromeId($0.providerId) }) {
-                    out.append(any)
-                }
-                inserted = true
-            } else {
-                out.append(st)
-            }
         }
         return out
     }

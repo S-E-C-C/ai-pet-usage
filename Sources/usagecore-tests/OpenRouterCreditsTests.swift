@@ -1,6 +1,5 @@
 import Foundation
 import UsageCore
-import PetCore
 
 // MARK: - OpenRouter credits(opt-in 監控)—— 信任邊界測試(R1 雙審 C11)
 // 全部離線:key 解析、request 建構、回應解析、封閉詞彙呈現、泡泡行預算。
@@ -156,8 +155,6 @@ final class OpenRouterCreditsTests: XCTestCase {
         XCTAssertEqual(p.age, "3m")
         XCTAssertFalse(p.stale)
         XCTAssertEqual(p.barFraction ?? -1, 29.5697288 / 40, accuracy: 0.0001)
-        XCTAssertEqual(p.bubbleUsageLine, "OR $29.57 left")
-        XCTAssertEqual(p.bubbleDataLine, "OR reported · 3m")
         // computed 值不冠「official」;tooltip 為歸因句(reported totals + recency)
         XCTAssertFalse(p.tooltip.contains("official"))
         XCTAssertTrue(p.tooltip.contains("OpenRouter-reported totals"))
@@ -172,7 +169,6 @@ final class OpenRouterCreditsTests: XCTestCase {
         let p = status.presentation(now: now)
         XCTAssertTrue(p.stale, "快照超過 30 分鐘 → stale")
         XCTAssertEqual(p.primary, "$30.00 left")
-        XCTAssertEqual(p.bubbleUsageLine, "OR $30.00 left · 45m", "stale 時泡泡行必附年齡")
     }
 
     func testPresentationFailedAttemptKeepsAgedValueHonestly() {
@@ -184,8 +180,6 @@ final class OpenRouterCreditsTests: XCTestCase {
         XCTAssertEqual(p.detail, "last $29.57 · 2h")
         XCTAssertTrue(p.stale)
         XCTAssertNil(p.barFraction, "刷新失敗 → 不畫 bar,避免看似即時")
-        XCTAssertNil(p.bubbleUsageLine, "用量頁整行省略,不顯示可能過期的值")
-        XCTAssertEqual(p.bubbleDataLine, "OR unreachable · 2h")
     }
 
     func testPresentationErrorStatesWithoutSnapshot() {
@@ -195,16 +189,13 @@ final class OpenRouterCreditsTests: XCTestCase {
                                     lastOutcome: outcome).presentation(now: now)
         }
         XCTAssertEqual(present(nil).primary, "checking…")
-        XCTAssertNil(present(nil).bubbleDataLine)
         XCTAssertEqual(present(.noKey).primary, "no key — log in with opencode")
-        XCTAssertEqual(present(.noKey).bubbleDataLine, "OR no key")
         XCTAssertEqual(present(.keyRejected).primary, "key rejected — re-log in with opencode")
         XCTAssertEqual(present(.networkError).primary, "can't reach OpenRouter")
         XCTAssertEqual(present(.serverError).primary, "can't reach OpenRouter")
         XCTAssertEqual(present(.badReply).primary, "unexpected reply from OpenRouter")
         for outcome in [OpenRouterCreditsOutcome.noKey, .keyRejected, .networkError, .serverError, .badReply] {
             let p = present(outcome)
-            XCTAssertNil(p.bubbleUsageLine, "無快照的錯誤態不得出現在用量頁")
             XCTAssertNil(p.barFraction)
             XCTAssertFalse(p.tooltip.contains("sk-"), "任何呈現字串不得含 key 樣式")
         }
@@ -219,8 +210,6 @@ final class OpenRouterCreditsTests: XCTestCase {
         XCTAssertNil(p.detail, "絕不渲染「$0.00 left of $0」")
         XCTAssertNil(p.barFraction)
         // 成功取得的零額度是資料,不是錯誤 → 用量頁照樣呈現(R2 codex F4)。
-        XCTAssertEqual(p.bubbleUsageLine, "OR no credits")
-        XCTAssertEqual(p.bubbleDataLine, "OR no credits · now")
     }
 
     func testPresentationFailedAfterZeroCreditsShowsFailureNotZeroClaim() {
@@ -233,8 +222,6 @@ final class OpenRouterCreditsTests: XCTestCase {
         XCTAssertEqual(p.primary, "can't reach OpenRouter")
         XCTAssertEqual(p.detail, "no prepaid credits · 1h")
         XCTAssertTrue(p.stale)
-        XCTAssertNil(p.bubbleUsageLine)
-        XCTAssertEqual(p.bubbleDataLine, "OR unreachable · 1h")
         XCTAssertFalse(p.tooltip.contains("$0.00"), "失敗 tooltip 不得渲染 $0 假值")
     }
 
@@ -282,40 +269,8 @@ final class OpenRouterCreditsTests: XCTestCase {
         let p = status.presentation(now: now)
         XCTAssertEqual(p.primary, "over by $0.12", "透支如實顯示,不假裝 $0.00 left")
         XCTAssertEqual(p.barFraction ?? -1, 0, accuracy: 0.0001)
-        XCTAssertEqual(p.bubbleUsageLine, "OR over by $0.12")
     }
 
     // MARK: 泡泡行預算(決定性 +N more,絕不靜默截斷)
 
-    func testBubbleComposeWithoutExtraIsIdentityUpToBudget() {
-        for n in 0...4 {
-            let lines = (0..<n).map { "P\($0)" }
-            XCTAssertEqual(BubblePages.compose(providerLines: lines, extraLine: nil), lines,
-                           "extra 為 nil 且 ≤4 行時輸出位元不變")
-        }
-        let five = ["A", "B", "C", "D", "E"]
-        XCTAssertEqual(BubblePages.compose(providerLines: five, extraLine: nil),
-                       ["A", "B", "C", "+2 more"])
-    }
-
-    func testBubbleComposeWithExtraLine() {
-        XCTAssertEqual(BubblePages.compose(providerLines: [], extraLine: "OR $5.00 left"),
-                       ["OR $5.00 left"])
-        XCTAssertEqual(BubblePages.compose(providerLines: ["A", "B", "C"], extraLine: "OR"),
-                       ["A", "B", "C", "OR"], "3 家 + OR 恰好 4 行")
-        XCTAssertEqual(BubblePages.compose(providerLines: ["A", "B", "C", "D"], extraLine: "OR"),
-                       ["A", "B", "+2 more", "OR"], "第 4 家收進 +N more,使用者看得見有收合")
-        XCTAssertEqual(BubblePages.compose(providerLines: ["A", "B", "C", "D", "E"], extraLine: "OR"),
-                       ["A", "B", "+3 more", "OR"], "5 家 + extra 仍收斂在 4 行")
-    }
-
-    func testBubbleComposeDataPageBudget() {
-        // 資料頁:refreshed 行在外部,flags 預算 3(含 OR)
-        XCTAssertEqual(BubblePages.compose(providerLines: ["CC official", "CX official"],
-                                           extraLine: "OR reported · 3m", maxLines: 3),
-                       ["CC official", "CX official", "OR reported · 3m"])
-        XCTAssertEqual(BubblePages.compose(providerLines: ["CC x", "CX y", "GK z", "AG w"],
-                                           extraLine: "OR reported · 3m", maxLines: 3),
-                       ["CC x", "+3 more", "OR reported · 3m"])
-    }
 }

@@ -62,12 +62,6 @@ public struct CodexAdapter: ProviderAdapter {
         return ProviderAvailability(available: true, detail: "found \(root.path)", disclosure: disclosure)
     }
 
-    public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        // 預設候選順序為 [sessions, archived_sessions];以固定 id 對位。
-        let ids: [DiagnosticSourceID] = [.codexSessions, .codexArchived]
-        return zip(candidateRoots, ids).map { DiagnosticSourceDescriptor(id: $1, url: $0) }
-    }
-
     public func explainDataSources() -> String {
         "Reads Codex CLI rollout logs (rollout-*.jsonl) under ~/.codex/sessions and ~/.codex/archived_sessions. Only token_count totals, rate-limit percentages, window lengths, reset times, the plan label, model IDs, project paths, and timestamps are decoded (narrow decoder; undeclared fields are never built into objects). Prompts and message contents are never extracted, retained, or emitted. Official 5-hour/weekly limits: when Codex is enabled (the default) and the Codex CLI is installed, the app also starts the CLI's local helper (codex app-server) at most about once a minute and keeps only the limit percentages, the window lengths that tell them apart, reset times, and a sanitized plan label. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes."
     }

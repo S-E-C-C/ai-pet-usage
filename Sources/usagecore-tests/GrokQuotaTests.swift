@@ -345,13 +345,13 @@ final class GrokQuotaTests: XCTestCase {
             providerId: "grok-code",
             fiveHour: .notProvidedBySource,
             weekly: .provided(percent: 12, resetsAt: nil, confidence: .estimated, corrected: false),
-            cue: .none, statuslinePresent: nil, fiveHourEstimateActive: false, weeklyEstimateActive: false)
+            cue: .none)
         XCTAssertFalse(LimitMeterChrome.showsFiveHourLimitUI(providerId: "grok-code", reported: grokReported))
         let claudeReported = ProviderReportedLimits(
             providerId: "claude-code",
             fiveHour: .provided(percent: 40, resetsAt: nil, confidence: .high, corrected: false),
             weekly: .provided(percent: 20, resetsAt: nil, confidence: .high, corrected: false),
-            cue: .none, statuslinePresent: true, fiveHourEstimateActive: false, weeklyEstimateActive: false)
+            cue: .none)
         XCTAssertTrue(LimitMeterChrome.showsFiveHourLimitUI(providerId: "claude-code", reported: claudeReported))
     }
 }

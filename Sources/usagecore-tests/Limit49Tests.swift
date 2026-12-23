@@ -12,7 +12,7 @@ final class Limit49CharacterizationTests: XCTestCase {
 
     private func providerOf(_ t: LimitTransition) -> String {
         switch t {
-        case .reset(let p, _, _): return p
+        case .reset(let p, _): return p
         case .crossedThreshold(let p, _, _, _): return p
         case .exhausted(let p, _): return p
         }
@@ -171,17 +171,19 @@ final class Limit49CharacterizationTests: XCTestCase {
                        "row7:limits durable 失敗 ⇒ watermark 不得推進(第二輪仍收到空 state)")
     }
 
-    /// row 9(engine 級):derived(estimatedBlock)持久化失敗 ⇒ derivedSaveError 可觀測(loud)、
+    /// row 9(engine 級):derived(sweep)持久化失敗 ⇒ derivedSaveError 可觀測(loud)、
     /// 不 throw、不擋任何 watermark 語義(coordinator 只轉 note)。
     func testRow9DerivedSaveFailureIsLoudButNonblocking() throws {
         let dir = makeTempDir()
         let url = dir.appendingPathComponent("limits.json")
         let e = LimitEngine(stateURL: url)
+        _ = e.ingestTransitions(readings: [reading("codex", 60, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T11:00:00Z")],
+                                settings: settings, now: date("2026-01-15T10:05:00Z"))
+        XCTAssertNil(e.derivedSaveError, "前置:尚無失敗")
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
-        _ = e.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T12:00:00Z"),
-                                 blockTokens: 100, lastEventAt: date("2026-01-15T10:00:00Z"),
-                                 now: date("2026-01-15T10:05:00Z"))
+        let t = e.sweepExpiredWindows(now: date("2026-01-15T11:05:00Z"))
+        XCTAssertTrue(t.isEmpty, "marker 未 durable ⇒ reset 不得交付")
         XCTAssertNotNil(e.derivedSaveError, "row9:derived save 失敗必須 loud(derivedSaveError)")
     }
 

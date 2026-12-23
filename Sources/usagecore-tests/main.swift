@@ -71,54 +71,12 @@ runSuite("ScheduledReportTests", [
     ("testPlistXMLContentAndEscaping", scheduled.testPlistXMLContentAndEscaping),
 ])
 
-let installHook = InstallHookTests()
-runSuite("InstallHookTests", [
-    ("testShellSingleQuote", installHook.testShellSingleQuote),
-    ("testFreshVariants", installHook.testFreshVariants),
-    ("testRefusals", installHook.testRefusals),
-    ("testWrapSimpleScriptPath", installHook.testWrapSimpleScriptPath),
-    ("testTildeExpansion", installHook.testTildeExpansion),
-    ("testDirectoryOrSpecialTargetRefused", installHook.testDirectoryOrSpecialTargetRefused),
-    ("testComplexCommandRefused", installHook.testComplexCommandRefused),
-    ("testBareRelativeMissingRefused", installHook.testBareRelativeMissingRefused),
-    ("testCommandPointingAtHookRefused", installHook.testCommandPointingAtHookRefused),
-    ("testCanonicalFormsAlreadyInstalled", installHook.testCanonicalFormsAlreadyInstalled),
-    ("testCanonicalWithoutTypeGetsPreciseRefusal", installHook.testCanonicalWithoutTypeGetsPreciseRefusal),
-    ("testCanonicalIsByteExactNoTrim", installHook.testCanonicalIsByteExactNoTrim),
-    ("testEmbeddedHookMatchesScriptsFile", installHook.testEmbeddedHookMatchesScriptsFile),
-    ("testRunnerFreshInstall", installHook.testRunnerFreshInstall),
-    ("testRunnerIdempotentAndRepairsHook", installHook.testRunnerIdempotentAndRepairsHook),
-    ("testRunnerWrapExistingScriptEndToEnd", installHook.testRunnerWrapExistingScriptEndToEnd),
-    ("testRunnerDryRunWritesNothing", installHook.testRunnerDryRunWritesNothing),
-    ("testRunnerSymlinkedSettingsRefusedButHookRepairable", installHook.testRunnerSymlinkedSettingsRefusedButHookRepairable),
-    ("testRunnerConfigDirIsRegularFile", installHook.testRunnerConfigDirIsRegularFile),
-    ("testRunnerBackupCollision", installHook.testRunnerBackupCollision),
-    ("testNewCommandEscapedInOutput", installHook.testNewCommandEscapedInOutput),
-    ("testRefuseComplexEscapesControlChars", installHook.testRefuseComplexEscapesControlChars),
-    ("testACLClearedOnCreatedFiles", installHook.testACLClearedOnCreatedFiles),
-    ("testRunnerSymlinkToHookRefused", installHook.testRunnerSymlinkToHookRefused),
-    ("testAlreadyInstalledCanonicalAliasToHookRefused", installHook.testAlreadyInstalledCanonicalAliasToHookRefused),
-    ("testHookACLRepairedWhenPresent", installHook.testHookACLRepairedWhenPresent),
-    ("testACLAbsentErrnoClassification", installHook.testACLAbsentErrnoClassification),
-    ("testEmptyExtendedACLObjectAllowed", installHook.testEmptyExtendedACLObjectAllowed),
-    ("testAlreadyInstalledHardlinkToHookRefused", installHook.testAlreadyInstalledHardlinkToHookRefused),
-    ("testHookACLLookupErrorFailsClosed", installHook.testHookACLLookupErrorFailsClosed),
-    ("testCLIUnknownArgWritesNothing", installHook.testCLIUnknownArgWritesNothing),
-    ("testCLIProcessExitCode", installHook.testCLIProcessExitCode),
-    ("testCLIDryRunCreatesNothing", installHook.testCLIDryRunCreatesNothing),
-    ("testUnmanagedHookGuidanceIsStatic", installHook.testUnmanagedHookGuidanceIsStatic),
-    ("testRunnerStaleHookReferenceRefusedWithGuidance", installHook.testRunnerStaleHookReferenceRefusedWithGuidance),
-    ("testRunnerHookGuidanceScopedToHookReferences", installHook.testRunnerHookGuidanceScopedToHookReferences),
-    ("testCLIStaleHookReferenceRefusedWithGuidance", installHook.testCLIStaleHookReferenceRefusedWithGuidance),
-])
-
 let claude = ClaudeCodeAdapterTests()
 runSuite("ClaudeCodeAdapterTests", [
     ("testParsesFixture", claude.testParsesFixture),
     ("testUsageSpeedNormalizedAndPreserved", claude.testUsageSpeedNormalizedAndPreserved),
     ("testStatuslinePayloadYieldsOfficialRateLimits", claude.testStatuslinePayloadYieldsOfficialRateLimits),
     ("testHookFrozenSchemaFixtureDecodes", claude.testHookFrozenSchemaFixtureDecodes),
-    ("testHookProducedFileDecodesEndToEnd", claude.testHookProducedFileDecodesEndToEnd),
     ("testIncrementalScanDoesNotDuplicate", claude.testIncrementalScanDoesNotDuplicate),
     ("testDetectAvailabilityRechecksInjectedRootAfterCreation", claude.testDetectAvailabilityRechecksInjectedRootAfterCreation),
     ("testStatuslinePerWindowFreshestComposition", claude.testStatuslinePerWindowFreshestComposition),
@@ -228,7 +186,6 @@ runSuite("StructuredLogListingCacheTests", [
 let antigravityDisplay = AntigravityQuotaDisplayTests()
 runSuite("AntigravityQuotaDisplayTests", [
     ("testExpandLimitStatesIntoTwoBuckets", antigravityDisplay.testExpandLimitStatesIntoTwoBuckets),
-    ("testCollapseForPetRingsKeepsOneAntigravityRow", antigravityDisplay.testCollapseForPetRingsKeepsOneAntigravityRow),
     ("testOrderedGroupsPutsGeminiBeforeClaudeAndStillShowsLegacyArgon", antigravityDisplay.testOrderedGroupsPutsGeminiBeforeClaudeAndStillShowsLegacyArgon),
     ("testAntigravityMenuSegmentsGroupBuckets", antigravityDisplay.testAntigravityMenuSegmentsGroupBuckets),
 ])
@@ -440,27 +397,24 @@ runSuite("LimitEngineTests", [
     ("testFreshIncumbentReadingCancelsPending", limits.testFreshIncumbentReadingCancelsPending),
     ("testThirdWindowCandidateReplacesPending", limits.testThirdWindowCandidateReplacesPending),
     ("testLegacyStateFileWithoutPendingKeyDecodes", limits.testLegacyStateFileWithoutPendingKeyDecodes),
+    ("testLegacyStateFileWithRemovedEstimatedKeysDecodes", limits.testLegacyStateFileWithRemovedEstimatedKeysDecodes),
     ("testNilResetRolloverAcceptsLowerAndEmitsReset", limits.testNilResetRolloverAcceptsLowerAndEmitsReset),
     ("testHistoryDedupPreservesSlopeAcrossEqualRefreshes", limits.testHistoryDedupPreservesSlopeAcrossEqualRefreshes),
     ("testFullReindexAllowsDownwardCorrection", limits.testFullReindexAllowsDownwardCorrection),
     ("testThresholdCrossingsAndExhausted", limits.testThresholdCrossingsAndExhausted),
     ("testExpiredWindowShowsRecoveredAndSweepEmitsReset", limits.testExpiredWindowShowsRecoveredAndSweepEmitsReset),
-    ("testClaudeOfficialReadingsBeatBudgetEstimation", limits.testClaudeOfficialReadingsBeatBudgetEstimation),
-    ("testClaudeStaleReadingsFallBackToBudget", limits.testClaudeStaleReadingsFallBackToBudget),
-    ("testClaudeExpiredFiveHourFallsBackToEstimateRightAfterReset", limits.testClaudeExpiredFiveHourFallsBackToEstimateRightAfterReset),
-    ("testClaudeFiveHourFallsBackEvenWhenWeeklyReadingIsStillFutureDated", limits.testClaudeFiveHourFallsBackEvenWhenWeeklyReadingIsStillFutureDated),
-    ("testClaudeExpiredFiveHourFallsBackImmediatelyWhenLedgerShowsPostResetActivity", limits.testClaudeExpiredFiveHourFallsBackImmediatelyWhenLedgerShowsPostResetActivity),
+    ("testClaudeOfficialReadingsAreShown", limits.testClaudeOfficialReadingsAreShown),
+    ("testClaudeStaleReadingsBecomeUnknownUntilFreshReading", limits.testClaudeStaleReadingsBecomeUnknownUntilFreshReading),
+    ("testClaudeExpiredFiveHourIsUnknownRightAfterReset", limits.testClaudeExpiredFiveHourIsUnknownRightAfterReset),
+    ("testClaudeFiveHourIsUnknownEvenWhenWeeklyReadingIsStillFutureDated", limits.testClaudeFiveHourIsUnknownEvenWhenWeeklyReadingIsStillFutureDated),
+    ("testClaudeExpiredFiveHourIsUnknownWhenLedgerShowsPostResetActivity", limits.testClaudeExpiredFiveHourIsUnknownWhenLedgerShowsPostResetActivity),
     ("testClaudeExpiredFiveHourDoesNotHoldRecoveredZeroAtResetBoundary", limits.testClaudeExpiredFiveHourDoesNotHoldRecoveredZeroAtResetBoundary),
-    ("testClaudeFiveHourBlocks", limits.testClaudeFiveHourBlocks),
-    ("testClaudeIdleFiveHourShowsIdleNotFakePercent", limits.testClaudeIdleFiveHourShowsIdleNotFakePercent),
-    ("testClaudeBudgetPercentAndEstimatedReset", limits.testClaudeBudgetPercentAndEstimatedReset),
-    ("testEstimatedResetSuppressedWhenOfficialWindowGoverns", limits.testEstimatedResetSuppressedWhenOfficialWindowGoverns),
-    ("testEstimatedResetFiresForNextBoundaryWhenOfficialStopsGoverning", limits.testEstimatedResetFiresForNextBoundaryWhenOfficialStopsGoverning),
-    ("testEstimatedResetStaleBoundaryDoesNotFireAfterSleep", limits.testEstimatedResetStaleBoundaryDoesNotFireAfterSleep),
+    ("testClaudeWithoutReadingsIsUnknownNotGuessed", limits.testClaudeWithoutReadingsIsUnknownNotGuessed),
+    ("testClaudeExpiredFiveHourWithLiveWeekly", limits.testClaudeExpiredFiveHourWithLiveWeekly),
+    ("testClaudeReadingAtWarnThresholdWarns", limits.testClaudeReadingAtWarnThresholdWarns),
     ("testSweepDoesNotCelebrateStaleExpiry", limits.testSweepDoesNotCelebrateStaleExpiry),
     ("testSweepStillCelebratesFreshExpiry", limits.testSweepStillCelebratesFreshExpiry),
     ("testFoldRolloverProcessedLateAdoptsSilently", limits.testFoldRolloverProcessedLateAdoptsSilently),
-    ("testPreferOfficialResetsDropsEstimatedDuplicate", limits.testPreferOfficialResetsDropsEstimatedDuplicate),
     // 同窗官方下修(二筆確認;DATA_SOURCES policy 通道 (c))
     ("testSameWindowSingleLowerReadingStaysPinned", limits.testSameWindowSingleLowerReadingStaysPinned),
     ("testSameWindowDecreaseAdoptsAfterTwoNewerReadings", limits.testSameWindowDecreaseAdoptsAfterTwoNewerReadings),
@@ -560,45 +514,10 @@ runSuite("LocalTimeTests", [
     ("testFormatsWithUTCOffset", localTime.testFormatsWithUTCOffset),
 ])
 
-let feedingTests = FeedingEngineTests()
-runSuite("FeedingEngineTests", [
-    ("testHungerDecay", feedingTests.testHungerDecay),
-    ("testTokenXPIsCapped", feedingTests.testTokenXPIsCapped),
-    ("testHealthyDayBonusOnRollover", feedingTests.testHealthyDayBonusOnRollover),
-    ("testWarningCancelsHealthyBonus", feedingTests.testWarningCancelsHealthyBonus),
-    ("testTreatEconomyAndFeeding", feedingTests.testTreatEconomyAndFeeding),
-])
-
-let moodTests = MoodEngineTests()
-runSuite("MoodEngineTests", [
-    ("testPriorityOrdering", moodTests.testPriorityOrdering),
-    ("testTransientStatesBeatEverything", moodTests.testTransientStatesBeatEverything),
-    ("testBurnRateDrivesAnimationSpeed", moodTests.testBurnRateDrivesAnimationSpeed),
-    ("testNoDataMakesConfused", moodTests.testNoDataMakesConfused),
-    ("testWarningReasonIsProviderReportedWithValues", moodTests.testWarningReasonIsProviderReportedWithValues),
-    ("testWarningReasonEstimatedNotShownAsOfficial", moodTests.testWarningReasonEstimatedNotShownAsOfficial),
-    ("testSleepingReasonIncludesIdleMinutes", moodTests.testSleepingReasonIncludesIdleMinutes),
-    ("testHungryReasonUsesFullness", moodTests.testHungryReasonUsesFullness),
-    ("testExhaustedReasonHasWindowValueProvenance", moodTests.testExhaustedReasonHasWindowValueProvenance),
-    ("testExhaustedEstimatedNotShownAsOfficial", moodTests.testExhaustedEstimatedNotShownAsOfficial),
-    ("testExhaustedRanksRawDoubleNotRounded", moodTests.testExhaustedRanksRawDoubleNotRounded),
-    ("testShortReasonEstimatedIsMarked", moodTests.testShortReasonEstimatedIsMarked),
-    ("testShortReasonProviderReportedIsBare", moodTests.testShortReasonProviderReportedIsBare),
-    ("testNoProvidersReasonDistinctFromSleeping", moodTests.testNoProvidersReasonDistinctFromSleeping),
-    ("testErrorReasonSeparateFromStale", moodTests.testErrorReasonSeparateFromStale),
-    ("testEveryMoodHasNonEmptyReason", moodTests.testEveryMoodHasNonEmptyReason),
-    ("testTiredWeeklyReasonCarriesProvenance", moodTests.testTiredWeeklyReasonCarriesProvenance),
-    ("testWarningTriggerPicksHighestProvider", moodTests.testWarningTriggerPicksHighestProvider),
-    ("testCelebrationAttributionOfficialAndEstimated", moodTests.testCelebrationAttributionOfficialAndEstimated),
-    ("testCelebrationWithoutAttributionFallsBackGeneric", moodTests.testCelebrationWithoutAttributionFallsBackGeneric),
-    ("testPetStateBackwardCompatibleDecodeWithoutCelebrationFields", moodTests.testPetStateBackwardCompatibleDecodeWithoutCelebrationFields),
-    ("testSummaryMarksEstimatedPercentAndCelebrationPrefix", moodTests.testSummaryMarksEstimatedPercentAndCelebrationPrefix),
-    ("testAutoPhraseCelebrationUsesShortReason", moodTests.testAutoPhraseCelebrationUsesShortReason),
-])
-
 let integration = CoordinatorIntegrationTests()
 runSuite("CoordinatorIntegrationTests", [
     ("testEndToEndRefreshAndExport", integration.testEndToEndRefreshAndExport),
+    ("testReadOnlyInitDoesNotCreateDataDirectory", integration.testReadOnlyInitDoesNotCreateDataDirectory),
     ("testFullReindexPreservesUnavailableProviderHistory", integration.testFullReindexPreservesUnavailableProviderHistory),
     ("testWatchPlanWatchesExistingDirsAndStatuslineTriggers", integration.testWatchPlanWatchesExistingDirsAndStatuslineTriggers),
 ])
@@ -618,6 +537,7 @@ runSuite("LedgerCrossProcessTests", [
 let sharedSettings = SharedSettingsTests()
 runSuite("SharedSettingsTests", [
     ("testCLIReadsGUISettingsFile", sharedSettings.testCLIReadsGUISettingsFile),
+    ("testSettingsWithRemovedBudgetKeysStillLoad", sharedSettings.testSettingsWithRemovedBudgetKeysStillLoad),
 ])
 
 let compactionLock = CompactionLockTests()
@@ -625,13 +545,7 @@ runSuite("CompactionLockTests", [
     ("testInitIsReadOnlyAndCompactionRunsUnderRefresh", compactionLock.testInitIsReadOnlyAndCompactionRunsUnderRefresh),
 ])
 
-// RAM P0(2026-09-02):C parity / D scan-state 快取 oracle / B retention characterization
-let fiveHourParity = FiveHourBlockParityTests()
-runSuite("FiveHourBlockParityTests", [
-    ("testStreamingEntryMatchesArrayEntryAndPinnedSemantics",
-     fiveHourParity.testStreamingEntryMatchesArrayEntryAndPinnedSemantics),
-])
-
+// RAM P0(2026-09-02):D scan-state 快取 oracle / B retention characterization
 let scanStateCache = ScanStateCacheTests()
 runSuite("ScanStateCacheTests", [
     ("testIdleRefreshSkipsScanStateRewrite", scanStateCache.testIdleRefreshSkipsScanStateRewrite),
@@ -662,132 +576,22 @@ runSuite("RefreshLockTests", [
     ("testRefreshSkipsWhenLockHeldByAnotherProcess", refreshLock.testRefreshSkipsWhenLockHeldByAnotherProcess),
 ])
 
-let pixel = PixelArtTests()
-runSuite("PixelArtTests", [
-    ("testAllFramesWellFormed", pixel.testAllFramesWellFormed),
-    ("testAnimStateMapping", pixel.testAnimStateMapping),
-    ("testGlyphsWellFormed", pixel.testGlyphsWellFormed),
-    ("testSpeechPhrases", pixel.testSpeechPhrases),
-    ("testMicroAnimationFramesWellFormed", pixel.testMicroAnimationFramesWellFormed),
-    ("testDogEatFramePreservesHeadCrown", pixel.testDogEatFramePreservesHeadCrown),
-    ("testCatJumpFramePreservesHeadCrown", pixel.testCatJumpFramePreservesHeadCrown),
-])
-
-let animatorTests = PixelAnimatorTests()
-runSuite("PixelAnimatorTests", [
-    ("testCatFocusTransitionsPlaySequentially", animatorTests.testCatFocusTransitionsPlaySequentially),
-    ("testMicroAnimationFirstFireFallsInConfiguredInterval", animatorTests.testMicroAnimationFirstFireFallsInConfiguredInterval),
-    ("testWalkSuppressesMicroAnimations", animatorTests.testWalkSuppressesMicroAnimations),
-    ("testReduceMotionShowsStaticPoseWithoutTransitions", animatorTests.testReduceMotionShowsStaticPoseWithoutTransitions),
-])
-
 let brandTests = ProviderBrandTests()
 runSuite("ProviderBrandTests", [
     ("testTodayActivityPercentShowsWhenNoQuotaWindows", brandTests.testTodayActivityPercentShowsWhenNoQuotaWindows),
     ("testBadgesAlphabeticalOmitMissingAndSeverity", brandTests.testBadgesAlphabeticalOmitMissingAndSeverity),
-    ("testIdleBadgeShownWithoutPercentButHiddenInCompactAndDistinctFromNoData", brandTests.testIdleBadgeShownWithoutPercentButHiddenInCompactAndDistinctFromNoData),
+    ("testNoReadingAndNoActivityGetsNoBadge", brandTests.testNoReadingAndNoActivityGetsNoBadge),
     ("testCompactShowsProviderWhenOnlyWeeklyWarns", brandTests.testCompactShowsProviderWhenOnlyWeeklyWarns),
     ("testFiveHourMissingWithWeeklyPresentShowsDash", brandTests.testFiveHourMissingWithWeeklyPresentShowsDash),
     ("testSeverityThresholdsAndCompactFilter", brandTests.testSeverityThresholdsAndCompactFilter),
     ("testAccessibilitySummaryUsesFullNames", brandTests.testAccessibilitySummaryUsesFullNames),
     ("testGrokWeeklyOnlyBadgeDropsFiveHourSlot", brandTests.testGrokWeeklyOnlyBadgeDropsFiveHourSlot),
     ("testIdentityDotsAreStableAndDistinct", brandTests.testIdentityDotsAreStableAndDistinct),
-    ("testSpeciesFoodsKeepStableIds", brandTests.testSpeciesFoodsKeepStableIds),
 ])
 
 let hourly = HourlyBreakdownTests()
 runSuite("HourlyBreakdownTests", [
     ("testBucketsCarryBreakdownAndTopProject", hourly.testBucketsCarryBreakdownAndTopProject),
-])
-
-let engineGoldenA = EngineV2GoldenSetATests()
-runSuite("EngineV2GoldenSetATests", [
-    ("testFreeFall", engineGoldenA.testFreeFall),
-    ("testHorizontalGlide", engineGoldenA.testHorizontalGlide),
-    ("testFlapArc", engineGoldenA.testFlapArc),
-    ("testEscapeCap", engineGoldenA.testEscapeCap),
-])
-
-let engineDeterminism = EngineV2DeterminismTests()
-runSuite("EngineV2DeterminismTests", [
-    ("testXorshiftKnownValues", engineDeterminism.testXorshiftKnownValues),
-    ("testBehaviorGraphSameSeedBitIdentical", engineDeterminism.testBehaviorGraphSameSeedBitIdentical),
-    ("testEngineLoopSameSeedBitIdentical", engineDeterminism.testEngineLoopSameSeedBitIdentical),
-    ("testMotionSameScriptBitIdentical", engineDeterminism.testMotionSameScriptBitIdentical),
-])
-
-let engineRegions = EngineV2RegionMapTests()
-runSuite("EngineV2RegionMapTests", [
-    ("testGeometryFormulas", engineRegions.testGeometryFormulas),
-    ("testShortScreenWaterBandNeverEmpty", engineRegions.testShortScreenWaterBandNeverEmpty),
-])
-
-let engineScenarios = EngineV2MotionScenarioTests()
-runSuite("EngineV2MotionScenarioTests", [
-    ("testDragFlingSoftLanding", engineScenarios.testDragFlingSoftLanding),
-    ("testHardFlingCapsAndEventuallyLands", engineScenarios.testHardFlingCapsAndEventuallyLands),
-    ("testLargeDTClamped", engineScenarios.testLargeDTClamped),
-    ("testNaNReleaseModeRecovers", engineScenarios.testNaNReleaseModeRecovers),
-    ("testNaNDebugModeTraps", engineScenarios.testNaNDebugModeTraps),
-    ("testCeilingAndWallBounce", engineScenarios.testCeilingAndWallBounce),
-])
-
-let engineProfiles = EngineV2ProfileScenarioTests()
-runSuite("EngineV2ProfileScenarioTests", [
-    ("testFlyerHoverStaysInBand", engineProfiles.testFlyerHoverStaysInBand),
-    ("testFlyerHoverShortScreen", engineProfiles.testFlyerHoverShortScreen),
-    ("testSwimmerLeavesWaterBallisticReturn", engineProfiles.testSwimmerLeavesWaterBallisticReturn),
-    ("testSwimmerNeutralBuoyancy", engineProfiles.testSwimmerNeutralBuoyancy),
-    ("testWalkerCruiseTargetVelocity", engineProfiles.testWalkerCruiseTargetVelocity),
-])
-
-let engineGraph = EngineV2BehaviorGraphTests()
-runSuite("EngineV2BehaviorGraphTests", [
-    ("testZeroWeightRowFallsBackToIdle", engineGraph.testZeroWeightRowFallsBackToIdle),
-    ("testQuietAndReduceMotionMask", engineGraph.testQuietAndReduceMotionMask),
-    ("testRegionConditionedEdges", engineGraph.testRegionConditionedEdges),
-    ("testMoodTierDistanceDecay", engineGraph.testMoodTierDistanceDecay),
-    ("testGlobalPriorityOrder", engineGraph.testGlobalPriorityOrder),
-])
-
-let enginePacks = EngineV2PackTests()
-runSuite("EngineV2PackTests", [
-    ("testRegistryRegisterAndLookup", enginePacks.testRegistryRegisterAndLookup),
-    ("testBirdPackFramesWellFormed", enginePacks.testBirdPackFramesWellFormed),
-    ("testBrokenPackFallbackResolution", enginePacks.testBrokenPackFallbackResolution),
-    ("testBirdFallbackChainPrefersDeclaredOrder", enginePacks.testBirdFallbackChainPrefersDeclaredOrder),
-    // E2a 真美術 golden + palette 契約
-    ("testBirdArtPaletteAndFrameVariety", enginePacks.testBirdArtPaletteAndFrameVariety),
-    ("testBirdBehaviorTableFrozenAcrossArtSwap", enginePacks.testBirdBehaviorTableFrozenAcrossArtSwap),
-    ("testPackPalettePropagationAndDefault", enginePacks.testPackPalettePropagationAndDefault),
-    ("testPackDisplayInfo", enginePacks.testPackDisplayInfo),
-    ("testDogJumpFramePreservesEarTips", enginePacks.testDogJumpFramePreservesEarTips),
-])
-
-let usageRing = UsageRingModelTests()
-runSuite("UsageRingModelTests", [
-    ("testEntriesFilterOrderAndCap", usageRing.testEntriesFilterOrderAndCap),
-    ("testDiametersGrowOutwardFromSpriteClearBase", usageRing.testDiametersGrowOutwardFromSpriteClearBase),
-    ("testCapacityOuterDiameterAcrossSizes", usageRing.testCapacityOuterDiameterAcrossSizes),
-])
-
-let wanderBand = WanderBandTests()
-runSuite("WanderBandTests", [
-    ("testFullRangeEqualsWholeScreen", wanderBand.testFullRangeEqualsWholeScreen),
-    ("testNarrowBandCentersOnHome", wanderBand.testNarrowBandCentersOnHome),
-    ("testHomeNearEdgeClampsIntoScreen", wanderBand.testHomeNearEdgeClampsIntoScreen),
-    ("testOriginRangeConversionAndNarrowedFrame", wanderBand.testOriginRangeConversionAndNarrowedFrame),
-    ("testV2AndLegacyBandsAgreeOnCenterInterval", wanderBand.testV2AndLegacyBandsAgreeOnCenterInterval),
-    ("testClampRangePercent", wanderBand.testClampRangePercent),
-    ("testDegenerateScreenReturnsSinglePoint", wanderBand.testDegenerateScreenReturnsSinglePoint),
-    ("testMotionClampHorizontally", wanderBand.testMotionClampHorizontally),
-])
-
-let wanderCursorPause = WanderCursorPauseTests()
-runSuite("WanderCursorPauseTests", [
-    ("testPauseWhenCursorOverAndNotClickThrough", wanderCursorPause.testPauseWhenCursorOverAndNotClickThrough),
-    ("testNoPauseWhenClickThrough", wanderCursorPause.testNoPauseWhenClickThrough),
-    ("testNoPauseWhenCursorAway", wanderCursorPause.testNoPauseWhenCursorAway),
 ])
 
 let resetLabel = ResetLabelTests()
@@ -796,123 +600,6 @@ runSuite("ResetLabelTests", [
     ("testAccessibilityFullSentence", resetLabel.testAccessibilityFullSentence),
     ("testDayLabelWeeklyMonthly", resetLabel.testDayLabelWeeklyMonthly),
     ("testElapsedFractionProRata", resetLabel.testElapsedFractionProRata),
-])
-
-let engineLoopTests = EngineV2LoopTests()
-runSuite("EngineV2LoopTests", [
-    ("testExactlyOneCommitPerTick", engineLoopTests.testExactlyOneCommitPerTick),
-    ("testWorking1OverlayMoodReshape", engineLoopTests.testWorking1OverlayMoodReshape),
-    ("testDragLanePreemptsGraphFlavor", engineLoopTests.testDragLanePreemptsGraphFlavor),
-    ("testMasksAndDisabledActionsInLoop", engineLoopTests.testMasksAndDisabledActionsInLoop),
-])
-
-let engineGovernor = EngineV2GovernorAndFlagTests()
-runSuite("EngineV2GovernorAndFlagTests", [
-    ("testGovernorStopsWithinFiveSeconds", engineGovernor.testGovernorStopsWithinFiveSeconds),
-    ("testFlagOffByDefaultAndLegacySnapshotUnchanged", engineGovernor.testFlagOffByDefaultAndLegacySnapshotUnchanged),
-    ("testFrozenConstants", engineGovernor.testFrozenConstants),
-])
-
-let engineDragRecognizer = EngineV2DragRecognizerTests()
-runSuite("EngineV2DragRecognizerTests", [
-    ("testPressBelowThresholdsIsClick", engineDragRecognizer.testPressBelowThresholdsIsClick),
-    ("testBoundaryExactlyFourPxAnd120msIsDrag", engineDragRecognizer.testBoundaryExactlyFourPxAnd120msIsDrag),
-    ("testMaxDistanceRetainedWhenReturningNearOrigin", engineDragRecognizer.testMaxDistanceRetainedWhenReturningNearOrigin),
-    ("testStickyUntilEndedAndBeganResets", engineDragRecognizer.testStickyUntilEndedAndBeganResets),
-    ("testAgreesWithFrozenPredicate", engineDragRecognizer.testAgreesWithFrozenPredicate),
-])
-
-let engineInteractionLane = EngineV2InteractionLaneTests()
-runSuite("EngineV2InteractionLaneTests", [
-    ("testQueuedInteractionPreemptsImmediately", engineInteractionLane.testQueuedInteractionPreemptsImmediately),
-    ("testInteractionLaneFrozenWhileDragging", engineInteractionLane.testInteractionLaneFrozenWhileDragging),
-    ("testInteractionPlaysThenGraphResumes", engineInteractionLane.testInteractionPlaysThenGraphResumes),
-    ("testDeterminismWithInteractionSchedule", engineInteractionLane.testDeterminismWithInteractionSchedule),
-])
-
-let engineMutationGuard = EngineV2MutationGuardTests()
-runSuite("EngineV2MutationGuardTests", [
-    ("testGoldenGateCanFail", engineMutationGuard.testGoldenGateCanFail),
-    ("testFrozenDecelSetMatchesLaw", engineMutationGuard.testFrozenDecelSetMatchesLaw),
-])
-
-let engineLegacyPacks = EngineV2LegacyPackTests()
-runSuite("EngineV2LegacyPackTests", [
-    ("testDogPackFramesIdenticalToLegacy", engineLegacyPacks.testDogPackFramesIdenticalToLegacy),
-    ("testCatPackFramesIdenticalToLegacy", engineLegacyPacks.testCatPackFramesIdenticalToLegacy),
-    ("testMissingLegacyStatesResolveLikeLegacyFallback", engineLegacyPacks.testMissingLegacyStatesResolveLikeLegacyFallback),
-    ("testPackMetadataMatchesLegacy", engineLegacyPacks.testPackMetadataMatchesLegacy),
-    ("testActionIDMappingIsRawValuePassthrough", engineLegacyPacks.testActionIDMappingIsRawValuePassthrough),
-    ("testSpeciesPackIdMapping", engineLegacyPacks.testSpeciesPackIdMapping),
-    ("testDogPackDrivesEngineLoop", engineLegacyPacks.testDogPackDrivesEngineLoop),
-])
-
-let engineBridgeLogic = EngineV2BridgeLogicTests()
-runSuite("EngineV2BridgeLogicTests", [
-    ("testDirectiveRearmCycleActiveDockedActive", engineBridgeLogic.testDirectiveRearmCycleActiveDockedActive),
-    ("testDockTenSecondsSleepFiveSeconds", engineBridgeLogic.testDockTenSecondsSleepFiveSeconds),
-    ("testPackSwitchRebuildPreservesPositionAndUsesNewFrames", engineBridgeLogic.testPackSwitchRebuildPreservesPositionAndUsesNewFrames),
-    ("testPackIdOverrideFacadeAndUnknownResolution", engineBridgeLogic.testPackIdOverrideFacadeAndUnknownResolution),
-])
-
-let engineLocomotionGlue = EngineV2LocomotionGlueTests()
-runSuite("EngineV2LocomotionGlueTests", [
-    ("testBirdGroundEdgeAllowsFlyFlapFromIdle", engineLocomotionGlue.testBirdGroundEdgeAllowsFlyFlapFromIdle),
-    ("testFlyerTakesOffFromGroundViaFlyFlap", engineLocomotionGlue.testFlyerTakesOffFromGroundViaFlyFlap),
-    ("testWalkerWalkCruisesAndTurnsAtBounds", engineLocomotionGlue.testWalkerWalkCruisesAndTurnsAtBounds),
-    ("testWalkerIdleHasNoDrift", engineLocomotionGlue.testWalkerIdleHasNoDrift),
-])
-
-let engineLocomotionGate = EngineV2LocomotionGateTests()
-runSuite("EngineV2LocomotionGateTests", [
-    ("testReduceMotionFlyerSettlesWithoutImpulses", engineLocomotionGate.testReduceMotionFlyerSettlesWithoutImpulses),
-    ("testQuietSwimmerStopsDrifting", engineLocomotionGate.testQuietSwimmerStopsDrifting),
-    ("testWanderDisabledStopsCruiseButKeepsPoseCycle", engineLocomotionGate.testWanderDisabledStopsCruiseButKeepsPoseCycle),
-])
-
-let flyerEnvelopeCycle = FlyerEnvelopeCycleTests()
-runSuite("FlyerEnvelopeCycleTests", [
-    ("testEnvelopeIdentityAt100Percent", flyerEnvelopeCycle.testEnvelopeIdentityAt100Percent),
-    ("testEnvelopeGroundLerpAt10Percent", flyerEnvelopeCycle.testEnvelopeGroundLerpAt10Percent),
-    ("testEnvelopeAnchorsToGroundYNonZeroOrigin", flyerEnvelopeCycle.testEnvelopeAnchorsToGroundYNonZeroOrigin),
-    ("testFlyerLandsInsteadOfPermanentHoverAt100", flyerEnvelopeCycle.testFlyerLandsInsteadOfPermanentHoverAt100),
-    ("testFlyerStaysBelowCeilingAndLandsAt10Percent", flyerEnvelopeCycle.testFlyerStaysBelowCeilingAndLandsAt10Percent),
-    ("testFlyerCeilingDoesNotLowerWalkerOrSwimmer", flyerEnvelopeCycle.testFlyerCeilingDoesNotLowerWalkerOrSwimmer),
-    ("testSleepForcesDescentNoMidairFreeze", flyerEnvelopeCycle.testSleepForcesDescentNoMidairFreeze),
-    ("testCycleDeterministicSameSeed", flyerEnvelopeCycle.testCycleDeterministicSameSeed),
-    ("testSnapToGroundForcesLanding", flyerEnvelopeCycle.testSnapToGroundForcesLanding),
-    ("testSnapThenCommitPresentsGroundedPose", flyerEnvelopeCycle.testSnapThenCommitPresentsGroundedPose),
-    ("testTeleportPlacesAndClearsMomentum", flyerEnvelopeCycle.testTeleportPlacesAndClearsMomentum),
-    ("testTeleportThenTickContinuesFromDropPoint", flyerEnvelopeCycle.testTeleportThenTickContinuesFromDropPoint),
-])
-
-let redaction = RedactionTests()
-runSuite("RedactionTests", [
-    ("testHomePrefixToTilde", redaction.testHomePrefixToTilde),
-    ("testHomeBoundaryDoesNotEatOtherUser", redaction.testHomeBoundaryDoesNotEatOtherUser),
-    ("testOtherUsersPathRedacted", redaction.testOtherUsersPathRedacted),
-    ("testNonHomeAbsolutePathsRedacted", redaction.testNonHomeAbsolutePathsRedacted),
-    ("testTokenPatternsRedacted", redaction.testTokenPatternsRedacted),
-    ("testOrdinaryTextUntouched", redaction.testOrdinaryTextUntouched),
-    ("testIdempotent", redaction.testIdempotent),
-])
-
-let diagReport = DiagnosticReportTests()
-runSuite("DiagnosticReportTests", [
-    ("testCanonicalReleaseVersionSurvivesDiag", diagReport.testCanonicalReleaseVersionSurvivesDiag),
-    ("testNonCanonicalVersionRendersUnknown", diagReport.testNonCanonicalVersionRendersUnknown),
-    ("testTextHasNoLeaks", diagReport.testTextHasNoLeaks),
-    ("testJSONHasNoLeaks", diagReport.testJSONHasNoLeaks),
-    ("testAllowListedContentPresent", diagReport.testAllowListedContentPresent),
-    ("testUnknownProviderDropped", diagReport.testUnknownProviderDropped),
-    ("testMissingTokensAreNilNotZero", diagReport.testMissingTokensAreNilNotZero),
-    ("testIdleWindowNeverRendersZero", diagReport.testIdleWindowNeverRendersZero),
-    ("testEnabledProvidersClosedFilter", diagReport.testEnabledProvidersClosedFilter),
-    ("testInProcessReadOnlyNoMutation", diagReport.testInProcessReadOnlyNoMutation),
-    ("testQualityClassification", diagReport.testQualityClassification),
-    ("testDeterministicAcrossInputPermutation", diagReport.testDeterministicAcrossInputPermutation),
-    ("testJSONValidAndSchemaVersion", diagReport.testJSONValidAndSchemaVersion),
-    ("testCLIDiagNoFilesystemMutation", diagReport.testCLIDiagNoFilesystemMutation),
 ])
 
 let privRedaction = PrivacyRedactionTests()
@@ -967,7 +654,7 @@ runSuite("StatusRendererTests", [
     ("testStatusSplitsLocalUsageFromReportedLimits", statusRenderer.testStatusSplitsLocalUsageFromReportedLimits),
     ("testStatusClaudeHeaderSaysAccountLevel", statusRenderer.testStatusClaudeHeaderSaysAccountLevel),
     ("testFmtWindowStaleAndCorrectedMarkers", statusRenderer.testFmtWindowStaleAndCorrectedMarkers),
-    ("testStatusClaudeEstimateLineOnlyWhenActive", statusRenderer.testStatusClaudeEstimateLineOnlyWhenActive),
+    ("testStatusClaudeUnavailableFiveHourKeepsWeekly", statusRenderer.testStatusClaudeUnavailableFiveHourKeepsWeekly),
 ])
 
 let codexPrivacy = CodexPrivacyTests()
@@ -1017,7 +704,6 @@ runSuite("ColabCreditsTests", [
     ("testPresentationErrors", colabCredits.testPresentationErrors),
     ("testFetcherInjectedRun", colabCredits.testFetcherInjectedRun),
     ("testFetcherMissingBinaryNeverSpawns", colabCredits.testFetcherMissingBinaryNeverSpawns),
-    ("testBubbleComposeWithColabExtra", colabCredits.testBubbleComposeWithColabExtra),
 ])
 
 let openRouter = OpenRouterCreditsTests()
@@ -1039,9 +725,6 @@ runSuite("OpenRouterCreditsTests", [
     ("testPresentationStaleBoundaryAt30Minutes", openRouter.testPresentationStaleBoundaryAt30Minutes),
     ("testFetchGateSingleFlightAndGenerationSemantics", openRouter.testFetchGateSingleFlightAndGenerationSemantics),
     ("testPresentationOverspendShowsHonestNegative", openRouter.testPresentationOverspendShowsHonestNegative),
-    ("testBubbleComposeWithoutExtraIsIdentityUpToBudget", openRouter.testBubbleComposeWithoutExtraIsIdentityUpToBudget),
-    ("testBubbleComposeWithExtraLine", openRouter.testBubbleComposeWithExtraLine),
-    ("testBubbleComposeDataPageBudget", openRouter.testBubbleComposeDataPageBudget),
 ])
 
 let dashShareSafety = DashboardShareSafetyTests()
@@ -1209,8 +892,6 @@ runSuite("Limit49V2Tests", [
     ("testV2C2RestartUnchangedRequiresConfirmation", l49v2.testV2C2RestartUnchangedRequiresConfirmation),
     ("testV2C3DecreaseEndingBatchReplayIdempotent", l49v2.testV2C3DecreaseEndingBatchReplayIdempotent),
     ("testV2C4TemporalAuthoritySixCases", l49v2.testV2C4TemporalAuthoritySixCases),
-    ("testV2C5OfficialThenEstimatedCrossCycleZeroDuplicate", l49v2.testV2C5OfficialThenEstimatedCrossCycleZeroDuplicate),
-    ("testV2C6EstimatedMarkerFailureZeroThenExactlyOne", l49v2.testV2C6EstimatedMarkerFailureZeroThenExactlyOne),
     ("testV2C7RequestedFullOnCumulativePathUsesFullSemantics", l49v2.testV2C7RequestedFullOnCumulativePathUsesFullSemantics),
     ("testV2C8ProcessDeathAbsentWatermarkDerivesFullSemantics", l49v2.testV2C8ProcessDeathAbsentWatermarkDerivesFullSemantics),
 ])
@@ -1235,14 +916,12 @@ runSuite("Limit49V3Tests", [
     ("testV3U1ResumeFullKeepsOutcomesEmptyAndLoud", l49v3.testV3U1ResumeFullKeepsOutcomesEmptyAndLoud),
     ("testV3U1Row7EmitsLoudQualityNote", l49v3.testV3U1Row7EmitsLoudQualityNote),
     ("testV3U2PoisonExcludedFromDerivedPasses", l49v3.testV3U2PoisonExcludedFromDerivedPasses),
-    ("testV3U3FoldRolloverSuppressedAfterEstimatedDelivery", l49v3.testV3U3FoldRolloverSuppressedAfterEstimatedDelivery),
-    ("testV3U3FoldRolloverStillFiresWhenEstimatedSuppressed", l49v3.testV3U3FoldRolloverStillFiresWhenEstimatedSuppressed),
+    ("testV3U3FoldRolloverFiresOfficialReset", l49v3.testV3U3FoldRolloverFiresOfficialReset),
     ("testV3U4FirstContactUsesFullFold", l49v3.testV3U4FirstContactUsesFullFold),
     ("testV3U5CrossProviderReadingDoesNotBumpSubject", l49v3.testV3U5CrossProviderReadingDoesNotBumpSubject),
     ("testV3IntentWithGenLeadTakesOrdinaryAndClears", l49v3.testV3IntentWithGenLeadTakesOrdinaryAndClears),
     ("testV3W1UnavailablePoisonedStillExcludedFromDerivedPasses", l49v3.testV3W1UnavailablePoisonedStillExcludedFromDerivedPasses),
-    ("testV3W2NilBoundaryRolloverSuppressedAfterEstimatedDelivery", l49v3.testV3W2NilBoundaryRolloverSuppressedAfterEstimatedDelivery),
-    ("testV3W2NilBoundaryRolloverFiresWhenEstimatedSuppressed", l49v3.testV3W2NilBoundaryRolloverFiresWhenEstimatedSuppressed),
+    ("testV3W2NilBoundaryRolloverFiresOfficialReset", l49v3.testV3W2NilBoundaryRolloverFiresOfficialReset),
     ("testV3W3FullExemptionScopedToReconcilingProvider", l49v3.testV3W3FullExemptionScopedToReconcilingProvider),
     ("testV3W4EstablishmentIndependentOfUnrelatedMutation", l49v3.testV3W4EstablishmentIndependentOfUnrelatedMutation),
     ("testV3W5CumulativeFailedFoldOmitsSuccessOutcome", l49v3.testV3W5CumulativeFailedFoldOmitsSuccessOutcome),
@@ -1251,8 +930,7 @@ runSuite("Limit49V3Tests", [
     ("testV3X2AdapterlessEnabledPoisonedStillExcluded", l49v3.testV3X2AdapterlessEnabledPoisonedStillExcluded),
     ("testV3X3SecondaryWindowAlsoScopedToReconcilingProvider", l49v3.testV3X3SecondaryWindowAlsoScopedToReconcilingProvider),
     ("testV3G1SanitizeInvalidatesDurabilityConfirmation", l49v3.testV3G1SanitizeInvalidatesDurabilityConfirmation),
-    ("testV3G2EstimatedDeliveredSuppressesLateOfficialSameBoundary", l49v3.testV3G2EstimatedDeliveredSuppressesLateOfficialSameBoundary),
-    ("testV3G2SuppressedEstimatedDoesNotSwallowFreshOfficial", l49v3.testV3G2SuppressedEstimatedDoesNotSwallowFreshOfficial),
+    ("testV3G2FreshOfficialExpiryFiresOnSweep", l49v3.testV3G2FreshOfficialExpiryFiresOnSweep),
     ("testV3CumulativeEstablishesGenAndAck", l49v3.testV3CumulativeEstablishesGenAndAck),
 ])
 
@@ -1385,30 +1063,23 @@ runSuite("ReportedLimitFieldTests", [
     ("testPrecedence_ExhaustiveInputProductIsTotalAndSingleRule", reportedLimits.testPrecedence_ExhaustiveInputProductIsTotalAndSingleRule),
     ("testPrecedence_DeriveIgnoresNonEnumeratedWindowFields", reportedLimits.testPrecedence_DeriveIgnoresNonEnumeratedWindowFields),
     ("testProvenance_SynthesizedPostResetZeroIsNeverProvided", reportedLimits.testProvenance_SynthesizedPostResetZeroIsNeverProvided),
-    ("testProvenance_ClaudeBudgetEstimateIsNeverProvided", reportedLimits.testProvenance_ClaudeBudgetEstimateIsNeverProvided),
+    ("testProvenance_EstimatedPercentIsNeverProvided", reportedLimits.testProvenance_EstimatedPercentIsNeverProvided),
     ("testProvenance_StaleReadingStaysProvidedWithStaleConfidence", reportedLimits.testProvenance_StaleReadingStaysProvidedWithStaleConfidence),
     ("testCapability_NotProvidedBeatsResidualValue", reportedLimits.testCapability_NotProvidedBeatsResidualValue),
     ("testCapability_KindOutsideDeclaredWindowsIsNotProvided", reportedLimits.testCapability_KindOutsideDeclaredWindowsIsNotProvided),
     ("testCapability_NilIsUnknownCapability", reportedLimits.testCapability_NilIsUnknownCapability),
     ("testCapability_ProvidesWindowsAreNonEmpty", reportedLimits.testCapability_ProvidesWindowsAreNonEmpty),
-    ("testCue_MirrorsRuleOrderAndOnlyDecoratesProvided", reportedLimits.testCue_MirrorsRuleOrderAndOnlyDecoratesProvided),
+    ("testCue_FollowsSourceHealthAndOnlyDecoratesProvided", reportedLimits.testCue_FollowsSourceHealthAndOnlyDecoratesProvided),
     ("testInvariant_NoStateOtherThanProvidedCarriesPercent", reportedLimits.testInvariant_NoStateOtherThanProvidedCarriesPercent),
     ("testVocabulary_NonProvidedStatesCarryNoGaugeOrPercent", reportedLimits.testVocabulary_NonProvidedStatesCarryNoGaugeOrPercent),
     ("testVocabulary_StaleWithoutResetKeepsStaleMarker", reportedLimits.testVocabulary_StaleWithoutResetKeepsStaleMarker),
     ("testVocabulary_InjectedNowControlsRelativeReset", reportedLimits.testVocabulary_InjectedNowControlsRelativeReset),
     ("testVocabulary_ResetAtEqualsNowRendersResetsInNow", reportedLimits.testVocabulary_ResetAtEqualsNowRendersResetsInNow),
-    ("testEstimateRow_ActiveOnlyWhenOfficialNotUsable", reportedLimits.testEstimateRow_ActiveOnlyWhenOfficialNotUsable),
-    ("testEstimateRow_InactiveDuringUsableHoldAndNeverShowsSynthesizedWindow", reportedLimits.testEstimateRow_InactiveDuringUsableHoldAndNeverShowsSynthesizedWindow),
-    ("testEstimateRow_InjectedNowControlsRelativeReset", reportedLimits.testEstimateRow_InjectedNowControlsRelativeReset),
-    ("testBudgetAffordance_PredicateUnchanged", reportedLimits.testBudgetAffordance_PredicateUnchanged),
-    ("testEstimateRow_NoBudgetSetFragmentOnlyWhenBudgetNil", reportedLimits.testEstimateRow_NoBudgetSetFragmentOnlyWhenBudgetNil),
+    ("testCarrier_DerivesEachWindowFromItsOwnState", reportedLimits.testCarrier_DerivesEachWindowFromItsOwnState),
     ("testSmoke_ProviderWindowSituationMatrix", reportedLimits.testSmoke_ProviderWindowSituationMatrix),
     ("testDashboard_AssemblesReportedLimitsWiringPerProvider", reportedLimits.testDashboard_AssemblesReportedLimitsWiringPerProvider),
-    ("testDashboard_StatuslinePresentTrueWhenHookFileExists", reportedLimits.testDashboard_StatuslinePresentTrueWhenHookFileExists),
     ("testDashboard_SourceHealthWiringSurfacesUnhealthy", reportedLimits.testDashboard_SourceHealthWiringSurfacesUnhealthy),
-    ("testLimitsEstimateBar_InjectedNowControlsResetText", reportedLimits.testLimitsEstimateBar_InjectedNowControlsResetText),
-    ("testEstimateVocabulary_IsIdenticalAcrossTodayLimitsAndCLI", reportedLimits.testEstimateVocabulary_IsIdenticalAcrossTodayLimitsAndCLI),
-    ("testLimitsEstimateBar_BudgetAffordancePredicateUnchanged", reportedLimits.testLimitsEstimateBar_BudgetAffordancePredicateUnchanged),
+    ("testDashboard_ClaudePercentUnavailableNoteOnlyWithRecentEvent", reportedLimits.testDashboard_ClaudePercentUnavailableNoteOnlyWithRecentEvent),
 ])
 
 let crashDuring = CrashDuringAttemptContractTests()
@@ -1479,7 +1150,7 @@ runSuite("ModelPageM3BTests", [
     ("testM3B_ProjectPageStillProducesProjectModelsForA1Hover", modelPageM3B.testM3B_ProjectPageStillProducesProjectModelsForA1Hover),
 ])
 
-// Appearance V1:PetCore 語意(偏好解碼 / 映射 / 徽章墨色 / 系統外觀讀取)+ app target 接線 source guard。
+// Appearance V1:UsageCore 語意(偏好解碼 / 映射 / 徽章墨色 / 系統外觀讀取)+ app target 接線 source guard。
 let appearance = AppearanceTests()
 runSuite("AppearanceTests", [
     ("testMissingAppearanceDecodesAsSystem", appearance.testMissingAppearanceDecodesAsSystem),
@@ -1564,6 +1235,9 @@ runSuite("WidgetSnapshotTests", [
     ("testIsPopulatedRejectsEmptyPreviewShapedSnapshot", widgetSnapshot.testIsPopulatedRejectsEmptyPreviewShapedSnapshot),
     ("testOverrideMirrorRootIsNeverChmodded", widgetSnapshot.testOverrideMirrorRootIsNeverChmodded),
     ("testSharedMirrorRejectsSymlinkedUIDDirectory", widgetSnapshot.testSharedMirrorRejectsSymlinkedUIDDirectory),
+    ("testACLAbsentErrnoClassification", widgetSnapshot.testACLAbsentErrnoClassification),
+    ("testEmptyExtendedACLObjectAllowed", widgetSnapshot.testEmptyExtendedACLObjectAllowed),
+    ("testRealExtendedACLIsDetectedAndCleared", widgetSnapshot.testRealExtendedACLIsDetectedAndCleared),
     ("testReadPrefersNewestPopulatedSnapshotAcrossLocations", widgetSnapshot.testReadPrefersNewestPopulatedSnapshotAcrossLocations),
     ("testReadNewestEmptySnapshotClearsStaleData", widgetSnapshot.testReadNewestEmptySnapshotClearsStaleData),
     ("testWidgetExtensionReadPrefersSupportBeforeShared", widgetSnapshot.testWidgetExtensionReadPrefersSupportBeforeShared),
@@ -1585,7 +1259,7 @@ runSuite("WidgetSnapshotTests", [
     ("testDuplicateProviderStatesKeepFirstRowBeforeCap", widgetSnapshot.testDuplicateProviderStatesKeepFirstRowBeforeCap),
     ("testBuilderSanitizesNonFiniteTodayCost", widgetSnapshot.testBuilderSanitizesNonFiniteTodayCost),
     ("testDuplicateNoDataStateDoesNotClaimRow", widgetSnapshot.testDuplicateNoDataStateDoesNotClaimRow),
-    ("testDuplicateWithDataReplacesIdleRow", widgetSnapshot.testDuplicateWithDataReplacesIdleRow),
+    ("testDuplicateWithDataWinsOverNoReadingState", widgetSnapshot.testDuplicateWithDataWinsOverNoReadingState),
 ])
 
 let claudeStaleness = ClaudeStatuslineStalenessTests()
@@ -1594,8 +1268,6 @@ runSuite("ClaudeStatuslineStalenessTests", [
     ("testFiveHourWithoutResetIsUnknownOnceOlderThanFiveHours", claudeStaleness.testFiveHourWithoutResetIsUnknownOnceOlderThanFiveHours),
     ("testRateLimitObservedAtUsesCapturedAtNotMtime", claudeStaleness.testRateLimitObservedAtUsesCapturedAtNotMtime),
     ("testCarriedModelScopedEntryKeepsItsOwnObservedAt", claudeStaleness.testCarriedModelScopedEntryKeepsItsOwnObservedAt),
-    ("testHookCarriesModelScopedWithOriginalTimestamp", claudeStaleness.testHookCarriesModelScopedWithOriginalTimestamp),
-    ("testHookPayloadWithoutRateLimitsKeepsPreviousFile", claudeStaleness.testHookPayloadWithoutRateLimitsKeepsPreviousFile),
     ("testAsOfLabelThreshold", claudeStaleness.testAsOfLabelThreshold),
     ("testWeeklyAndScopedValuesKeepValueButCarryAge", claudeStaleness.testWeeklyAndScopedValuesKeepValueButCarryAge),
     ("testWidgetRowMarksOnlyStaleClaudeWeekly", claudeStaleness.testWidgetRowMarksOnlyStaleClaudeWeekly),
@@ -1611,7 +1283,7 @@ runSuite("ClaudeUsageProbeTests", [
     ("testParseResetFormats", claudeProbe.testParseResetFormats),
     ("testShouldProbeOnlyWhenEverySourceIsStale", claudeProbe.testShouldProbeOnlyWhenEverySourceIsStale),
     ("testProbeLandingMergesIntoAdapterAndBeatsCarriedFable", claudeProbe.testProbeLandingMergesIntoAdapterAndBeatsCarriedFable),
-    ("testDefaultStatuslineFilesKeepDiagnosticIds", claudeProbe.testDefaultStatuslineFilesKeepDiagnosticIds),
+    ("testDefaultLimitSourceIsOnlyTheProbeFile", claudeProbe.testDefaultLimitSourceIsOnlyTheProbeFile),
     ("testParseIgnoresLinesFromUnknownSections", claudeProbe.testParseIgnoresLinesFromUnknownSections),
     ("testUsedPercentRejectsSeparatedNumbers", claudeProbe.testUsedPercentRejectsSeparatedNumbers),
     ("testParseResetEdgeDates", claudeProbe.testParseResetEdgeDates),
@@ -1736,6 +1408,7 @@ runSuite("HuntCoreTests", [
 
 let huntPricing = HuntPricingTests()
 runSuite("HuntPricingTests", [
+    ("testDayKeyIsZeroPaddedLocalDay", huntPricing.testDayKeyIsZeroPaddedLocalDay),
     ("testUserOverridePreservesWildcardRatesAndExactModelId", huntPricing.testUserOverridePreservesWildcardRatesAndExactModelId),
     ("testUserOverrideNilBaseUsesUsdDefaults", huntPricing.testUserOverrideNilBaseUsesUsdDefaults),
     ("testUserOverrideKeepsCacheWriteCostWhenReSavingDisplayedRates", huntPricing.testUserOverrideKeepsCacheWriteCostWhenReSavingDisplayedRates),

@@ -13,25 +13,29 @@ final class HuntAdapterTests: XCTestCase {
         try body()
     }
 
+    /// 候選根(未經存在性過濾)是 private 且不進 `roots`;以反射讀出,才能不依賴本機有哪些目錄。
+    private func candidatePaths(_ adapter: Any) -> [String] {
+        (Mirror(reflecting: adapter).descendant("candidateRoots") as? [URL] ?? []).map(\.path)
+    }
+
     // MARK: 1. Empty / whitespace env overrides treated as unset
 
     func testEmptyOrWhitespaceEnvOverridesAreIgnored() {
         let home = FileManager.default.homeDirectoryForCurrentUser
         for blank in ["", "   ", "\t \n"] {
             withEnv("CODEX_HOME", blank) {
-                let urls = CodexAdapter().diagnosticSources().map(\.url.path)
+                let urls = candidatePaths(CodexAdapter())
                 XCTAssertEqual(urls, [
                     home.appendingPathComponent(".codex/sessions").path,
                     home.appendingPathComponent(".codex/archived_sessions").path,
                 ])
             }
             withEnv("GROK_HOME", blank) {
-                let urls = GrokCodeAdapter().diagnosticSources().map(\.url.path)
+                let urls = candidatePaths(GrokCodeAdapter())
                 XCTAssertEqual(urls, [home.appendingPathComponent(".grok/sessions").path])
             }
             withEnv("CLAUDE_CONFIG_DIR", blank) {
-                let projUrls = ClaudeCodeAdapter().diagnosticSources()
-                    .filter { $0.id == .claudeProjects }.map(\.url.path)
+                let projUrls = candidatePaths(ClaudeCodeAdapter())
                 XCTAssertEqual(projUrls, [
                     home.appendingPathComponent(".claude/projects").path,
                     home.appendingPathComponent(".config/claude/projects").path,
@@ -42,16 +46,15 @@ final class HuntAdapterTests: XCTestCase {
         }
         // Non-empty relative path still resolves relative to cwd as before.
         withEnv("CODEX_HOME", "rel-codex") {
-            let urls = CodexAdapter().diagnosticSources().map(\.url.path)
+            let urls = candidatePaths(CodexAdapter())
             XCTAssertEqual(urls.first, URL(fileURLWithPath: "rel-codex").appendingPathComponent("sessions").path)
         }
         withEnv("GROK_HOME", "rel-grok") {
-            let urls = GrokCodeAdapter().diagnosticSources().map(\.url.path)
+            let urls = candidatePaths(GrokCodeAdapter())
             XCTAssertEqual(urls.first, URL(fileURLWithPath: "rel-grok").appendingPathComponent("sessions").path)
         }
         withEnv("CLAUDE_CONFIG_DIR", "rel-claude") {
-            let projUrls = ClaudeCodeAdapter().diagnosticSources()
-                .filter { $0.id == .claudeProjects }.map(\.url.path)
+            let projUrls = candidatePaths(ClaudeCodeAdapter())
             XCTAssertTrue(projUrls.contains(URL(fileURLWithPath: "rel-claude").appendingPathComponent("projects").path))
             let cfgUrls = ClaudeCodeAdapter.defaultConfigFiles().map(\.path)
             XCTAssertEqual(cfgUrls.first, URL(fileURLWithPath: "rel-claude").appendingPathComponent(".claude.json").path)
@@ -229,7 +232,7 @@ final class HuntAdapterTests: XCTestCase {
             title: "t", period: DateInterval(start: now, duration: 86_400), generatedAt: now,
             timezoneName: "UTC", totals: .zero, cost: .zero, byProvider: [], limitStates: [],
             projects: [], models: [model], buckets: [], pricingRows: [builtinLonger, userShorter],
-            unknownModels: [], dataQuality: [], petSummary: nil)
+            unknownModels: [], dataQuality: [])
         let html = ReportGenerator.generateHTML(data)
         XCTAssertTrue(html.contains("$9.000"))
         XCTAssertTrue(html.contains("(user override)"))
@@ -296,7 +299,7 @@ final class HuntAdapterTests: XCTestCase {
             title: "dst", period: DateInterval(start: d5, end: d10), generatedAt: d10,
             timezoneName: "America/Santiago", totals: .zero, cost: .zero, byProvider: [],
             limitStates: [], projects: [], models: [], buckets: [], pricingRows: [],
-            unknownModels: [], dataQuality: [], petSummary: nil, dailyHeat: heat)
+            unknownModels: [], dataQuality: [], dailyHeat: heat)
         let html = ReportGenerator.generateHTML(data)
         XCTAssertTrue(html.contains("title=\"2026-09-06 · 200 tokens\""))
         XCTAssertTrue(html.contains("title=\"2026-09-07 · 300 tokens\""))

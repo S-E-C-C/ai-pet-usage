@@ -111,26 +111,6 @@ public enum AntigravityQuotaDisplay {
         }
     }
 
-    /// Pet rings: at most one Antigravity arc (Gemini 5h primary) so Grok/Cursor token rings are not crowded out.
-    public static func collapseForPetRings(_ states: [ProviderLimitState]) -> [ProviderLimitState] {
-        var out: [ProviderLimitState] = []
-        var insertedAntigravity = false
-        for st in states {
-            if isQuotaChromeId(st.providerId) {
-                guard !insertedAntigravity else { continue }
-                if let gemini = states.first(where: { $0.providerId == geminiId }) {
-                    out.append(gemini)
-                } else if let any = states.first(where: { isQuotaChromeId($0.providerId) }) {
-                    out.append(any)
-                }
-                insertedAntigravity = true
-            } else {
-                out.append(st)
-            }
-        }
-        return out
-    }
-
     /// Replace the single `antigravity` row with three quota rows when snapshot is present.
     public static func expandLimitStates(_ states: [ProviderLimitState],
                                          quota: AntigravityQuotaSnapshot?,
@@ -164,13 +144,12 @@ public enum AntigravityQuotaDisplay {
     private static func windowState(from bucket: AntigravityQuotaBucket?,
                                     defaultMinutes: Int, observedAt: Date) -> LimitWindowState {
         guard let bucket else {
-            return LimitWindowState(windowMinutes: defaultMinutes, confidence: .high, idle: false)
+            return LimitWindowState(windowMinutes: defaultMinutes, confidence: .high)
         }
         return LimitWindowState(usedPercent: bucket.usedPercent,
                                 resetAt: AntigravityQuotaFetcher.normalizedResetTime(bucket.resetsAt),
                                 windowMinutes: bucket.windowMinutes,
                                 confidence: .high,
-                                idle: false,
                                 observedAt: observedAt)
     }
 }

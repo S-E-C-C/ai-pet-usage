@@ -71,20 +71,20 @@ The retired `alpha-v*` namespace is never used again.
 **Privacy — by destination.** The boundary is [`docs/DATA_BOUNDARY.md`](DATA_BOUNDARY.md); a violation is a
 hard blocker:
 
-- Prompt / assistant / tool content **or** auth secrets appearing **anywhere** (ledger, report, `aipet diag`,
+- Prompt / assistant / tool content **or** auth secrets appearing **anywhere** (ledger, report,
   network) → blocker. Reviewed exceptions: the opt-in OpenRouter, Grok and Cursor checks may each send
   their one credential **only** as auth headers to their one host (DATA_BOUNDARY ‡, §, "Network egress");
   that credential in any other destination — or any egress beyond the four documented calls — is still a blocker.
   (The documented temporary copy of a locked Cursor `state.vscdb`, deleted after the read, is not.)
-- A **full local path** in an **HTML report, `aipet diag`, or any network call** → blocker. (Paths in the
+- A **full local path** in an **HTML report or any network call** → blocker. (Paths in the
   local `ledger.jsonl` / `scan-state.json` are expected and are *not* a blocker.)
-- **Usage token counts** are allowed in the ledger, HTML report, and diag — they are not a leak, and must
+- **Usage token counts** are allowed in the ledger and HTML report — they are not a leak, and must
   not be confused with auth tokens/keys (which are the blocker above).
 - Any outbound network call by the app **other than** the four documented optional calls in DATA_BOUNDARY
   "Network egress" — the GitHub update check and the opt-in OpenRouter credits, Grok quota and Cursor
   plan-usage checks (no usage data; each credential **only** as auth headers to its one host) → blocker.
-- Verify with the sentinel tests (`PrivacyHardeningTests`, `DiagnosticTests`) **and** a manual
-  `aipet report --out /tmp/r.html` + `aipet diag`, then
+- Verify with the sentinel tests (`PrivacyHardeningTests`) **and** a manual
+  `aipet report --out /tmp/r.html`, then
   `grep -E "/Users/|<a prompt sentinel>" /tmp/r.html` returns nothing (bar fixed doc strings). "Looks clean"
   by eye is not sufficient for this gate.
 
@@ -95,7 +95,6 @@ hard blocker:
   blank/unavailable is **not** a blocker — those are honest non-exact states.)
 - Ledger data loss (events dropped / corrupted on normal use) → blocker.
 - `Scripts/swiftpm.sh run usagecore-tests` red, or `build-app.sh` / `codesign --verify` fails → blocker.
-- The pet is unusable in the default mode (can't be dragged, can't be interacted with) → blocker.
 - The signed artifact can't be opened on a clean, **unmanaged** supported Mac via the documented
   first-launch step (try to open the app, then System Settings → Privacy & Security → **Open Anyway**, as in the README). *Managed Macs may block Gatekeeper overrides by policy — that is
   not a beta blocker; test on an unmanaged machine.*

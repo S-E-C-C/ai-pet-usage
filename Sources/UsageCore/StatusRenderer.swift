@@ -4,7 +4,7 @@ import Foundation
 ///
 /// 隱私姿態(docs/DATA_BOUNDARY.md「Not share-hardened」):預設輸出**抑制原始本機路徑與原始
 /// 錯誤文字**,但仍含專案 basename、方案標籤、用量數字與精確時間 —— **不是**公開張貼藝品;
-/// `aipet diag` 與 HTML 報告才是 paste-hardened。`--full` 是本機除錯的原文出口(仍剝控制字元)。
+/// HTML 報告才是 paste-hardened。`--full` 是本機除錯的原文出口(仍剝控制字元)。
 ///
 /// Sink 守則(每個動態字串,**先剝控制字元、再過隱私政策、才輸出**;ESC 夾在路徑中不得
 /// 破壞形狀偵測,ANSI/OSC/換行注入不得操縱終端):
@@ -37,7 +37,7 @@ public enum StatusRenderer {
         return df.string(from: d)
     }
 
-    /// `reported limits:` / `estimated (your budget):` 行的 `5h:` 欄對齊欄位(左段補齊到此寬度)。
+    /// `reported limits:` 行的 `5h:` 欄對齊欄位(左段補齊到此寬度)。
     private static let windowColumn = 51
     private static func padTo(_ s: String, _ width: Int) -> String {
         s.count >= width ? s : s + String(repeating: " ", count: width - s.count)
@@ -62,13 +62,6 @@ public enum StatusRenderer {
             cell = r.secondary.isEmpty ? r.main : "\(r.main) — \(r.secondary)"
         }
         return cell.lowercased()
-    }
-
-    /// estimate 窗的 CLI cell(**不** `lowercased()`:token 單位後綴 M/B/T 與專有名詞須保留;inactive 窗顯 `—`)。
-    static func cliEstimateCell(active: Bool, window: LimitWindowState, kind: LimitWindowKind, now: Date) -> String {
-        guard active else { return "—" }
-        let r = EstimateRowText.render(window: window, kind: kind, now: now)
-        return r.secondary.isEmpty ? r.main : "\(r.main) (\(r.secondary))"
     }
 
     public static func statusText(dashboard dash: DashboardState, headline: String, full: Bool, now: Date) -> String {
@@ -106,13 +99,6 @@ public enum StatusRenderer {
                     }
                     lines.append(padTo("  " + padTo("model-scoped:", 19), windowColumn)
                                  + bits.joined(separator: "   "))
-                }
-                // 本機估算列(既有 Claude budget 估算):只 claude-code、至少一窗 active 時才輸出
-                if reported.providerId == "claude-code",
-                   reported.fiveHourEstimateActive || reported.weeklyEstimateActive, let limit {
-                    let ewindows = "5h: " + cliEstimateCell(active: reported.fiveHourEstimateActive, window: limit.fiveHour, kind: .fiveHour, now: now)
-                        + "   weekly: " + cliEstimateCell(active: reported.weeklyEstimateActive, window: limit.weekly, kind: .weekly, now: now)
-                    lines.append(padTo("  estimated (your budget):", windowColumn) + ewindows)
                 }
             }
             if let limit {

@@ -43,7 +43,6 @@ and is what a fix is built from.
 
 ## What is not a vulnerability
 
-- Estimated numbers being imprecise (Grok tokens are a lower bound; Claude percentages without the
-  statusline hook are estimates) — these are documented as estimates, not exact figures. File an accuracy
+- Estimated numbers being imprecise (e.g. Grok tokens are a lower bound) — these are documented as estimates, not exact figures. File an accuracy
   issue instead.
 - Gatekeeper warning on first launch (the beta is ad-hoc signed, not yet notarized).

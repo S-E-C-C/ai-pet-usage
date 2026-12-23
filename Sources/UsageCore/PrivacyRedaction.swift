@@ -67,7 +67,7 @@ public enum PrivacyRedaction {
         if lower.contains("reindex incomplete") { return prefixed("reindex incomplete — history preserved") }
         if lower.contains("reindex kept cumulative") { return prefixed("reindex kept cumulative history (not rebuildable)") }
         if lower.contains("percent unavailable") {
-            return prefixed("usage percent unavailable (run aipet install-hook or set a token budget)")
+            return prefixed("usage percent unavailable (no current reading from claude /usage)")
         }
         if lower.contains("rate-limit reading is older") { return prefixed("rate-limit reading is stale; percent may lag") }
         if lower.contains("corrected downward") {
@@ -94,12 +94,6 @@ public enum PrivacyRedaction {
     static func lastPathSegment(_ s: String) -> String {
         let parts = s.split(whereSeparator: { $0 == "/" || $0 == "\\" })
         return parts.last.map(String.init) ?? ""
-    }
-
-    /// 取字串中第一段連續數字;無則 nil。
-    static func firstInt(_ s: String) -> Int? {
-        guard let range = s.range(of: "[0-9]+", options: .regularExpression) else { return nil }
-        return Int(s[range])
     }
 
     /// 「unparsable line」**緊前**的整數(app 樣板 `N unparsable line(s)` 的固定位置);

@@ -679,7 +679,7 @@ public actor UsageCoordinator {
     }
     private var pricingOverridesURL: URL { dataDir.appendingPathComponent("pricing-overrides.json") }
 
-    /// `readOnly`:純唯讀入口(如 `aipet diag`)不得建立資料目錄——略過 `ensureDirectory`,
+    /// `readOnly`:純唯讀入口不得建立資料目錄——略過 `ensureDirectory`,
     /// 使得對不存在的資料目錄執行時「零檔案系統副作用」(目錄仍不存在)。其餘讀取路徑
     /// (ledger/limits/scan-state/pricing)本就容忍缺檔並回傳空值。
     public init(dataDir: URL? = nil, settings: CoreSettings = CoreSettings(),
@@ -757,39 +757,9 @@ public actor UsageCoordinator {
         adapters.map { ($0.providerId, $0.displayName, $0.detectAvailability(), $0.explainDataSources(), $0.explainRequiredPermissions()) }
     }
 
-    /// 診斷用:對每個 adapter 的候選來源做 stat,回報固定 id + 狀態 + mtime 分桶。
-    /// **只 stat 根本身,不走訪子項**——故任何子路徑/專案名都不會外洩。fail-closed:
-    /// 無法判定存在(EACCES/其他 errno)絕不當成 present。symlink 的根會回報其目標狀態
-    /// (使用者刻意把資料目錄 symlink 出去是合法的;此處僅讀取狀態,不寫入)。唯讀。
-    public func diagnosticSourceStates(now: Date = Date()) -> [DiagnosticSourceState] {
-        let fm = FileManager.default
-        var out: [DiagnosticSourceState] = []
-        for adapter in adapters {
-            for src in adapter.diagnosticSources() {
-                let path = src.url.path
-                var st = stat()
-                let state: SourceState
-                var age: AgeBucket? = nil
-                if stat(path, &st) == 0 {
-                    state = fm.isReadableFile(atPath: path) ? .present : .unreadable
-                    let mtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
-                    age = AgeBucket(seconds: now.timeIntervalSince(mtime))
-                } else {
-                    switch errno {
-                    case ENOENT, ENOTDIR: state = .missing
-                    case EACCES: state = .unreadable
-                    default: state = .unknown          // fail-closed:判定不了 → 絕不宣稱 present
-                    }
-                }
-                out.append(DiagnosticSourceState(id: src.id, state: state, modifiedAge: age))
-            }
-        }
-        return out
-    }
-
-    /// FSEvents 監看計畫。監看目錄 = 存在的 provider 記錄目錄 + statusline 檔的存在父目錄;
-    /// 觸發白名單 = provider 目錄(整棵樹)+ statusline 檔路徑(精確)。App Support 內我方
-    /// 寫入的帳本/設定雖與 statusline 同目錄而被「監看」,但不在白名單,故不會自我觸發 refresh。
+    /// FSEvents 監看計畫。監看目錄 = 存在的 provider 記錄目錄 + 探針落地檔的存在父目錄;
+    /// 觸發白名單 = provider 目錄(整棵樹)+ 探針落地檔路徑(精確)。App Support 內我方
+    /// 寫入的帳本/設定雖與它同目錄而被「監看」,但不在白名單,故不會自我觸發 refresh。
     /// 每次呼叫重新取得,fallback 迴圈藉此撿到啟動後才建立的目錄/檔。
     public func watchPlan() -> WatchPlan {
         let fm = FileManager.default
@@ -994,11 +964,11 @@ public actor UsageCoordinator {
         var attemptedThisRound: Set<String> = []    // #83 W5:真正進行 adapter work 的 providers(notAttempted 填補的排除依據)
         // #83 U2 + W1(clearing-2):poison pre-pass **先於 availability**——enabled ∧ poisoned 的
         // provider 無論 adapter 是否暫時 unavailable 都必須整輪 fail-closed;之後所有
-        // sweep / estimated / marker / delivery 一律查同一個集合,不各自重算(owner contract)。
+        // sweep / marker / delivery 一律查同一個集合,不各自重算(owner contract)。
         var poisonedThisRefresh: Set<String> = []
         // #83 X2(final correction):poison 判定域 = **enabledProviders 全體**(非現存 adapters)——
         // enabled ∧ poisoned persisted state ∧ adapter 缺席(設定殘留/版本偏差)仍必須整輪
-        // fail-closed(sweep / estimated / marker / delivery 全部禁止;W1 domain closure)。
+        // fail-closed(sweep / marker / delivery 全部禁止;W1 domain closure)。
         for pid in settings.enabledProviders.sorted() {
             if let why = poisonReason(pid) {
                 poisonedThisRefresh.insert(pid)
@@ -1394,22 +1364,7 @@ public actor UsageCoordinator {
         }
         transitions += limits.sweepExpiredWindows(now: now, excluding: poisonedThisRefresh)   // U2
 
-        // Claude 估算區塊的重置偵測(U2:poisoned 亦排除)
-        if settings.enabledProviders.contains("claude-code"), !poisonedThisRefresh.contains("claude-code") {
-            let block = LimitEngine.fiveHourBlock(ledger: ledger, interval: .trailing(days: 8, now: now),
-                                                  providerId: "claude-code", now: now)   // RAM P0:免 12k 複本
-            transitions += limits.noteEstimatedBlock(providerId: "claude-code",
-                                                     blockEnd: block?.end,
-                                                     blockTokens: block?.tokens ?? 0,
-                                                     lastEventAt: ledger.newestRetainedEvent(providerId: "claude-code",
-                                                                                             retentionDays: settings.retentionDays,
-                                                                                             now: now)?.timestamp,   // v3.3 §1a
-                                                     now: now)
-        }
-        // 官方與估算同窗撞 reset → 留官方(估算不得蓋掉官方歸因)。
-        transitions = LimitEngine.preferOfficialResets(transitions)
-
-        // #49 R3:derived-state(sweep/estimatedBlock)持久化失敗 = loud-but-nonblocking——
+        // #49 R3:derived-state(sweep)持久化失敗 = loud-but-nonblocking——
         // 可自 durable ledger/limits 重算,下輪即補;絕不因此否定已 durable 的 ingest、不撤 watermark。
         if let derr = limits.derivedSaveError {
             refreshQualityNotes.append("limits derived-state save failed (recomputed next refresh): \(derr)")
@@ -1506,12 +1461,10 @@ public actor UsageCoordinator {
                 }
             }
             limitStates.append(limit)
-            // provider-reported 投影:capability 來自 adapter、official 來自 engine 新欄位、
-            // statuslinePresent 只有 claude-code 非 nil(其他 provider 永遠跳過 rule 4)。
+            // provider-reported 投影:capability 來自 adapter、official 來自 engine 新欄位。
             reportedLimits.append(ProviderReportedLimits(
                 capability: adapter.reportedLimitCapability,
                 limit: limit,
-                statuslinePresent: (adapter as? ClaudeCodeAdapter)?.statuslineFilePresent,
                 sourceHealth: sourceHealthById[pid]))
             byProvider.append(ProviderDaySummary(providerId: pid, displayName: adapter.displayName,
                                                  tokens: tokens, cost: acc.cost))
@@ -1589,9 +1542,9 @@ public actor UsageCoordinator {
             }
         }
         if let claude = limitStates.first(where: { $0.providerId == "claude-code" }),
-           claude.fiveHour.usedPercent == nil, !claude.fiveHour.idle {
-            // idle(閒置)不是資料問題,不列入 data-quality 警告(cross-model round-2)。
-            quality.append("claude-code: percent unavailable — run `aipet install-hook` for official limits (or see the README), or set a token budget in Settings for an estimate")
+           claude.fiveHour.usedPercent == nil,
+           let last = claude.lastEventAt, now.timeIntervalSince(last) < 5 * 3600 {   // no recent use = nothing to warn about
+            quality.append("claude-code: percent unavailable — no current reading from `claude /usage`")
         }
         quality.append(contentsOf: refreshQualityNotes)   // reindex 誠實通知(#44 step 8:兩個 sink 皆辨識)
 
@@ -1760,7 +1713,7 @@ public actor UsageCoordinator {
 
     // MARK: 報告
 
-    public func reportData(kind: ReportKind, now: Date = Date(), petSummary: String? = nil) -> ReportData {
+    public func reportData(kind: ReportKind, now: Date = Date()) -> ReportData {
         let period: DateInterval
         let title: String
         switch kind {
@@ -1843,26 +1796,16 @@ public actor UsageCoordinator {
             pricingRows: pricingRows,
             unknownModels: unknown,
             dataQuality: dash.dataQuality,
-            petSummary: petSummary,
             streak: ledger.usageStreak(in: UsageLedger.retainedInterval(retentionDays: settings.retentionDays, now: now),
                                        now: now),   // v3.3 §1:streak 綁 retained window
             dailyHeat: ledger.dailyBuckets(in: period)
         )
     }
 
-    public func exportReport(kind: ReportKind, to url: URL, petSummary: String? = nil) throws {
-        let data = reportData(kind: kind, petSummary: petSummary)
+    public func exportReport(kind: ReportKind, to url: URL) throws {
+        let data = reportData(kind: kind)
         let html = ReportGenerator.generateHTML(data)
         try html.data(using: .utf8)!.write(to: url, options: .atomic)
-    }
-
-    /// 今日有 AI 活動的分鐘數(以 5 分鐘桶粗估),供互動引擎計算點心券。
-    public func activeMinutesToday(now: Date = Date()) -> Double {
-        var buckets = Set<Int>()
-        ledger.forEachEvent(in: .today(now: now)) {
-            buckets.insert(Int($0.timestamp.timeIntervalSince1970 / 300))
-        }
-        return Double(buckets.count) * 5
     }
 
     // MARK: 計價

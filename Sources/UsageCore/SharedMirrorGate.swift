@@ -51,7 +51,7 @@ enum SharedMirrorGate {
                 _ = fchmod(uidFD, 0o700)
             }
         }
-        _ = InstallHook.clearExtendedACL(uidFD)
+        _ = ExtendedACL.clearExtendedACL(uidFD)
         guard validateUIDDirectoryFD(uidFD),
               let id = inodeIdentity(fd: uidFD) else { return nil }
         return (uidDirectoryPath(), id)
@@ -85,7 +85,7 @@ enum SharedMirrorGate {
             _ = unlinkat(dirFD, tmp, 0)
             return false
         }
-        guard InstallHook.clearExtendedACL(wfd) else {
+        guard ExtendedACL.clearExtendedACL(wfd) else {
             close(wfd)
             _ = unlinkat(dirFD, tmp, 0)
             return false
@@ -116,7 +116,7 @@ enum SharedMirrorGate {
         let outFD = openat(dirFD, fileName, O_RDONLY | O_NOFOLLOW)
         guard outFD >= 0 else { return false }
         defer { close(outFD) }
-        guard fchmod(outFD, 0o600) == 0, InstallHook.clearExtendedACL(outFD) else { return false }
+        guard fchmod(outFD, 0o600) == 0, ExtendedACL.clearExtendedACL(outFD) else { return false }
         return true
     }
 
@@ -138,7 +138,7 @@ enum SharedMirrorGate {
         _ = fcntl(fd, F_SETFL, 0)
         guard st.st_uid == getuid() else { return nil }
         guard (st.st_mode & 0o0777) == 0o600 else { return nil }
-        guard InstallHook.fdHasNoEffectiveExtendedACL(fd) else { return nil }
+        guard ExtendedACL.fdHasNoEffectiveExtendedACL(fd) else { return nil }
         let size = Int(st.st_size)
         guard size >= 0, size <= 4_194_304 else { return nil }
         var data = Data(count: size)
@@ -239,7 +239,7 @@ enum SharedMirrorGate {
         let worldWritable = (mode & 0o002) != 0
         guard sticky && worldWritable else { return false }
         guard st.st_uid == 0 || st.st_uid == getuid() else { return false }
-        return InstallHook.fdHasNoEffectiveExtendedACL(fd)
+        return ExtendedACL.fdHasNoEffectiveExtendedACL(fd)
     }
 
     private static func validateUIDDirectoryFD(_ fd: Int32) -> Bool {
@@ -248,6 +248,6 @@ enum SharedMirrorGate {
         guard st.st_uid == getuid() else { return false }
         let mode = st.st_mode & 0o0777
         guard mode == 0o700 else { return false }
-        return InstallHook.fdHasNoEffectiveExtendedACL(fd)
+        return ExtendedACL.fdHasNoEffectiveExtendedACL(fd)
     }
 }

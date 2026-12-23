@@ -294,6 +294,57 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertNil(SharedMirrorGate.prepareWriteContext())
     }
 
+    func testACLAbsentErrnoClassification() {
+        // acl_get_fd_np 回 nil 的 errno 分類(codex code-r15 #2 + r16 #1)。純函式,可攜、不需
+        // 真的 ACL-unsupported FS:良性(無 ACL / FS 不支援)= 無 ACL;真失敗要 fail closed。
+        for e in [ENOENT, EOPNOTSUPP, ENOTSUP] {
+            XCTAssertTrue(ExtendedACL.aclAbsentErrno(e), "errno \(e) 應視為『無 ACL』")
+        }
+        for e in [EACCES, EPERM, EINVAL, EBADF, ENOMEM] {
+            XCTAssertFalse(ExtendedACL.aclAbsentErrno(e), "errno \(e) 是真查詢失敗,必須 fail closed")
+        }
+        // EOPNOTSUPP 與 ENOTSUP 在 Darwin 上是不同值(grok code-r13 實測),兩者都要涵蓋
+        XCTAssertTrue(EOPNOTSUPP != ENOTSUP, "Darwin 上兩者不同值,分類必須各自涵蓋")
+    }
+
+    func testEmptyExtendedACLObjectAllowed() throws {
+        let path = makeTempDir().appendingPathComponent("probe").path
+        FileManager.default.createFile(atPath: path, contents: Data([0x41]), attributes: nil)
+        let fd = open(path, O_RDWR)
+        guard fd >= 0 else {
+            print("  ⓘ testEmptyExtendedACLObjectAllowed skipped — open failed"); return
+        }
+        defer { close(fd) }
+        guard let empty = acl_init(0) else {
+            print("  ⓘ testEmptyExtendedACLObjectAllowed skipped — acl_init failed"); return
+        }
+        defer { acl_free(UnsafeMutableRawPointer(empty)) }
+        guard acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED) == 0 else {
+            print("  ⓘ testEmptyExtendedACLObjectAllowed skipped — acl_set_fd_np unsupported"); return
+        }
+        XCTAssertTrue(ExtendedACL.fdHasNoEffectiveExtendedACL(fd))
+    }
+
+    /// 真的帶 ACE 的檔:必須偵測得到,clearExtendedACL 後必須確實清掉。
+    func testRealExtendedACLIsDetectedAndCleared() throws {
+        let path = makeTempDir().appendingPathComponent("probe").path
+        FileManager.default.createFile(atPath: path, contents: Data([0x41]), attributes: nil)
+        let setACL = Process()
+        setACL.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        setACL.arguments = ["+a", "everyone allow read", path]
+        setACL.standardError = Pipe()
+        try setACL.run(); setACL.waitUntilExit()
+        guard setACL.terminationStatus == 0 else {
+            print("  ⓘ testRealExtendedACLIsDetectedAndCleared skipped — chmod +a unsupported here"); return
+        }
+        let fd = open(path, O_RDWR)
+        XCTAssertTrue(fd >= 0, "open failed")
+        defer { close(fd) }
+        XCTAssertFalse(ExtendedACL.fdHasNoEffectiveExtendedACL(fd), "帶 ACE 的檔必須被偵測到")
+        XCTAssertTrue(ExtendedACL.clearExtendedACL(fd))
+        XCTAssertTrue(ExtendedACL.fdHasNoEffectiveExtendedACL(fd), "清除後不得再帶 ACE")
+    }
+
     func testReadPrefersNewestPopulatedSnapshotAcrossLocations() throws {
         let dir = makeTempDir()
         setenv("AIPET_DATA_DIR", dir.path, 1)
@@ -822,12 +873,11 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(snap.rows.first { $0.providerId == "codex" }?.fiveHourPercent, 40)
     }
 
-    func testDuplicateWithDataReplacesIdleRow() {
-        var idleCodex = port153Limit("codex", five: nil, week: nil)
-        idleCodex.fiveHour.idle = true
+    func testDuplicateWithDataWinsOverNoReadingState() {
+        let noReading = port153Limit("codex", five: nil, week: nil)
         for limits in [
-            [idleCodex, port153Limit("codex", five: 40, week: 55)],
-            [port153Limit("codex", five: 40, week: 55), idleCodex],
+            [noReading, port153Limit("codex", five: 40, week: 55)],
+            [port153Limit("codex", five: 40, week: 55), noReading],
         ] {
             let snap = WidgetSnapshotBuilder.build(
                 dashboard: port153Dashboard(limits: limits),
@@ -839,6 +889,9 @@ final class WidgetSnapshotTests: XCTestCase {
             XCTAssertEqual(snap.rows.first?.weeklyPercent, 55)
             XCTAssertEqual(snap.rows.first?.idle, false)
         }
+        // 只有無讀數的 state → 不給 row(也不給 idle 佔位)。
+        XCTAssertEqual(WidgetSnapshotBuilder.build(dashboard: port153Dashboard(limits: [noReading]), limitStates: [noReading],
+                                                   enabledProviders: ["codex"]).rows.count, 0)
     }
 
     func testBuilderSanitizesNonFiniteTodayCost() throws {
