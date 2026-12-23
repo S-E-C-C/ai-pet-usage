@@ -59,14 +59,15 @@ enum LegacyLedgerImport {
         let file = try FileHandle(forReadingFrom: ledgerFile)
         defer { try? file.close() }
         var rest = Data()
-        while let chunk = try file.read(upToCount: 1 << 20), !chunk.isEmpty {
-            try autoreleasepool {
-                rest.append(chunk)
-                let lines = rest.split(separator: 0x0A, omittingEmptySubsequences: false)
-                for line in lines.dropLast() where !line.isEmpty { try add(Data(line)) }
-                rest = Data(lines.last ?? Data())
-            }
-        }
+        // The read is inside the pool too: on the main thread its buffers would otherwise stay until the app quits.
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let chunk = try file.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
+            rest.append(chunk)
+            let lines = rest.split(separator: 0x0A, omittingEmptySubsequences: false)
+            for line in lines.dropLast() where !line.isEmpty { try add(Data(line)) }
+            rest = Data(lines.last ?? Data())
+            return true
+        }) {}
         if !rest.isEmpty { try add(rest) }
         // Not a ledger at all: refuse, so the user can still rescue the file.
         if imported == 0, unreadable > 0 { throw StateReadError.malformed(underlying: CocoaError(.fileReadCorruptFile)) }

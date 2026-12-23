@@ -247,6 +247,24 @@ final class LedgerImportTests: XCTestCase {
         XCTAssertThrows { try LegacyLedgerImport.copyAnchors(in: dir, ops: ops) }
     }
 
+    /// The app imports on its main thread, whose outer autorelease pool is emptied only when it quits.
+    func testImportDoesNotKeepTheOldFileInMemory() throws {
+        let dir = makeTempDir()
+        let pad = String(repeating: "x", count: 1 << 16)
+        var data = Data()
+        for i in 0..<320 { data.append(legacyLedger([event("e\(i)", Double(i))]).dropLast(2) + Data(",\"pad\":\"\(pad)\"}\n".utf8)) }
+        try data.write(to: ledgerFile(dir))
+        data = Data()
+        try autoreleasepool {
+            let before = mstats().bytes_used
+            let ledger = openLedger(dir)
+            let kept = (Int(mstats().bytes_used) - Int(before)) >> 20
+            XCTAssertNil(ledger.loadError)
+            XCTAssertEqual(ledger.allEvents.count, 320)
+            XCTAssertTrue(kept < 8, "\(kept) MB of a 20 MB file are still held after the import")
+        }
+    }
+
     // Each new connection starts with an empty table of names: numbers of the previous one mean nothing there.
     func testProviderAndProjectSurviveChangesOfWriteAccess() throws {
         guard geteuid() != 0 else { return }

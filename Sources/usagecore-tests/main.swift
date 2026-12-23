@@ -1231,6 +1231,7 @@ runSuite("LedgerImportTests", [
     ("testFreshInstallWithoutOldFiles", ledgerImport.testFreshInstallWithoutOldFiles),
     ("testLimitsOfEarlierVersionsAreImportedOnce", ledgerImport.testLimitsOfEarlierVersionsAreImportedOnce),
     ("testCopiedOpenCodeTotalsAreOnDiskBeforeTheImportCommits", ledgerImport.testCopiedOpenCodeTotalsAreOnDiskBeforeTheImportCommits),
+    ("testImportDoesNotKeepTheOldFileInMemory", ledgerImport.testImportDoesNotKeepTheOldFileInMemory),
     ("testAgyBecomesAntigravity", ledgerImport.testAgyBecomesAntigravity),
     ("testProviderAndProjectSurviveChangesOfWriteAccess", ledgerImport.testProviderAndProjectSurviveChangesOfWriteAccess),
     ("testMissingFolderWithoutWriteAccessIsJustEmpty", ledgerImport.testMissingFolderWithoutWriteAccessIsJustEmpty),
