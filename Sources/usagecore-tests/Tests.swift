@@ -73,6 +73,42 @@ final class ISO8601Tests: XCTestCase {
         XCTAssertNotNil(ISO8601.parse("2020-01-01T00:00:00+99:99"))
         XCTAssertNotNil(ISO8601.parse("2020-01-01T99:00:00Z"))
     }
+
+    /// `format` / `parseInternetDateTime` share configured formatters; results must equal the
+    /// per-call formatters they replaced (Grok expiry, Cursor agent-host, CLI/diagnostic stamps),
+    /// also under concurrent use.
+    func testSharedFormatterHelpersMatchFreshFormatters() {
+        func fresh(_ s: String) -> Date? {
+            let a = ISO8601DateFormatter()
+            a.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = a.date(from: s) { return d }
+            let b = ISO8601DateFormatter()
+            b.formatOptions = [.withInternetDateTime]
+            return b.date(from: s)
+        }
+        let inputs = ["", "garbage", "2026-08-13T13:58:47.849415+00:00", "2026-08-13T13:58:47.849Z",
+                      "2026-08-13T13:58:47Z", "2026-08-13T13:58:47+08:00", "2026-08-13T13:58:47",
+                      "2026-08-13", "2026-02-30T00:00:00Z", "2026-08-13T13:58:47.Z"]
+        for s in inputs { XCTAssertEqual(ISO8601.parseInternetDateTime(s), fresh(s), s) }
+        XCTAssertNotNil(ISO8601.parseInternetDateTime("2026-08-13T13:58:47.849415+00:00"))
+        XCTAssertNil(ISO8601.parseInternetDateTime("2026-08-13T13:58:47"), "no time zone → nil")
+        let utc = ISO8601DateFormatter()
+        utc.timeZone = TimeZone(identifier: "UTC")
+        utc.formatOptions = [.withInternetDateTime]
+        let dates = [Date(timeIntervalSince1970: 0), Date(timeIntervalSince1970: 1_798_000_000.75)]
+        for d in dates { XCTAssertEqual(ISO8601.format(d), utc.string(from: d)) }
+        XCTAssertEqual(ISO8601.format(Date(timeIntervalSince1970: 0)), "1970-01-01T00:00:00Z")
+        let expected = inputs.map(fresh)
+        let lock = NSLock()
+        var mismatches = 0
+        DispatchQueue.concurrentPerform(iterations: 400) { i in
+            let k = i % inputs.count
+            let ok = ISO8601.parseInternetDateTime(inputs[k]) == expected[k]
+                && ISO8601.format(dates[i % 2]) == utc.string(from: dates[i % 2])
+            if !ok { lock.lock(); mismatches += 1; lock.unlock() }
+        }
+        XCTAssertEqual(mismatches, 0, "concurrent use")
+    }
 }
 
 // MARK: - JSONL scanner
@@ -165,7 +201,7 @@ final class TrendsDataTests: XCTestCase {
 
     func testDailyBucketsAggregateByLocalDay() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             ev("a", "codex", "2026-01-15T10:00:00Z", 100),
             ev("b", "claude-code", "2026-01-15T20:00:00Z", 50),
             ev("c", "codex", "2026-01-16T09:00:00Z", 30),
@@ -183,28 +219,28 @@ final class TrendsDataTests: XCTestCase {
 
     func testUsageStreakCurrentAndLongest() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             ev("x0", "codex", "2026-01-10T12:00:00Z", 10),   // 孤立日
             ev("x1", "codex", "2026-01-13T12:00:00Z", 10),
             ev("x2", "codex", "2026-01-14T12:00:00Z", 10),
             ev("x3", "codex", "2026-01-15T12:00:00Z", 10),
         ])
         // 今天 = 15(有用量):current 往回數 15,14,13 = 3;longest = 3
-        let s1 = ledger.usageStreak(now: date("2026-01-15T20:00:00Z"), calendar: utc)
+        let s1 = ledger.usageStreak(in: DateInterval(start: .distantPast, end: date("2026-01-15T20:00:00Z")), now: date("2026-01-15T20:00:00Z"), calendar: utc)
         XCTAssertEqual(s1.current, 3)
         XCTAssertEqual(s1.longest, 3)
         // 今天 = 16(空)但昨天 15 有 → current 仍為 3
-        let s2 = ledger.usageStreak(now: date("2026-01-16T08:00:00Z"), calendar: utc)
+        let s2 = ledger.usageStreak(in: DateInterval(start: .distantPast, end: date("2026-01-16T08:00:00Z")), now: date("2026-01-16T08:00:00Z"), calendar: utc)
         XCTAssertEqual(s2.current, 3)
         // 今天 = 17、昨天 16 都空 → current 0,longest 仍 3
-        let s3 = ledger.usageStreak(now: date("2026-01-17T08:00:00Z"), calendar: utc)
+        let s3 = ledger.usageStreak(in: DateInterval(start: .distantPast, end: date("2026-01-17T08:00:00Z")), now: date("2026-01-17T08:00:00Z"), calendar: utc)
         XCTAssertEqual(s3.current, 0)
         XCTAssertEqual(s3.longest, 3)
     }
 
     func testDailyBucketsTopProjectModelAndCost() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             UsageEvent(id: "d1", providerId: "codex", projectName: "big-app", modelId: "gpt-5.5",
                        timestamp: date("2026-01-15T10:00:00Z"), tokens: TokenBreakdown(input: 1000), sourceKind: "test"),
             UsageEvent(id: "d2", providerId: "codex", projectName: "small", modelId: "gpt-5.5",
@@ -273,10 +309,10 @@ final class ClaudeCodeAdapterTests: XCTestCase {
 
         // msg_001 重複兩次(串流重寫)只算一次;synthetic 略過;共 3 個有效事件。
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append(result.events)
-        XCTAssertEqual(ledger.events.count, 3)
+        ledger.add(result.events)
+        XCTAssertEqual(ledger.allEvents.count, 3)
 
-        let first = ledger.events.first { $0.id.contains("msg_001") }!
+        let first = ledger.allEvents.first { $0.id.contains("msg_001") }!
         XCTAssertEqual(first.tokens.input, 1200)
         XCTAssertEqual(first.tokens.output, 350)
         XCTAssertEqual(first.tokens.cacheRead, 8000)
@@ -287,7 +323,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         XCTAssertEqual(first.projectId, "/Users/dev/projects/demo-app")
 
         // 無細分時 cache_creation_input_tokens 全數視為 5m
-        let haiku = ledger.events.first { $0.modelId == "claude-haiku-4-5" }!
+        let haiku = ledger.allEvents.first { $0.modelId == "claude-haiku-4-5" }!
         XCTAssertEqual(haiku.tokens.cacheWrite5m, 400)
         XCTAssertEqual(haiku.tokens.cacheWrite1h, 0)
 
@@ -360,7 +396,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         XCTAssertTrue(noResult.rateLimits.isEmpty)
     }
 
-    // MARK: statusline hook 凍結 schema 契約(producer = Scripts/claude-statusline-hook.sh)
+    // MARK: 限額落地檔凍結 schema 契約
 
     func testHookFrozenSchemaFixtureDecodes() throws {
         // hook 落地檔的凍結形狀(schema_version / captured_at / 窄化 model 與 rate_limits);
@@ -393,81 +429,33 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         XCTAssertEqual(singleReadings.count, 1)
         XCTAssertEqual(singleReadings[0].primary?.usedPercent, 7)
         XCTAssertNil(singleReadings[0].secondary)
-    }
 
-    func testHookProducedFileDecodesEndToEnd() throws {
-        // 真實 producer→consumer:實際執行 hook 落地(cross-model plan review 指出
-        // 手寫雙 fixture 會各自漂移),餵含 session 雜訊與 used_percent 別名的 payload,
-        // 斷言 reader 解得出兩窗、正規化生效、白名單外欄位不落地。
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()   // usagecore-tests
-            .deletingLastPathComponent()   // Sources
-            .deletingLastPathComponent()   // repo root
-        let hook = root.appendingPathComponent("Scripts/claude-statusline-hook.sh")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: hook.path), "hook not found: \(hook.path)")
+        let scopedPayload = """
+        {"schema_version":1,"captured_at":"2026-07-17T01:23:45Z","model":null,
+         "rate_limits":{"five_hour":{"used_percentage":10},"seven_day":{"used_percentage":20}},
+         "model_scoped":[{"display_name":"Fable","used_percentage":38.5,"resets_at":1789400000}]}
+        """
+        let scopedFile = dir.appendingPathComponent("scoped.json")
+        try scopedPayload.data(using: .utf8)!.write(to: scopedFile)
+        let scoped = ClaudeCodeAdapter.readModelScopedLimits(from: [scopedFile], now: Date(timeIntervalSince1970: 1_789_000_000))
+        XCTAssertEqual(scoped.count, 1)
+        XCTAssertEqual(scoped[0].displayName, "Fable")
+        XCTAssertEqual(scoped[0].usedPercent, 38.5, accuracy: 0.0001)
+        XCTAssertEqual(scoped[0].resetsAt?.timeIntervalSince1970, 1_789_400_000)
 
-        let dataDir = makeTempDir()
-        let payload = #"{"session_id":"sekrit","cwd":"/Users/x","model":{"id":"claude-fable-5","display_name":"Fable"},"rate_limits":{"five_hour":{"used_percent":42.4,"resets_at":1789000000},"seven_day":{"used_percentage":81},"one_hour":{"used_percentage":5}}}"#
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [hook.path]
-        var env = ProcessInfo.processInfo.environment
-        env["AIPET_DATA_DIR"] = dataDir.path
-        env.removeValue(forKey: "AIPET_STATUSLINE_HOOK_ACTIVE")
-        process.environment = env
-        let stdinPipe = Pipe()
-        process.standardInput = stdinPipe
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        try process.run()
-        stdinPipe.fileHandleForWriting.write(payload.data(using: .utf8)!)
-        stdinPipe.fileHandleForWriting.closeFile()
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0)
-
-        let landed = dataDir.appendingPathComponent("claude-statusline.json")
-        let raw = try String(contentsOf: landed, encoding: .utf8)
-        XCTAssertFalse(raw.contains("sekrit"), raw)
-        XCTAssertFalse(raw.contains("one_hour"), raw)
-        XCTAssertFalse(raw.contains("\"used_percent\":"), "alias 應正規化為 used_percentage:\(raw)")
-
-        let readings = ClaudeCodeAdapter.readStatuslineRateLimits(from: [landed])
-        XCTAssertEqual(readings.count, 1)
-        XCTAssertEqual(readings[0].primary?.usedPercent ?? -1, 42.4, accuracy: 0.0001)
-        XCTAssertEqual(readings[0].primary?.resetsAt?.timeIntervalSince1970, 1_789_000_000)
-        XCTAssertEqual(readings[0].secondary?.usedPercent, 81)
-        XCTAssertNil(readings[0].secondary?.resetsAt)
-
-        // consumer 相容性攻擊面(cross-model code review r1 #2):python 寫得出去、
-        // 但 JSONSerialization 會整檔拒讀的值(巨大整數、lone surrogate)必須被
-        // producer 端白名單擋掉 —— 落地檔永遠是本 reader 讀得動的形狀。
-        let hostile = #"{"model":{"id":"\ud800","display_name":"Fable"},"rate_limits":{"five_hour":{"used_percentage":42,"resets_at":9999999999999999999999999999999999999999}}}"#
-        let dataDir2 = makeTempDir()
-        let process2 = Process()
-        process2.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process2.arguments = [hook.path]
-        var env2 = ProcessInfo.processInfo.environment
-        env2["AIPET_DATA_DIR"] = dataDir2.path
-        env2.removeValue(forKey: "AIPET_STATUSLINE_HOOK_ACTIVE")
-        process2.environment = env2
-        let stdin2 = Pipe()
-        process2.standardInput = stdin2
-        process2.standardOutput = Pipe()
-        process2.standardError = Pipe()
-        try process2.run()
-        stdin2.fileHandleForWriting.write(hostile.data(using: .utf8)!)
-        stdin2.fileHandleForWriting.closeFile()
-        process2.waitUntilExit()
-        XCTAssertEqual(process2.terminationStatus, 0)
-
-        let landed2 = dataDir2.appendingPathComponent("claude-statusline.json")
-        let hostileReadings = ClaudeCodeAdapter.readStatuslineRateLimits(from: [landed2])
-        XCTAssertEqual(hostileReadings.count, 1, "hostile payload 的落地檔必須仍可讀")
-        XCTAssertEqual(hostileReadings[0].primary?.usedPercent, 42)
-        XCTAssertNil(hostileReadings[0].primary?.resetsAt, "巨大整數 resets_at 應被丟棄")
-        let raw2 = try String(contentsOf: landed2, encoding: .utf8)
-        XCTAssertFalse(raw2.contains("ud800"), "lone surrogate 不得落地:\(raw2)")
+        let nestedPayload = """
+        {"schema_version":1,"captured_at":"2026-07-17T01:23:45Z",
+         "rate_limits":{"five_hour":{"used_percentage":3},"seven_day":{"used_percentage":39},
+         "model_scoped":[{"display_name":"Fable","utilization":0.41}]}}
+        """
+        let nestedFile = dir.appendingPathComponent("nested-scoped.json")
+        try nestedPayload.data(using: .utf8)!.write(to: nestedFile)
+        let nestedScoped = ClaudeCodeAdapter.readModelScopedLimits(from: [nestedFile])
+        XCTAssertEqual(nestedScoped.count, 1)
+        XCTAssertEqual(nestedScoped[0].usedPercent, 41, accuracy: 0.01)
+        let nestedLimits = ClaudeCodeAdapter.readStatuslineRateLimits(from: [nestedFile])
+        XCTAssertEqual(nestedLimits[0].primary?.usedPercent, 3)
+        XCTAssertEqual(nestedLimits[0].secondary?.usedPercent, 39)
     }
 
     func testIncrementalScanDoesNotDuplicate() throws {
@@ -573,7 +561,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: date("2026-01-15T10:00:00Z")],
                                               ofItemAtPath: newFile.path)
 
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         let settings = CoreSettings()
         // 先前的正式讀數:weekly 50(同窗;resets_at 同 oldFile 的 1783461600)。
         _ = engine.ingestTransitions(readings: [
@@ -642,7 +630,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         let adapter = ClaudeCodeAdapter(roots: [], statuslineFiles: [], planConfigFiles: [])
         XCTAssertEqual(adapter.reportedLimitCapability, .provides(windows: [.fiveHour, .weekly]))
         XCTAssertEqual(CodexAdapter(roots: []).reportedLimitCapability, .provides(windows: [.fiveHour, .weekly]))
-        XCTAssertEqual(GrokCodeAdapter(roots: [], billingLogFiles: []).reportedLimitCapability, .notProvided)
+        XCTAssertEqual(GrokCodeAdapter(roots: [], billingLogFiles: []).reportedLimitCapability, .provides(windows: [.weekly]))
         XCTAssertEqual(OpenCodeAdapter(dbURL: makeTempDir().appendingPathComponent("none.db")).reportedLimitCapability, .notProvided)
     }
 }
@@ -765,22 +753,37 @@ final class LedgerTests: XCTestCase {
 
     func testDedupeAndPersistence() {
         let dir = makeTempDir()
-        let file = dir.appendingPathComponent("ledger.jsonl")
+        let file = dir.appendingPathComponent("usage.sqlite")
         let l1 = UsageLedger(fileURL: file)
-        XCTAssertEqual(l1.append([event("a", "2026-01-15T10:00:00Z"), event("a", "2026-01-15T10:00:00Z"),
+        XCTAssertEqual(l1.add([event("a", "2026-01-15T10:00:00Z"), event("a", "2026-01-15T10:00:00Z"),
                                   event("b", "2026-01-15T09:00:00Z")]), 2)
-        XCTAssertEqual(l1.append([event("b", "2026-01-15T09:00:00Z")]), 0)
-        XCTAssertEqual(l1.events.map(\.id), ["b", "a"], "應依時間排序")
+        XCTAssertEqual(l1.add([event("b", "2026-01-15T09:00:00Z")]), 0)
+        XCTAssertEqual(l1.allEvents.map(\.id), ["b", "a"], "應依時間排序")
 
         // 重新載入後仍去重、有序
         let l2 = UsageLedger(fileURL: file)
-        XCTAssertEqual(l2.events.count, 2)
-        XCTAssertEqual(l2.append([event("a", "2026-01-15T10:00:00Z")]), 0)
+        XCTAssertEqual(l2.allEvents.count, 2)
+        XCTAssertEqual(l2.add([event("a", "2026-01-15T10:00:00Z")]), 0)
+    }
+
+    func testLegacyAgyProviderIdCanonicalizesOnLoad() throws {
+        let dir = makeTempDir()
+        let file = dir.appendingPathComponent("ledger.jsonl")
+        let legacy = """
+        {"id":"ag:legacy:1","providerId":"agy","timestamp":"2026-01-15T10:00:00Z","tokens":{"input":50,"output":10,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0},"sourceKind":"agy-transcript"}
+        """
+        try legacy.write(to: file, atomically: true, encoding: .utf8)
+        let ledger = openLedger(dir)
+        XCTAssertEqual(ledger.allEvents.count, 1)
+        guard ledger.allEvents.count == 1 else { return }
+        XCTAssertEqual(ledger.allEvents[0].providerId, "antigravity")
+        XCTAssertEqual(ledger.totals(in: DateInterval(start: .distantPast, end: .distantFuture),
+                                       providerId: "antigravity").total, 60)
     }
 
     func testQueries() {
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([
+        ledger.add([
             event("a", "2026-01-15T10:00:00Z", tokens: 100, project: "/p/alpha"),
             event("b", "2026-01-15T11:00:00Z", tokens: 300, project: "/p/beta"),
             event("c", "2026-01-15T11:30:00Z", provider: "claude-code", tokens: 600, project: "/p/beta",
@@ -804,7 +807,7 @@ final class LedgerTests: XCTestCase {
 
     func testForEachParityAndHalfOpenInterval() {
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([
+        ledger.add([
             event("a", "2026-01-15T10:00:00Z"),
             event("b", "2026-01-15T11:00:00Z", provider: "claude-code"),
             event("c", "2026-01-16T00:00:00Z"),   // timestamp == end → 半開區間必須排除
@@ -812,12 +815,10 @@ final class LedgerTests: XCTestCase {
         let day = DateInterval(start: date("2026-01-15T00:00:00Z"), end: date("2026-01-16T00:00:00Z"))
         var walked: [String] = []
         ledger.forEachEvent(in: day) { walked.append($0.id) }
-        XCTAssertEqual(walked, ["a", "b"], "forEachEvent 與 events(in:) 同語意(半開)")
-        XCTAssertEqual(ledger.events(in: day).map(\.id), ["a", "b"])
+        XCTAssertEqual(walked, ["a", "b"], "half-open interval")
         var claudeOnly: [String] = []
         ledger.forEachEvent(in: day, providerId: "claude-code") { claudeOnly.append($0.id) }
         XCTAssertEqual(claudeOnly, ["b"])
-        XCTAssertEqual(ledger.events(in: day, providerId: "claude-code").map(\.id), ["b"])
         // 空範圍(end < 首事件)
         var none: [String] = []
         ledger.forEachEvent(in: DateInterval(start: date("2026-01-01T00:00:00Z"),
@@ -825,101 +826,39 @@ final class LedgerTests: XCTestCase {
         XCTAssertEqual(none, [])
     }
 
-    func testMissingThenRestoredLedgerReloads() {
-        // xcheck r1(sol MF1):檔案被暫時移走(備份工具 / 使用者搬動)→ 空帳本(合法);
-        // 同一 inode 原樣移回(rename 不改 dev/ino/size/mtime,指紋不變)→ 必須重載,
-        // 不得因「指紋相同」永遠跳過而讓帳本從此永空。
-        let dir = makeTempDir()
-        let file = dir.appendingPathComponent("ledger.jsonl")
-        let aside = dir.appendingPathComponent("ledger.aside")
-        let ledger = UsageLedger(fileURL: file)
-        XCTAssertEqual(ledger.append([event("a", "2026-01-15T10:00:00Z")]), 1)
-        try! FileManager.default.moveItem(at: file, to: aside)
-        ledger.reloadIfChanged()
-        XCTAssertEqual(ledger.events.count, 0, "檔案缺失 → 空帳本(合法)")
-        XCTAssertNil(ledger.loadError, "缺檔不是 poisoned")
-        try! FileManager.default.moveItem(at: aside, to: file)
-        ledger.reloadIfChanged()
-        XCTAssertEqual(ledger.events.map(\.id), ["a"], "檔案回歸(同指紋)必須重載,不得永空")
-    }
-
-    func testInternPoolBoundedAfterRemovalAndFailedAppend() {
-        // xcheck r1(三鏡):池不隨事件移除收縮會把已淘汰字串永駐;失敗 append 不得污染池。
-        let dir = makeTempDir()
-        let file = dir.appendingPathComponent("ledger.jsonl")
-        let ledger = UsageLedger(fileURL: file)
-        ledger.append([event("old", "2026-01-01T00:00:00Z", project: "/p/very-old-project"),
-                       event("new", "2026-03-01T00:00:00Z", project: "/p/current")])
-        let before = ledger.internedStringCount
-        XCTAssertTrue(before > 0)
-        ledger.compact(retentionDays: 30, now: date("2026-03-05T00:00:00Z"))
-        XCTAssertEqual(ledger.events.map(\.id), ["new"])
-        XCTAssertTrue(ledger.internedStringCount < before, "compact 淘汰事件後池必須重建收縮")
-        let beforeReplace = ledger.internedStringCount
-        try! ledger.replaceProviderSlice("codex", with: [event("r1", "2026-03-02T00:00:00Z", project: "/p/replaced")])
-        XCTAssertEqual(ledger.internedStringCount, beforeReplace,
-                       "切片取代(同構事件)後池大小不變 —— 舊切片字串不殘留")
-        // 失敗的 append:把帳本檔換成同名目錄 → FileHandle 開檔必失敗 → 交易不提交
-        let count0 = ledger.internedStringCount
-        try! FileManager.default.removeItem(at: file)
-        try! FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
-        XCTAssertEqual(ledger.append([event("fail", "2026-03-03T00:00:00Z", project: "/p/poison")]), 0)
-        XCTAssertNotNil(ledger.writeError)
-        XCTAssertEqual(ledger.internedStringCount, count0, "失敗的 append 不得污染駐留池")
-        // xcheck r2:失敗的 replaceProviderSlice(落盤 throw、記憶體不變)同樣不得污染
-        var replaceThrew = false
-        do {
-            _ = try ledger.replaceProviderSlice(
-                "codex", with: [event("pf", "2026-03-04T00:00:00Z", project: "/p/replace-poison")])
-        } catch { replaceThrew = true }
-        XCTAssertTrue(replaceThrew, "落盤必失敗(路徑是目錄)")
-        XCTAssertEqual(ledger.internedStringCount, count0, "失敗的 replaceProviderSlice 不得污染駐留池")
-    }
-
-    func testForEachEventReentrantMutationIsSafe() {
-        // xcheck r1(三鏡):visitor 重入變異 ledger 不得越界 trap;走訪「進入時快照」。
+    func testForEachEventReentrantMutationIsSafe() throws {
+        // A visitor that changes the ledger must not crash the walk.
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([event("a", "2026-01-15T10:00:00Z"), event("b", "2026-01-15T11:00:00Z")])
+        ledger.add([event("a", "2026-01-15T10:00:00Z"), event("b", "2026-01-15T11:00:00Z")])
         let day = DateInterval(start: date("2026-01-15T00:00:00Z"), end: date("2026-01-16T00:00:00Z"))
         var walked: [String] = []
         ledger.forEachEvent(in: day) { e in
             walked.append(e.id)
-            if e.id == "a" { ledger.reset() }
+            if e.id == "a" { try! ledger.deleteExpired(retentionDays: 1, now: date("2026-03-01T00:00:00Z")) }
         }
-        XCTAssertEqual(walked, ["a", "b"], "重入 mutation 下仍完整走訪進入時快照")
-        XCTAssertEqual(ledger.events.count, 0, "重入的 reset 本身生效")
+        XCTAssertEqual(walked.first, "a")
+        XCTAssertNil(ledger.loadError)
+        XCTAssertEqual(ledger.allEvents.count, 0, "the deletion itself took effect")
     }
 
-    func testRevisionAdvancesOnCommitsOnly() {
+    func testRevisionAdvancesOnCommitsOnly() throws {
         let dir = makeTempDir()
-        let ledger = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
+        let ledger = openLedger(dir)
         let r0 = ledger.revision
-        XCTAssertEqual(ledger.append([event("a", "2026-01-15T10:00:00Z")]), 1)
+        XCTAssertEqual(ledger.add([event("a", "2026-01-15T10:00:00Z")]), 1)
         XCTAssertTrue(ledger.revision > r0, "append 提交必須推進世代")
         let r1 = ledger.revision
-        XCTAssertEqual(ledger.append([event("a", "2026-01-15T10:00:00Z")]), 0)
+        XCTAssertEqual(ledger.add([event("a", "2026-01-15T10:00:00Z")]), 0)
         XCTAssertEqual(ledger.revision, r1, "全去重(無新事件)不推進世代")
-        ledger.compact(retentionDays: 3650, now: date("2026-01-20T00:00:00Z"))
-        XCTAssertEqual(ledger.revision, r1, "無事可壓縮不推進世代")
-        try! ledger.replaceProviderSlice("codex", with: [event("z", "2026-01-15T09:00:00Z")])
-        XCTAssertTrue(ledger.revision > r1, "切片取代提交必須推進世代")
-        // 駐留不改內容:重載後欄位值一致
-        let reloaded = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
-        XCTAssertEqual(reloaded.events.map(\.id), ledger.events.map(\.id))
-        XCTAssertEqual(reloaded.events.map(\.projectName), ledger.events.map(\.projectName))
-        // #48 rebase-reconciliation:gate 新增的兩個提交點受同一「成功提交 ⇒ 推進世代」契約——
-        // 漏推進 ⇒ coordinator 聚合快取(projectPage/trends)不失效,reindex 後回傳舊資料。
+        try ledger.deleteExpired(retentionDays: 3650, now: date("2026-01-20T00:00:00Z"))
+        XCTAssertEqual(ledger.revision, r1, "nothing expired: no change")
+        XCTAssertEqual(ledger.add([event("z", "2026-01-15T09:00:00Z")]), 1)
+        let reloaded = openLedger(dir)
+        XCTAssertEqual(reloaded.allEvents, ledger.allEvents)
         let r2 = ledger.revision
-        let raw1 = try! Data(contentsOf: dir.appendingPathComponent("ledger.jsonl"))
-        XCTAssertEqual(try! ledger.replaceProviderSlice("codex", with: [event("w", "2026-01-15T08:00:00Z")],
-                                                        expectedRevision: ledger.loadedRevision(),
-                                                        preservingRaw: raw1), 1)
-        XCTAssertTrue(ledger.revision > r2, "CAS raw 保存式切片取代提交必須推進世代")
-        let r3 = ledger.revision
-        let raw2 = try! Data(contentsOf: dir.appendingPathComponent("ledger.jsonl"))
-        XCTAssertEqual(ledger.compactRawPreserving(retentionDays: 30, now: date("2026-03-01T00:00:00Z"),
-                                                   raw: raw2), .applied)
-        XCTAssertTrue(ledger.revision > r3, "raw 保存式 compact 提交必須推進世代")
+        try ledger.deleteExpired(retentionDays: 30, now: date("2026-03-01T00:00:00Z"))
+        XCTAssertTrue(ledger.revision > r2, "a deletion must change the revision")
+        XCTAssertEqual(ledger.allEvents.count, 0)
     }
 }
 
@@ -946,52 +885,6 @@ final class LimitEngineTests: XCTestCase {
         )
     }
 
-    /// 迴歸(Part C sanitizer):載入時清掉「窗型錯置」的持久化窗口(週資料被寫進 5h 槽),
-    /// 讓 Codex 暫撤 5h 時 UI 立即「凍結」(5h 無資料 → 無環);正確的週槽保留;且 init
-    /// 期間不得寫檔(維持 aipet status/report 唯讀契約)。
-    func testLoadSanitizesCrossTypedCodexWindows() throws {
-        let stateURL = makeTempDir().appendingPathComponent("limits-state.json")
-        // 模擬舊 adapter 錯置:把「週」形狀窗口(wm=10080)寫進 primary(5h)槽。
-        let e1 = LimitEngine(stateURL: stateURL)
-        _ = e1.ingestTransitions(readings: [RateLimitReading(
-            providerId: "codex", observedAt: date("2026-07-12T18:40:00Z"),
-            primary: RateLimitWindowReading(usedPercent: 46, windowMinutes: 10080,
-                                            resetsAt: date("2026-07-18T06:00:00Z")),
-            secondary: RateLimitWindowReading(usedPercent: 42, windowMinutes: 10080,
-                                              resetsAt: date("2026-07-18T06:00:00Z")))],
-            settings: settings)
-        let before = try Data(contentsOf: stateURL)
-        // 重新載入 → init sanitizer 應在記憶體清掉錯置到 5h 槽的週資料。
-        let e2 = LimitEngine(stateURL: stateURL)
-        let s = e2.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
-                              settings: settings, now: date("2026-07-12T18:45:00Z"))
-        XCTAssertNil(s.fiveHour.usedPercent, "錯置到 5h 槽的週資料須被清掉(凍結:無 5h → 無環)")
-        XCTAssertEqual(s.weekly.usedPercent, 42, "正確的週槽須保留")
-        let after = try Data(contentsOf: stateURL)
-        XCTAssertEqual(before, after, "init 期間不得寫檔(維持 CLI 唯讀)")
-
-        // exact/fail-closed:非 300 的短窗(如未來 60 分窗)落在 5h 槽也須被清,不得誤標「5h」。
-        let url2 = makeTempDir().appendingPathComponent("limits-state.json")
-        let f1 = LimitEngine(stateURL: url2)
-        _ = f1.ingestTransitions(readings: [RateLimitReading(
-            providerId: "codex", observedAt: date("2026-07-12T18:40:00Z"),
-            primary: RateLimitWindowReading(usedPercent: 20, windowMinutes: 60,
-                                            resetsAt: date("2026-07-12T19:40:00Z")),
-            secondary: nil)], settings: settings)
-        let s60 = LimitEngine(stateURL: url2).limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
-                                                         settings: settings, now: date("2026-07-12T18:45:00Z"))
-        XCTAssertNil(s60.fiveHour.usedPercent, "非 300 的短窗(exact/fail-closed)也須被清")
-
-        // 遷移後封存重放:sanitizer 清掉錯置 5h(週資料,observedAt=18:40)時須一併記錄消失時點,
-        // 使後續被重掃重放的舊 5h(observedAt ≤ 該時點)不得復活已凍結的 5h 槽。
-        _ = e2.ingestTransitions(readings: [RateLimitReading(providerId: "codex", observedAt: date("2026-07-12T18:00:00Z"),
-            primary: RateLimitWindowReading(usedPercent: 51, windowMinutes: 300, resetsAt: date("2026-07-12T23:00:00Z")),
-            secondary: nil)], settings: settings)
-        XCTAssertNil(e2.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
-                                   settings: settings, now: date("2026-07-12T18:45:00Z")).fiveHour.usedPercent,
-                     "遷移(sanitizer)清 5h 後,封存重放的舊 5h(≤消失時點)不得復活")
-    }
-
     /// 迴歸(Part C tombstone):adapter→engine。正常快照(有 5h)後接週-only 快照(Codex 暫撤 5h),
     /// 5h 槽須被清(不 ghost 舊值,連 reindex 也保持凍結),週槽保留。反向的 primary-only 由
     /// testPrimaryOnlyReadingsDoNotDisturbStaleWeekly 守住(不 tombstone 週槽)。
@@ -1006,7 +899,7 @@ final class LimitEngineTests: XCTestCase {
         try lines.write(to: dayDir.appendingPathComponent("rollout-2026-07-12T17-50-00-tomb.jsonl"),
                         atomically: true, encoding: .utf8)
         let (result, _) = try CodexAdapter(roots: [root]).refreshUsage(state: ScanState())
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: result.rateLimits, settings: settings)
         let s = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                   settings: settings, now: date("2026-07-12T18:45:00Z"))
@@ -1014,24 +907,24 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertEqual(s.weekly.usedPercent, 43, "週槽須保留(monotonic max(42,43))")
 
         // persisted-restart + 封存重放:absence 時點須持久化,重啟後被重掃重放的舊 5h 仍不得復活。
-        let url = makeTempDir().appendingPathComponent("limits-state.json")
-        let e1 = LimitEngine(stateURL: url)
+        let dir = makeTempDir()
+        let e1 = LimitEngine(dataDir: dir)
         _ = e1.ingestTransitions(readings: result.rateLimits, settings: settings)          // 正常 → tombstone + 持久化 absence
-        let e2 = LimitEngine(stateURL: url)                                     // 重啟(重載持久化狀態)
+        let e2 = LimitEngine(dataDir: dir)                                     // 重啟(重載持久化狀態)
         _ = e2.ingestTransitions(readings: [result.rateLimits[0]], settings: settings)     // 封存重放舊 5h 快照
         XCTAssertNil(e2.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                    settings: settings, now: date("2026-07-12T18:45:00Z")).fiveHour.usedPercent,
                      "重啟後封存重放的舊 5h 不得復活已凍結的 5h(absence 須持久化)")
 
-        // full reindex:排序重放全部讀數後仍凍結。
-        let reeng = LimitEngine(stateURL: nil)
-        _ = reeng.ingestTransitions(readings: result.rateLimits, settings: settings, fullReindex: true)
+        // First contact (the whole history in one batch) keeps it frozen too.
+        let reeng = LimitEngine()
+        _ = reeng.ingestTransitions(readings: result.rateLimits, settings: settings, firstContact: true)
         XCTAssertNil(reeng.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-07-12T18:45:00Z")).fiveHour.usedPercent,
-                     "full reindex 後仍凍結")
+                     "first contact: still frozen")
 
         // Codex 恢復 5h(更新的 300 窗)須解除凍結、正常顯示。
-        let revive = LimitEngine(stateURL: nil)
+        let revive = LimitEngine()
         _ = revive.ingestTransitions(readings: result.rateLimits, settings: settings)
         _ = revive.ingestTransitions(readings: [RateLimitReading(providerId: "codex", observedAt: date("2026-07-12T20:00:00Z"),
             primary: RateLimitWindowReading(usedPercent: 8, windowMinutes: 300, resetsAt: date("2026-07-12T23:00:00Z")),
@@ -1043,7 +936,7 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testUsedPercentCappedAtHundred() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         // 官方讀值或估算可能 >100;對外一律夾到 100(避免 UI 出現 103%)。
         _ = engine.ingestTransitions(readings: [
             RateLimitReading(providerId: "codex", observedAt: date("2026-01-15T10:00:00Z"),
@@ -1057,7 +950,7 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testMonotonicGuardWithinWindow() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [reading(50, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 較舊面板回報較低值 → 不得下降
         _ = engine.ingestTransitions(readings: [reading(40, at: "2026-01-15T09:30:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
@@ -1080,7 +973,7 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testSameWindowZeroWindowMinutesDoesNotClobberStoredLength() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         let reset = date("2026-01-15T14:00:00Z")
         _ = engine.ingestTransitions(readings: [
             RateLimitReading(
@@ -1127,28 +1020,28 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testExpiredWindowRolloverAdoptsFirstReading() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 現任窗口已過期 → 預期中的翻轉,第一筆讀數即接管並發出重置(原有行為)。
         let transitions = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T14:05:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertTrue(transitions.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(transitions.contains(.reset(providerId: "codex", window: "5h")))
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T14:10:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 5)
     }
 
     func testLiveWindowTakeoverNeedsSecondReading() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 現任窗口仍存活卻宣稱換窗 = 抖動的唯一形態 → 第一筆只成為候選。
         let first = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T13:00:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertFalse(first.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertFalse(first.contains(.reset(providerId: "codex", window: "5h")))
         let mid = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                     settings: settings, now: date("2026-01-15T13:00:30Z"))
         XCTAssertEqual(mid.fiveHour.usedPercent, 80, "未確認前現任窗口不動")
         // 第二筆同窗讀數確認接管,重置轉變只發一次。
         let second = engine.ingestTransitions(readings: [windowReading(6, at: "2026-01-15T13:01:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertTrue(second.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(second.contains(.reset(providerId: "codex", window: "5h")))
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T13:05:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 6)
@@ -1159,7 +1052,7 @@ final class LimitEngineTests: XCTestCase {
         // 真實案例(2026-07-08 的 codex rollout):weekly 讀數途中多次被單筆「假重置」
         // (used≈0、resets_at = 觀測+7d)打斷,數秒後回滾。修正前,最後一次抖動的
         // resets_at 較晚,會永久佔住槽位並把之後所有真讀數當舊窗殘值丟棄。
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         let trueReset = "2026-01-14T03:51:00Z"
         var transitions: [LimitTransition] = []
         let sequence: [(Double, String, String)] = [
@@ -1175,7 +1068,7 @@ final class LimitEngineTests: XCTestCase {
         for (percent, at, resets) in sequence {
             transitions += engine.ingestTransitions(readings: [weeklyReading(percent, at: at, resetsAt: resets)], settings: settings)
         }
-        XCTAssertFalse(transitions.contains(.reset(providerId: "codex", window: "weekly", estimated: false)))
+        XCTAssertFalse(transitions.contains(.reset(providerId: "codex", window: "weekly")))
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-08T22:00:00Z"))
         XCTAssertEqual(state.weekly.usedPercent, 80)
@@ -1183,37 +1076,35 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testPendingConfirmationSurvivesEngineReload() {
-        let stateURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("limits-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: stateURL) }
+        let dir = makeTempDir()
 
-        let e1 = LimitEngine(stateURL: stateURL)
+        let e1 = LimitEngine(dataDir: dir)
         _ = e1.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         _ = e1.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T13:00:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
 
         // FSEvents 高頻批次下每批可能只有一筆新讀數:確認必須跨引擎實例/重啟累計。
-        let e2 = LimitEngine(stateURL: stateURL)
+        let e2 = LimitEngine(dataDir: dir)
         let transitions = e2.ingestTransitions(readings: [windowReading(6, at: "2026-01-15T13:01:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertTrue(transitions.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(transitions.contains(.reset(providerId: "codex", window: "5h")))
         let state = e2.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                   settings: settings, now: date("2026-01-15T13:05:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 6)
     }
 
     func testDuplicateReplayCannotConfirmPending() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         let flap = windowReading(5, at: "2026-01-15T13:00:00Z", resetsAt: "2026-01-15T19:00:00Z")
         _ = engine.ingestTransitions(readings: [flap], settings: settings)
         let replay = engine.ingestTransitions(readings: [flap], settings: settings)
-        XCTAssertFalse(replay.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertFalse(replay.contains(.reset(providerId: "codex", window: "5h")))
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T13:30:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 80, "同一筆讀數重放不得完成換窗確認")
     }
 
     func testOldObservationsAreFullyInert() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 觀測時間早於現任的殘留讀數:不得成為候選、不得確認、不得影響現值。
         var transitions = engine.ingestTransitions(readings: [windowReading(1, at: "2026-01-15T08:00:00Z", resetsAt: "2026-01-15T09:00:00Z")], settings: settings)
@@ -1225,7 +1116,7 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testStaleCandidateWindowRejected() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 「新窗口」的 resets_at 在觀測當下已過期 → 必為殘留資料,連兩筆也不得接管。
         var transitions = engine.ingestTransitions(readings: [windowReading(3, at: "2026-01-15T10:30:00Z", resetsAt: "2026-01-15T10:20:00Z")], settings: settings)
@@ -1237,26 +1128,26 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testSweepThenAdoptEmitsSingleReset() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         let sweep = engine.sweepExpiredWindows(now: date("2026-01-15T14:01:00Z"))
-        XCTAssertTrue(sweep.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(sweep.contains(.reset(providerId: "codex", window: "5h")))
         // sweep 已為過期發過重置 → 之後的接管不得重複通知。
         let adopt = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T14:05:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertFalse(adopt.contains(.reset(providerId: "codex", window: "5h", estimated: false)), "sweep 已發過重置,接管不得重複通知")
+        XCTAssertFalse(adopt.contains(.reset(providerId: "codex", window: "5h")), "sweep 已發過重置,接管不得重複通知")
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T14:10:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 5)
     }
 
     func testOldSameWindowReplayKeepsPendingAlive() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T13:00:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
         // 現任窗的「舊」重放(觀測時間倒退)不是現任存活的證據,不得作廢候選。
         _ = engine.ingestTransitions(readings: [windowReading(79, at: "2026-01-15T09:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         let confirm = engine.ingestTransitions(readings: [windowReading(6, at: "2026-01-15T13:01:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h")))
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T13:05:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 6)
@@ -1265,11 +1156,11 @@ final class LimitEngineTests: XCTestCase {
     func testEarlierResetWindowRecoversFlapCapturedSlot() {
         // 抖動窗一旦搶佔(resets_at 永遠比真實窗晚),真實窗必須能以兩筆確認奪回 —
         // 若要求「resets_at 較晚者才可接管」,此槽位將凍結到假窗過期(原始事故)。
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [weeklyReading(1, at: "2026-01-08T21:24:00Z", resetsAt: "2026-01-15T05:01:00Z")], settings: settings) // 佔位的假窗
         var transitions = engine.ingestTransitions(readings: [weeklyReading(92, at: "2026-01-09T16:46:00Z", resetsAt: "2026-01-14T03:51:00Z")], settings: settings)
         transitions += engine.ingestTransitions(readings: [weeklyReading(93, at: "2026-01-09T16:47:00Z", resetsAt: "2026-01-14T03:51:00Z")], settings: settings)
-        XCTAssertFalse(transitions.contains(.reset(providerId: "codex", window: "weekly", estimated: false)), "1%→93% 是奪回不是重置,不得誤發通知")
+        XCTAssertFalse(transitions.contains(.reset(providerId: "codex", window: "weekly")), "1%→93% 是奪回不是重置,不得誤發通知")
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-09T17:00:00Z"))
         XCTAssertEqual(state.weekly.usedPercent, 93, "resets_at 較早的真實窗必須能奪回被抖動佔位的槽位")
@@ -1277,33 +1168,33 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testPendingKeepsMonotonicMaxWithinCandidateWindow() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [windowReading(10, at: "2026-01-15T13:00:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
         // 候選窗內亂序的較低樣本:接管值取單調最大,與同窗防護一致。
         let confirm = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T13:01:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h")))
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T13:05:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 10, "接管值不得被候選窗內較低的亂序樣本拉低")
     }
 
     func testOutOfOrderIncumbentReadingKeepsNewerPending() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T13:00:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
         // 亂序抵達的現任讀數(晚於現任觀測、但早於候選)不能證明現任在候選之後仍存活,
         // 不得作廢候選(稀疏來源否則永遠湊不滿兩筆)。
         _ = engine.ingestTransitions(readings: [windowReading(79, at: "2026-01-15T12:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         let confirm = engine.ingestTransitions(readings: [windowReading(6, at: "2026-01-15T13:01:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h", estimated: false)), "候選不得被亂序的較舊現任讀數打斷")
+        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h")), "候選不得被亂序的較舊現任讀數打斷")
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T13:05:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 6)
     }
 
     func testNilResetIncumbentAdoptsResetBearingReadingImmediately() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [nilResetReading(45, at: "2026-01-15T10:00:00Z")], settings: settings)
         // 現任窗口無 resets_at → 無從證明存活;snapshot 來源可能長時間沒有第二筆新觀測,
         // 帶 resets_at 的重置後讀數必須第一筆即接管(原有行為)。
@@ -1315,7 +1206,7 @@ final class LimitEngineTests: XCTestCase {
             secondary: nil
         )
         let transitions = engine.ingestTransitions(readings: [fresh], settings: settings)
-        XCTAssertTrue(transitions.contains(.reset(providerId: "claude-code", window: "5h", estimated: false)))
+        XCTAssertTrue(transitions.contains(.reset(providerId: "claude-code", window: "5h")))
         let state = engine.limitState(providerId: "claude-code", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T11:05:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 12)
@@ -1323,19 +1214,19 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testFreshIncumbentReadingCancelsPending() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [windowReading(0, at: "2026-01-15T10:30:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings) // 抖動 → 候選
         _ = engine.ingestTransitions(readings: [windowReading(81, at: "2026-01-15T10:31:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings) // 現任存活 → 候選作廢
         let after = engine.ingestTransitions(readings: [windowReading(1, at: "2026-01-15T10:32:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
-        XCTAssertFalse(after.contains(.reset(providerId: "codex", window: "5h", estimated: false)), "候選已被現任讀數作廢,新讀數需重新累計")
+        XCTAssertFalse(after.contains(.reset(providerId: "codex", window: "5h")), "候選已被現任讀數作廢,新讀數需重新累計")
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T10:35:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 81)
     }
 
     func testThirdWindowCandidateReplacesPending() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T12:00:00Z", resetsAt: "2026-01-15T19:00:00Z")], settings: settings)
         // 與候選不同的第三個窗:重新累計,不得沿用前一候選的次數。
@@ -1344,40 +1235,26 @@ final class LimitEngineTests: XCTestCase {
                                        settings: settings, now: date("2026-01-15T12:15:00Z"))
         XCTAssertEqual(state1.fiveHour.usedPercent, 80, "候選未確認前,存活的現任窗口不動")
         let confirm = engine.ingestTransitions(readings: [windowReading(6, at: "2026-01-15T12:20:00Z", resetsAt: "2026-01-15T21:00:00Z")], settings: settings)
-        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(confirm.contains(.reset(providerId: "codex", window: "5h")))
         let state2 = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                        settings: settings, now: date("2026-01-15T12:25:00Z"))
         XCTAssertEqual(state2.fiveHour.usedPercent, 6)
         XCTAssertEqual(state2.fiveHour.resetAt, date("2026-01-15T21:00:00Z"))
     }
 
-    func testLegacyStateFileWithoutPendingKeyDecodes() {
-        let stateURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("limits-legacy-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: stateURL) }
-        let legacy = """
-        {"codex":{"primary":{"corrected":false,"expiryHandled":false,"history":[{"at":"2026-01-15T10:00:00Z","percent":42}],"observedAt":"2026-01-15T10:00:00Z","percent":42,"resetsAt":"2026-01-15T14:00:00Z","windowMinutes":300}}}
-        """
-        try? legacy.data(using: .utf8)?.write(to: stateURL)
-        let engine = LimitEngine(stateURL: stateURL)
-        let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
-                                      settings: settings, now: date("2026-01-15T10:05:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent, 42, "舊版 state 檔(無 pending 欄位)必須可解碼")
-    }
-
     func testNilResetRolloverAcceptsLowerAndEmitsReset() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [nilResetReading(45, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [nilResetReading(92, at: "2026-01-15T10:30:00Z")], settings: settings)
         let transitions = engine.ingestTransitions(readings: [nilResetReading(8, at: "2026-01-15T15:05:00Z")], settings: settings)
-        XCTAssertTrue(transitions.contains(.reset(providerId: "claude-code", window: "5h", estimated: false)))
+        XCTAssertTrue(transitions.contains(.reset(providerId: "claude-code", window: "5h")))
         let state = engine.limitState(providerId: "claude-code", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T15:10:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 8)
     }
 
     func testHistoryDedupPreservesSlopeAcrossEqualRefreshes() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         let start = date("2026-01-15T10:00:00Z")
         let reset = date("2026-01-15T14:00:00Z")
         func sample(_ percent: Double, seconds: TimeInterval) -> RateLimitReading {
@@ -1401,19 +1278,8 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertNotNil(state.projectedExhaustionAt)
     }
 
-    func testFullReindexAllowsDownwardCorrection() {
-        let engine = LimitEngine(stateURL: nil)
-        _ = engine.ingestTransitions(readings: [reading(70, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
-        _ = engine.ingestTransitions(readings: [reading(55, at: "2026-01-15T10:30:00Z", resetsAt: "2026-01-15T14:00:00Z")],
-                          settings: settings, fullReindex: true)
-        let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
-                                      settings: settings, now: date("2026-01-15T10:35:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent, 55)
-        XCTAssertTrue(state.fiveHour.corrected, "重建索引後的向下修正必須標示")
-    }
-
     func testThresholdCrossingsAndExhausted() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [reading(70, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         let t1 = engine.ingestTransitions(readings: [reading(85, at: "2026-01-15T10:10:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         XCTAssertTrue(t1.contains(.crossedThreshold(providerId: "codex", window: "5h", percent: 85, threshold: 80)))
@@ -1426,16 +1292,16 @@ final class LimitEngineTests: XCTestCase {
     }
 
     func testExpiredWindowShowsRecoveredAndSweepEmitsReset() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [reading(90, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 窗口過期後:顯示 0%(estimated),掃描發出一次 reset。
         // 時點取邊界後 10 分(≤ resetRecency 15 分);過期太久的靜默行為見
         // testSweepDoesNotCelebrateStaleExpiry。
         let now = date("2026-01-15T14:10:00Z")
         let t1 = engine.sweepExpiredWindows(now: now)
-        XCTAssertTrue(t1.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(t1.contains(.reset(providerId: "codex", window: "5h")))
         let t2 = engine.sweepExpiredWindows(now: now)
-        XCTAssertTrue(t2.filter { if case .reset(_, "5h", _) = $0 { return true }; return false }.isEmpty,
+        XCTAssertTrue(t2.filter { if case .reset(_, "5h") = $0 { return true }; return false }.isEmpty,
                       "同一次過期只觸發一次 reset")
 
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
@@ -1444,68 +1310,65 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertEqual(state.fiveHour.confidence, .estimated)
     }
 
-    func testClaudeFiveHourBlocks() {
-        func ev(_ ts: String, tokens: Int) -> UsageEvent {
-            UsageEvent(id: UUID().uuidString, providerId: "claude-code", timestamp: date(ts),
-                       tokens: TokenBreakdown(input: tokens), sourceKind: "test")
-        }
-        // 10:07 開第一個區塊(10:00–15:00);15:30 開第二個(15:00–20:00)
-        let events = [ev("2026-01-15T10:07:00Z", tokens: 100),
-                      ev("2026-01-15T12:00:00Z", tokens: 200),
-                      ev("2026-01-15T15:30:00Z", tokens: 400)]
-
-        let block = LimitEngine.fiveHourBlock(events: events, now: date("2026-01-15T16:00:00Z"))
-        XCTAssertNotNil(block)
-        XCTAssertEqual(block!.tokens, 400, "目前區塊只含 15:30 的事件")
-        XCTAssertEqual(block!.end.timeIntervalSince(block!.start), 5 * 3600)
-        XCTAssertTrue(block!.end > date("2026-01-15T16:00:00Z"))
-
-        // 全部區塊都過期 → nil
-        XCTAssertNil(LimitEngine.fiveHourBlock(events: events, now: date("2026-01-16T09:00:00Z")))
-    }
-
-    // 閒置的 Claude 5h:本週有活動但當前無 active block → idle(不消失、不造假 0%)。
-    // 對照 Codex 的持久化窗口一致地「仍存在」。(cross-model round-2 合議:fail-closed)
-    func testClaudeIdleFiveHourShowsIdleNotFakePercent() {
-        func ev(_ ts: String, tokens: Int) -> UsageEvent {
-            UsageEvent(id: UUID().uuidString, providerId: "claude-code", timestamp: date(ts),
-                       tokens: TokenBreakdown(input: tokens), sourceKind: "test")
-        }
+    /// 從未有官方讀數、但有近期活動 → 兩窗未知(nil),不猜、不造假 0%。
+    func testClaudeWithoutReadingsIsUnknownNotGuessed() {
         let now = date("2026-01-15T20:00:00Z")
-        let engine = LimitEngine(stateURL: nil)   // 無官方讀值 → 走帳本估算路徑
+        let engine = LimitEngine()
+        // 1.5h 前與 6h 前的活動:結果相同(帳本用量不得變成百分比)。
+        for ts in ["2026-01-15T18:30:00Z", "2026-01-15T14:00:00Z"] {
+            let ledger = UsageLedger(fileURL: nil)
+            ledger.add([UsageEvent(id: "e1", providerId: "claude-code", timestamp: date(ts),
+                                      tokens: TokenBreakdown(input: 20_000), sourceKind: "test")])
+            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: now)
+            XCTAssertNil(state.fiveHour.usedPercent, ts)
+            XCTAssertNil(state.weekly.usedPercent, ts)
+            XCTAssertEqual(state.fiveHour.confidence, .unknown, ts)
+            XCTAssertEqual(state.weekly.confidence, .unknown, ts)
+            XCTAssertNil(state.projectedExhaustionAt, "沒有讀數不得投影耗盡")
+            XCTAssertNil(state.lastReadingAt, ts)
+            XCTAssertEqual(state.lastEventAt, date(ts))
+            XCTAssertEqual(state.warning, .ok, ts)
+            XCTAssertEqual(state.fiveHourOfficial, .absent, ts)
+            XCTAssertEqual(state.weeklyOfficial, .absent, ts)
+        }
 
-        // (1) 6h 前有活動(當前 5h 區塊已空)、本週用量>0 → idle;無 budget → 百分比 nil。
-        let idleLedger = UsageLedger(fileURL: nil)
-        idleLedger.append([ev("2026-01-15T14:00:00Z", tokens: 5_000)])  // block 14:00–19:00 已過期
-        let idle = engine.limitState(providerId: "claude-code", ledger: idleLedger, settings: settings, now: now)
-        XCTAssertTrue(idle.fiveHour.idle, "本週有活動但當前 5h 無 session → idle")
-        XCTAssertNil(idle.fiveHour.usedPercent, "idle 不給百分比(無 budget)")
-        XCTAssertNil(idle.projectedExhaustionAt, "idle 不得投影耗盡")
-
-        // (2) 設了 budget 也不得造假 0%(fail-closed)。
-        var budgeted = settings
-        budgeted.claudeFiveHourTokenBudget = 100_000
-        let idleBudgeted = engine.limitState(providerId: "claude-code", ledger: idleLedger, settings: budgeted, now: now)
-        XCTAssertTrue(idleBudgeted.fiveHour.idle)
-        XCTAssertNil(idleBudgeted.fiveHour.usedPercent, "有 budget 的 idle 仍不得顯示 0%")
-
-        // (3) 完全無活動 → 非 idle(無資料;選單列徽章仍會被丟棄)。
+        // 完全無活動也無讀數 → 無資料。
         let empty = engine.limitState(providerId: "claude-code", ledger: UsageLedger(fileURL: nil), settings: settings, now: now)
-        XCTAssertFalse(empty.fiveHour.idle, "從未使用 → 非 idle(無資料)")
         XCTAssertNil(empty.fiveHour.usedPercent)
-
-        // (4) 當前 5h 區塊內有活動 → 非 idle,且有百分比(有 budget)。
-        let active = UsageLedger(fileURL: nil)
-        active.append([ev("2026-01-15T18:30:00Z", tokens: 20_000)])  // block 18:00–23:00,now 在窗內
-        let activeState = engine.limitState(providerId: "claude-code", ledger: active, settings: budgeted, now: now)
-        XCTAssertFalse(activeState.fiveHour.idle, "當前區塊有活動 → 非 idle")
-        XCTAssertEqual(activeState.fiveHour.usedPercent, 20, "20000/100000 = 20%")
+        XCTAssertEqual(empty.warning, .noData)
     }
 
-    func testClaudeOfficialReadingsBeatBudgetEstimation() {
-        // statusline 讀值存在時,Claude 應走 reading-backed 路徑(高信心),
-        // 不再依賴使用者預算。
-        let engine = LimitEngine(stateURL: nil)
+    /// 5h 讀數過期、週窗仍有效 → 只有 5h 變未知;週窗數值不變,也不得用過期窗的斜率投影耗盡。
+    func testClaudeExpiredFiveHourWithLiveWeekly() {
+        let engine = LimitEngine()
+        func claude(_ five: Double, at: String) -> RateLimitReading {
+            RateLimitReading(
+                providerId: "claude-code", observedAt: date(at),
+                primary: RateLimitWindowReading(usedPercent: five, windowMinutes: 300, resetsAt: date("2026-01-15T10:30:00Z")),
+                secondary: RateLimitWindowReading(usedPercent: 24, windowMinutes: 10080, resetsAt: date("2026-01-18T10:00:00Z")))
+        }
+        _ = engine.ingestTransitions(readings: [claude(40, at: "2026-01-15T10:00:00Z"), claude(60, at: "2026-01-15T10:20:00Z")],
+                                     settings: settings, now: date("2026-01-15T10:20:00Z"))
+        let ledger = UsageLedger(fileURL: nil)
+        let live = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-15T10:25:00Z"))
+        XCTAssertEqual(live.fiveHour.usedPercent, 60)
+        XCTAssertNotNil(live.projectedExhaustionAt, "對照:窗口仍有效時,同一份歷史會投影耗盡時間")
+
+        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-15T10:45:00Z"))
+        XCTAssertNil(state.fiveHour.usedPercent, "過期 → 未知,不是 60%,也不是 0%")
+        XCTAssertEqual(state.fiveHour.confidence, .unknown)
+        XCTAssertNil(state.fiveHour.resetAt)
+        XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable)
+        XCTAssertEqual(state.weekly.usedPercent, 24)
+        XCTAssertEqual(state.weekly.confidence, .high)
+        XCTAssertEqual(state.weeklyOfficial, .usable)
+        XCTAssertNil(state.projectedExhaustionAt)
+        XCTAssertEqual(state.lastReadingAt, date("2026-01-15T10:20:00Z"), "只計仍可用的窗(此處為週窗)")
+    }
+
+    func testClaudeOfficialReadingsAreShown() {
+        // 官方讀值存在時,Claude 走 reading-backed 路徑(高信心)。
+        let engine = LimitEngine()
         let reading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T10:00:00Z"),
@@ -1523,11 +1386,9 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertEqual(state.weekly.confidence, .high)
     }
 
-    func testClaudeStaleReadingsFallBackToBudget() {
-        // hook 停止更新後(讀值過期且觀測超過 24h),必須自動退回預算估算路徑。
-        var s = settings
-        s.claudeFiveHourTokenBudget = 1000
-        let engine = LimitEngine(stateURL: nil)
+    func testClaudeStaleReadingsBecomeUnknownUntilFreshReading() {
+        // 來源停止更新後(讀值過期且觀測超過 24h),兩窗必須變成未知。
+        let engine = LimitEngine()
         let staleReading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-10T10:00:00Z"),
@@ -1536,18 +1397,20 @@ final class LimitEngineTests: XCTestCase {
             secondary: RateLimitWindowReading(usedPercent: 24, windowMinutes: 10080,
                                               resetsAt: date("2026-01-12T10:00:00Z"))
         )
-        _ = engine.ingestTransitions(readings: [staleReading], settings: s)
+        _ = engine.ingestTransitions(readings: [staleReading], settings: settings)
 
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([UsageEvent(id: "e1", providerId: "claude-code",
+        ledger.add([UsageEvent(id: "e1", providerId: "claude-code",
                                   timestamp: date("2026-01-15T10:07:00Z"),
                                   tokens: TokenBreakdown(input: 800), sourceKind: "test")])
-        // 5 天後:兩個窗口皆過期、觀測遠超 24h → 估算(80% of budget)
-        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
+        // 5 天後:兩個窗口皆過期、觀測遠超 24h → 未知
+        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings,
                                       now: date("2026-01-15T11:00:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent!, 80, accuracy: 0.01,
-                       "過期讀值不得卡死預算後備")
-        XCTAssertEqual(state.fiveHour.confidence, .estimated)
+        XCTAssertNil(state.fiveHour.usedPercent,
+                       "過期讀值不得繼續顯示,也不猜")
+        XCTAssertEqual(state.fiveHour.confidence, .unknown)
+        XCTAssertNil(state.weekly.usedPercent)
+        XCTAssertEqual(state.weekly.confidence, .unknown)
 
         // 新讀值一到,又回到官方路徑
         let fresh = RateLimitReading(
@@ -1557,18 +1420,17 @@ final class LimitEngineTests: XCTestCase {
                                             resetsAt: date("2026-01-15T15:00:00Z")),
             secondary: nil
         )
-        _ = engine.ingestTransitions(readings: [fresh], settings: s)
-        let back = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
+        _ = engine.ingestTransitions(readings: [fresh], settings: settings)
+        let back = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings,
                                      now: date("2026-01-15T11:35:00Z"))
         XCTAssertEqual(back.fiveHour.usedPercent, 12)
         XCTAssertEqual(back.fiveHour.confidence, .high)
     }
 
-    func testClaudeExpiredReadingsWaitTwentyFourHoursBeforeBudgetFallback() {
-        // 剛過期的官方讀值仍代表最近狀態;只有 24h 內都沒有新讀值時才交回預算後備。
-        var s = settings
-        s.claudeFiveHourTokenBudget = 1000
-        let engine = LimitEngine(stateURL: nil)
+    func testClaudeExpiredFiveHourIsUnknownRightAfterReset() {
+        // 5h reset 已過、沒有新讀值 → 官方值不再可信(帳本看不到 claude.ai 等共用額度的用量,
+        // 「recovered 0%」是捏造),立即變未知;舊的「24h 內 hold 0%」規則已撤銷。
+        let engine = LimitEngine()
         let recentExpired = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T10:00:00Z"),
@@ -1576,23 +1438,21 @@ final class LimitEngineTests: XCTestCase {
                                             resetsAt: date("2026-01-15T10:30:00Z")),
             secondary: nil
         )
-        _ = engine.ingestTransitions(readings: [recentExpired], settings: s)
+        _ = engine.ingestTransitions(readings: [recentExpired], settings: settings)
 
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([UsageEvent(id: "e1", providerId: "claude-code",
+        ledger.add([UsageEvent(id: "e1", providerId: "claude-code",
                                   timestamp: date("2026-01-15T10:07:00Z"),
                                   tokens: TokenBreakdown(input: 800), sourceKind: "test")])
-        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
+        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings,
                                       now: date("2026-01-15T11:00:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent, 0)
-        XCTAssertEqual(state.fiveHour.confidence, .estimated)
-        XCTAssertNil(state.fiveHour.budgetTokens, "24h 內的過期官方讀值不得立刻啟用預算後備")
+        XCTAssertNil(state.fiveHour.usedPercent, "reset 已過 → 未知,不 hold 0%")
+        XCTAssertEqual(state.fiveHour.confidence, .unknown)
+        XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable)
     }
 
-    func testClaudeFiveHourFallsBackEvenWhenWeeklyReadingIsStillFutureDated() {
-        var s = settings
-        s.claudeFiveHourTokenBudget = 1000
-        let engine = LimitEngine(stateURL: nil)
+    func testClaudeFiveHourIsUnknownEvenWhenWeeklyReadingIsStillFutureDated() {
+        let engine = LimitEngine()
         let reading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T10:00:00Z"),
@@ -1601,27 +1461,24 @@ final class LimitEngineTests: XCTestCase {
             secondary: RateLimitWindowReading(usedPercent: 24, windowMinutes: 10080,
                                               resetsAt: date("2026-01-18T10:00:00Z"))
         )
-        _ = engine.ingestTransitions(readings: [reading], settings: s)
+        _ = engine.ingestTransitions(readings: [reading], settings: settings)
 
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([UsageEvent(id: "e1", providerId: "claude-code",
+        ledger.add([UsageEvent(id: "e1", providerId: "claude-code",
                                   timestamp: date("2026-01-16T11:07:00Z"),
                                   tokens: TokenBreakdown(input: 800), sourceKind: "test")])
-        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
+        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings,
                                       now: date("2026-01-16T12:00:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent!, 80, accuracy: 0.01,
+        XCTAssertNil(state.fiveHour.usedPercent,
                        "stale expired 5h reading must not stay at recovered 0% just because weekly reset is future-dated")
-        XCTAssertEqual(state.fiveHour.budgetTokens, 1000)
         XCTAssertEqual(state.weekly.usedPercent, 24)
         XCTAssertEqual(state.weekly.confidence, .stale)
     }
 
-    func testClaudeExpiredFiveHourFallsBackImmediatelyWhenLedgerShowsPostResetActivity() {
-        // 5h 窗口 reset 後帳本已有新活動、官方檔卻停在 reset 前 → hook 已停,
-        // 不得顯示 recovered 0% 撐滿 24h,應立即改用預算估算。
-        var s = settings
-        s.claudeFiveHourTokenBudget = 1000
-        let engine = LimitEngine(stateURL: nil)
+    func testClaudeExpiredFiveHourIsUnknownWhenLedgerShowsPostResetActivity() {
+        // 5h 窗口 reset 後帳本已有新活動、官方檔卻停在 reset 前 → 來源已停,
+        // 不得顯示 recovered 0% 撐滿 24h,應立即變未知。
+        let engine = LimitEngine()
         let preResetReading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T10:00:00Z"),
@@ -1629,23 +1486,21 @@ final class LimitEngineTests: XCTestCase {
                                             resetsAt: date("2026-01-15T10:30:00Z")),
             secondary: nil
         )
-        _ = engine.ingestTransitions(readings: [preResetReading], settings: s)
+        _ = engine.ingestTransitions(readings: [preResetReading], settings: settings)
 
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([UsageEvent(id: "e1", providerId: "claude-code",
+        ledger.add([UsageEvent(id: "e1", providerId: "claude-code",
                                   timestamp: date("2026-01-15T11:07:00Z"),
                                   tokens: TokenBreakdown(input: 800), sourceKind: "test")])
-        // reset(10:30)後 37 分鐘就有事件,但官方檔 mtime 停在 10:00 → 立即退回估算
-        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
+        // reset(10:30)後 37 分鐘就有事件,但官方檔 mtime 停在 10:00 → 立即變未知
+        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings,
                                       now: date("2026-01-15T12:00:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent!, 80, accuracy: 0.01,
-                       "reset 後有帳本活動時,過期官方讀值不得以 recovered 0% 蓋掉預算估算")
-        XCTAssertEqual(state.fiveHour.confidence, .estimated)
-        XCTAssertEqual(state.fiveHour.budgetTokens, 1000)
-        XCTAssertEqual(state.fiveHour.resetAt, date("2026-01-15T16:00:00Z"),
-                       "估算路徑應給出 5h 區塊的預估 reset 時間")
+        XCTAssertNil(state.fiveHour.usedPercent,
+                       "reset 後有帳本活動時,過期官方讀值不得顯示成 recovered 0%")
+        XCTAssertEqual(state.fiveHour.confidence, .unknown)
+        XCTAssertNil(state.fiveHour.resetAt, "未知窗不得猜 reset 時間")
 
-        // hook 恢復寫入後,回到官方路徑
+        // 來源恢復寫入後,回到官方路徑
         let fresh = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T12:30:00Z"),
@@ -1653,19 +1508,17 @@ final class LimitEngineTests: XCTestCase {
                                             resetsAt: date("2026-01-15T15:30:00Z")),
             secondary: nil
         )
-        _ = engine.ingestTransitions(readings: [fresh], settings: s)
-        let back = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
+        _ = engine.ingestTransitions(readings: [fresh], settings: settings)
+        let back = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings,
                                      now: date("2026-01-15T12:35:00Z"))
         XCTAssertEqual(back.fiveHour.usedPercent, 12)
         XCTAssertEqual(back.fiveHour.confidence, .high)
     }
 
-    func testClaudeExpiredFiveHourToleratesScanRaceRightAfterReset() {
-        // reset 邊界競態:活動只領先官方檔 30 秒(≤ 容差)→ 仍信任官方「已恢復」狀態,
-        // 避免 hook 正常運作時在 reset 當下閃爍成估算值。
-        var s = settings
-        s.claudeFiveHourTokenBudget = 1000
-        let engine = LimitEngine(stateURL: nil)
+    func testClaudeExpiredFiveHourDoesNotHoldRecoveredZeroAtResetBoundary() {
+        // reset 邊界:即使活動只領先官方檔 30 秒(≤ 容差),reset 已過的官方讀值也不再顯示
+        // 「已恢復 0%」—— 下一筆讀數到來前一律為未知。
+        let engine = LimitEngine()
         let reading = RateLimitReading(
             providerId: "claude-code",
             observedAt: date("2026-01-15T10:29:50Z"),
@@ -1673,38 +1526,33 @@ final class LimitEngineTests: XCTestCase {
                                             resetsAt: date("2026-01-15T10:30:00Z")),
             secondary: nil
         )
-        _ = engine.ingestTransitions(readings: [reading], settings: s)
+        _ = engine.ingestTransitions(readings: [reading], settings: settings)
 
         let ledger = UsageLedger(fileURL: nil)
-        ledger.append([UsageEvent(id: "e1", providerId: "claude-code",
+        ledger.add([UsageEvent(id: "e1", providerId: "claude-code",
                                   timestamp: date("2026-01-15T10:30:20Z"),
                                   tokens: TokenBreakdown(input: 800), sourceKind: "test")])
-        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
+        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings,
                                       now: date("2026-01-15T10:31:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent, 0, "容差內的競態不應觸發估算後備")
-        XCTAssertEqual(state.fiveHour.confidence, .estimated)
-        XCTAssertNil(state.fiveHour.budgetTokens)
+        XCTAssertNil(state.fiveHour.usedPercent, "reset 已過 → 未知,不 hold 0%")
+        XCTAssertEqual(state.fiveHour.confidence, .unknown)
     }
 
     /// M1(D6/D47):`fiveHourOfficial` / `weeklyOfficial` 逐窗口鏡射既有仲裁(persisted && useOfficial → usable、
-    /// persisted && !useOfficial → expiredUnusable、!persisted → absent),且與最終回傳的是 `claudeState`
-    /// 還是 official/mixed state 無關 —— 每條 early-return 路徑都必須帶章。四態由載體 derive 得出,
-    /// 不改任何既有仲裁斷言。
+    /// persisted && !useOfficial → expiredUnusable、!persisted → absent),且每種組合都帶章。四態由載體 derive 得出。
     func testOfficialWindowStatusExposureMatchesArbitration() throws {
         let both: ReportedLimitCapability = .provides(windows: [.fiveHour, .weekly])
-        func carrier(_ state: ProviderLimitState, hook: Bool? = true, health: SourceHealth? = .ok) -> ProviderReportedLimits {
-            ProviderReportedLimits(capability: both, limit: state, statuslinePresent: hook, sourceHealth: health)
+        func carrier(_ state: ProviderLimitState, health: SourceHealth? = .ok) -> ProviderReportedLimits {
+            ProviderReportedLimits(capability: both, limit: state, sourceHealth: health)
         }
         func claudeEvent(_ ts: String) -> UsageEvent {
             UsageEvent(id: "e1", providerId: "claude-code", timestamp: date(ts),
                        tokens: TokenBreakdown(input: 800), sourceKind: "test")
         }
-        var budgeted = settings
-        budgeted.claudeFiveHourTokenBudget = 1000
 
-        // (a) testClaudeOfficialReadingsBeatBudgetEstimation 的形狀:兩窗 live → usable/usable,兩窗 provided。
+        // (a) testClaudeOfficialReadingsAreShown 的形狀:兩窗 live → usable/usable,兩窗 provided。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [RateLimitReading(
                 providerId: "claude-code", observedAt: date("2026-01-15T10:00:00Z"),
                 primary: RateLimitWindowReading(usedPercent: 44, windowMinutes: 300, resetsAt: date("2026-01-15T13:00:00Z")),
@@ -1717,78 +1565,72 @@ final class LimitEngineTests: XCTestCase {
             let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .provided(percent: 44, resetsAt: date("2026-01-15T13:00:00Z"), confidence: .high, corrected: false))
             XCTAssertEqual(r.weekly, .provided(percent: 24, resetsAt: date("2026-01-17T10:00:00Z"), confidence: .high, corrected: false))
-            XCTAssertFalse(r.fiveHourEstimateActive)
-            XCTAssertFalse(r.weeklyEstimateActive)
         }
 
-        // (b) row (i) = testClaudeStaleReadingsFallBackToBudget 的形狀:兩窗 persisted 但皆不可用(reset 後有活動反證)
-        //     → 走 `:819` early return(claudeState)→ 仍須 expiredUnusable/expiredUnusable;兩窗 awaitingFreshReading;估算列 active。
+        // (b) row (i) = testClaudeStaleReadingsBecomeUnknownUntilFreshReading 的形狀:兩窗 persisted 但皆不可用(reset 後有活動反證)
+        //     → expiredUnusable/expiredUnusable;兩窗 awaitingFreshReading。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [RateLimitReading(
                 providerId: "claude-code", observedAt: date("2026-01-10T10:00:00Z"),
                 primary: RateLimitWindowReading(usedPercent: 44, windowMinutes: 300, resetsAt: date("2026-01-10T13:00:00Z")),
                 secondary: RateLimitWindowReading(usedPercent: 24, windowMinutes: 10080, resetsAt: date("2026-01-12T10:00:00Z")))],
-                settings: budgeted)
+                settings: settings)
             let ledger = UsageLedger(fileURL: nil)
-            ledger.append([claudeEvent("2026-01-15T10:07:00Z")])
-            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: budgeted, now: date("2026-01-15T11:00:00Z"))
-            XCTAssertEqual(state.fiveHour.usedPercent!, 80, accuracy: 0.01, "(b) 既有仲裁不變:估算 80%")
+            ledger.add([claudeEvent("2026-01-15T10:07:00Z")])
+            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-15T11:00:00Z"))
+            XCTAssertNil(state.fiveHour.usedPercent, "(b) 不可用 → 未知")
+            XCTAssertEqual(state.fiveHour.confidence, .unknown, "(b)")
             XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable, "(b) 5h persisted 但不可用")
             XCTAssertEqual(state.weeklyOfficial, .expiredUnusable, "(b) weekly persisted 但不可用")
             let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.awaitingFreshReading))
             XCTAssertEqual(r.weekly, .temporarilyUnavailable(.awaitingFreshReading))
-            XCTAssertTrue(r.fiveHourEstimateActive)
-            XCTAssertTrue(r.weeklyEstimateActive)
-            // 估算 80% 只在 estimate 列出現,provider-reported 欄無 %(I7)
             XCTAssertNil(ReportedLimitText.render(field: r.fiveHour, cue: r.cue, now: date("2026-01-15T11:00:00Z")).gaugePercent)
         }
 
-        // (c) row (iv) expired-hold 形狀 = testClaudeExpiredReadingsWaitTwentyFourHoursBeforeBudgetFallback:
-        //     5h persisted-usable(過期但 24h 內、無活動反證)+ weekly nil → usable/absent;weeklyOfficial 直接釘 .absent(D47)。
+        // (c) 過期 5h 形狀 = testClaudeExpiredFiveHourIsUnknownRightAfterReset:
+        //     5h reset 已過(無活動反證亦然)→ expiredUnusable;weekly nil → absent(D47)。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [RateLimitReading(
                 providerId: "claude-code", observedAt: date("2026-01-15T10:00:00Z"),
                 primary: RateLimitWindowReading(usedPercent: 44, windowMinutes: 300, resetsAt: date("2026-01-15T10:30:00Z")),
-                secondary: nil)], settings: budgeted)
+                secondary: nil)], settings: settings)
             let ledger = UsageLedger(fileURL: nil)
-            ledger.append([claudeEvent("2026-01-15T10:07:00Z")])
-            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: budgeted, now: date("2026-01-15T11:00:00Z"))
-            XCTAssertEqual(state.fiveHour.usedPercent, 0, "(c) 既有仲裁不變:hold 0%")
-            XCTAssertEqual(state.fiveHourOfficial, .usable, "(c) 5h hold 仍是 usable")
+            ledger.add([claudeEvent("2026-01-15T10:07:00Z")])
+            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-15T11:00:00Z"))
+            XCTAssertNil(state.fiveHour.usedPercent, "(c) 不可用 → 未知")
+            XCTAssertEqual(state.fiveHour.confidence, .unknown, "(c)")
+            XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable, "(c) 5h reset 已過 → 不可用")
             XCTAssertEqual(state.weeklyOfficial, .absent, "(c) D47:weekly slot nil → absent(不從 mixed return 反推)")
             let r = carrier(state)
-            XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.awaitingFreshReading), "(c) 規則 6(usable ∧ estimated)")
-            XCTAssertEqual(r.weekly, .temporarilyUnavailable(.noReadingYet), "(c) 規則 7")
-            XCTAssertFalse(r.fiveHourEstimateActive, "(c) hold 中 5h 估算列 inactive")
-            XCTAssertTrue(r.weeklyEstimateActive, "(c) weekly absent → 估算列 active")
+            XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.awaitingFreshReading), "(c)")
+            XCTAssertEqual(r.weekly, .temporarilyUnavailable(.noReadingYet), "(c) 規則 6")
         }
 
-        // (d) row (iv) scan-race 形狀 = testClaudeExpiredFiveHourToleratesScanRaceRightAfterReset。
+        // (d) reset 邊界形狀 = testClaudeExpiredFiveHourDoesNotHoldRecoveredZeroAtResetBoundary。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [RateLimitReading(
                 providerId: "claude-code", observedAt: date("2026-01-15T10:29:50Z"),
                 primary: RateLimitWindowReading(usedPercent: 96, windowMinutes: 300, resetsAt: date("2026-01-15T10:30:00Z")),
-                secondary: nil)], settings: budgeted)
+                secondary: nil)], settings: settings)
             let ledger = UsageLedger(fileURL: nil)
-            ledger.append([claudeEvent("2026-01-15T10:30:20Z")])
-            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: budgeted, now: date("2026-01-15T10:31:00Z"))
-            XCTAssertEqual(state.fiveHour.usedPercent, 0, "(d) 既有仲裁不變")
-            XCTAssertEqual(state.fiveHourOfficial, .usable, "(d)")
+            ledger.add([claudeEvent("2026-01-15T10:30:20Z")])
+            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-15T10:31:00Z"))
+            XCTAssertNil(state.fiveHour.usedPercent, "(d) 不可用 → 未知")
+            XCTAssertEqual(state.fiveHour.confidence, .unknown, "(d)")
+            XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable, "(d)")
             XCTAssertEqual(state.weeklyOfficial, .absent, "(d) D47")
             let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.awaitingFreshReading))
             XCTAssertEqual(r.weekly, .temporarilyUnavailable(.noReadingYet))
-            XCTAssertFalse(r.fiveHourEstimateActive)
-            XCTAssertTrue(r.weeklyEstimateActive)
         }
 
         // (e) row (iv) live 形狀:5h live reading + weekly nil → usable/absent;5h provided(規則 3)。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [RateLimitReading(
                 providerId: "claude-code", observedAt: date("2026-01-15T10:00:00Z"),
                 primary: RateLimitWindowReading(usedPercent: 44, windowMinutes: 300, resetsAt: date("2026-01-15T13:00:00Z")),
@@ -1800,48 +1642,43 @@ final class LimitEngineTests: XCTestCase {
             let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .provided(percent: 44, resetsAt: date("2026-01-15T13:00:00Z"), confidence: .high, corrected: false))
             XCTAssertEqual(r.weekly, .temporarilyUnavailable(.noReadingYet))
-            XCTAssertFalse(r.fiveHourEstimateActive)
-            XCTAssertTrue(r.weeklyEstimateActive)
         }
 
-        // (f) row (ii) = testClaudeExpiredFiveHourFallsBackImmediatelyWhenLedgerShowsPostResetActivity:
-        //     5h persisted-unusable + weekly nil → `:819` early return(claudeState)→ expiredUnusable/absent。
+        // (f) row (ii) = testClaudeExpiredFiveHourIsUnknownWhenLedgerShowsPostResetActivity:
+        //     5h persisted-unusable + weekly nil → expiredUnusable/absent。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [RateLimitReading(
                 providerId: "claude-code", observedAt: date("2026-01-15T10:00:00Z"),
                 primary: RateLimitWindowReading(usedPercent: 44, windowMinutes: 300, resetsAt: date("2026-01-15T10:30:00Z")),
-                secondary: nil)], settings: budgeted)
+                secondary: nil)], settings: settings)
             let ledger = UsageLedger(fileURL: nil)
-            ledger.append([claudeEvent("2026-01-15T11:07:00Z")])
-            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: budgeted, now: date("2026-01-15T12:00:00Z"))
-            XCTAssertEqual(state.fiveHour.usedPercent!, 80, accuracy: 0.01, "(f) 既有仲裁不變:立即退回估算")
-            XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable, "(f) early return 仍帶章")
-            XCTAssertEqual(state.weeklyOfficial, .absent, "(f) early return 仍帶章")
+            ledger.add([claudeEvent("2026-01-15T11:07:00Z")])
+            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-15T12:00:00Z"))
+            XCTAssertNil(state.fiveHour.usedPercent, "(f) 不可用 → 未知")
+            XCTAssertEqual(state.fiveHour.confidence, .unknown, "(f)")
+            XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable, "(f)")
+            XCTAssertEqual(state.weeklyOfficial, .absent, "(f)")
             let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.awaitingFreshReading))
             XCTAssertEqual(r.weekly, .temporarilyUnavailable(.noReadingYet))
-            XCTAssertTrue(r.fiveHourEstimateActive)
-            XCTAssertTrue(r.weeklyEstimateActive)
         }
 
-        // (g) row (iii) = 無任何 reading(idle 帳本)→ absent/absent;兩窗 noReadingYet。
+        // (g) row (iii) = 無任何 reading(帳本只有 6h 前的活動)→ absent/absent;兩窗 noReadingYet。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             let ledger = UsageLedger(fileURL: nil)
-            ledger.append([UsageEvent(id: "idle", providerId: "claude-code", timestamp: date("2026-01-15T14:00:00Z"),
+            ledger.add([UsageEvent(id: "idle", providerId: "claude-code", timestamp: date("2026-01-15T14:00:00Z"),
                                       tokens: TokenBreakdown(input: 5_000), sourceKind: "test")])
             let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-15T20:00:00Z"))
-            XCTAssertTrue(state.fiveHour.idle, "(g) 既有仲裁不變")
+            XCTAssertNil(state.fiveHour.usedPercent, "(g)")
             XCTAssertEqual(state.fiveHourOfficial, .absent, "(g)")
             XCTAssertEqual(state.weeklyOfficial, .absent, "(g)")
             let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.noReadingYet))
             XCTAssertEqual(r.weekly, .temporarilyUnavailable(.noReadingYet))
-            XCTAssertTrue(r.fiveHourEstimateActive)
-            XCTAssertTrue(r.weeklyEstimateActive)
-            // hook 缺 → 規則 4 先於 7
-            XCTAssertEqual(carrier(state, hook: false).fiveHour, .temporarilyUnavailable(.hookNotInstalled))
+            // 來源不健康 → 規則 4 先於 6
+            XCTAssertEqual(carrier(state, health: .transientError).fiveHour, .temporarilyUnavailable(.sourceUnhealthy))
         }
 
         // (h) codex weekly-only(tombstone)= testCodexWeeklyOnlySnapshotTombstonesFiveHour 的形狀 → absent/usable。
@@ -1856,69 +1693,64 @@ final class LimitEngineTests: XCTestCase {
             try lines.write(to: dayDir.appendingPathComponent("rollout-2026-07-12T17-50-00-official.jsonl"),
                             atomically: true, encoding: .utf8)
             let (result, _) = try CodexAdapter(roots: [root]).refreshUsage(state: ScanState())
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: result.rateLimits, settings: settings)
             let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                           settings: settings, now: date("2026-07-12T18:45:00Z"))
             XCTAssertNil(state.fiveHour.usedPercent, "(h) 既有仲裁不變:5h tombstone")
             XCTAssertEqual(state.fiveHourOfficial, .absent, "(h) tombstone 後 5h slot nil")
             XCTAssertEqual(state.weeklyOfficial, .usable, "(h)")
-            let r = carrier(state, hook: nil)
+            let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.noReadingYet))
             XCTAssertEqual(r.weekly, .provided(percent: 43, resetsAt: Date(timeIntervalSince1970: 1_784_354_760), confidence: .high, corrected: false))
-            XCTAssertFalse(r.fiveHourEstimateActive, "(h) codex 永無估算列")
-            XCTAssertFalse(r.weeklyEstimateActive)
         }
 
         // (i) codex 過期 5h(合成 0%)+ live weekly = testExpiredWindowShowsRecoveredAndSweepEmitsReset → usable/usable;
         //     5h awaitingFreshReading(不是 provided 0%,amendment A)、weekly provided。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [reading(90, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
             let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil), settings: settings, now: date("2026-01-15T14:10:00Z"))
             XCTAssertEqual(state.fiveHour.usedPercent, 0, "(i) 既有仲裁不變")
             XCTAssertEqual(state.fiveHour.confidence, .estimated)
             XCTAssertEqual(state.fiveHourOfficial, .usable, "(i) reading-backed:slot 在 → usable(即使已過期)")
             XCTAssertEqual(state.weeklyOfficial, .usable, "(i)")
-            let r = carrier(state, hook: nil)
+            let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.awaitingFreshReading))
             XCTAssertEqual(r.weekly, .provided(percent: 50, resetsAt: date("2026-01-20T00:00:00Z"), confidence: .high, corrected: false))
-            XCTAssertFalse(r.fiveHourEstimateActive)
-            XCTAssertFalse(r.weeklyEstimateActive)
         }
 
-        // (j) testClaudeFiveHourFallsBackEvenWhenWeeklyReadingIsStillFutureDated 的形狀:
+        // (j) testClaudeFiveHourIsUnknownEvenWhenWeeklyReadingIsStillFutureDated 的形狀:
         //     5h persisted-unusable + weekly live(>6h → stale)→ expiredUnusable/usable;weekly provided(.stale)。
         do {
-            let engine = LimitEngine(stateURL: nil)
+            let engine = LimitEngine()
             _ = engine.ingestTransitions(readings: [RateLimitReading(
                 providerId: "claude-code", observedAt: date("2026-01-15T10:00:00Z"),
                 primary: RateLimitWindowReading(usedPercent: 44, windowMinutes: 300, resetsAt: date("2026-01-15T13:00:00Z")),
                 secondary: RateLimitWindowReading(usedPercent: 24, windowMinutes: 10080, resetsAt: date("2026-01-18T10:00:00Z")))],
-                settings: budgeted)
+                settings: settings)
             let ledger = UsageLedger(fileURL: nil)
-            ledger.append([claudeEvent("2026-01-16T11:07:00Z")])
-            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: budgeted, now: date("2026-01-16T12:00:00Z"))
-            XCTAssertEqual(state.fiveHour.usedPercent!, 80, accuracy: 0.01, "(j) 既有仲裁不變")
+            ledger.add([claudeEvent("2026-01-16T11:07:00Z")])
+            let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: settings, now: date("2026-01-16T12:00:00Z"))
+            XCTAssertNil(state.fiveHour.usedPercent, "(j) 不可用 → 未知")
+            XCTAssertEqual(state.fiveHour.confidence, .unknown, "(j)")
             XCTAssertEqual(state.weekly.confidence, .stale, "(j) 既有仲裁不變")
             XCTAssertEqual(state.fiveHourOfficial, .expiredUnusable, "(j)")
             XCTAssertEqual(state.weeklyOfficial, .usable, "(j)")
             let r = carrier(state)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.awaitingFreshReading))
             XCTAssertEqual(r.weekly, .provided(percent: 24, resetsAt: date("2026-01-18T10:00:00Z"), confidence: .stale, corrected: false))
-            XCTAssertTrue(r.fiveHourEstimateActive)
-            XCTAssertFalse(r.weeklyEstimateActive)
             XCTAssertEqual(ReportedLimitText.render(field: r.weekly, cue: r.cue, now: date("2026-01-16T12:00:00Z")).secondary,
                            "resets in 46h 0m · reading is stale")   // ResetLabel:h ≤ 48 → "Nh Mm"
         }
 
         // codex 從未有 reading → absent/absent(reading-backed 路徑的 nil slot)。
         do {
-            let state = LimitEngine(stateURL: nil).limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
+            let state = LimitEngine().limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                                               settings: settings, now: date("2026-01-15T10:05:00Z"))
             XCTAssertEqual(state.fiveHourOfficial, .absent)
             XCTAssertEqual(state.weeklyOfficial, .absent)
-            let r = carrier(state, hook: nil, health: nil)
+            let r = carrier(state, health: nil)
             XCTAssertEqual(r.fiveHour, .temporarilyUnavailable(.noReadingYet))
             XCTAssertEqual(r.weekly, .temporarilyUnavailable(.noReadingYet))
         }
@@ -1931,98 +1763,22 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertEqual(bare.weeklyOfficial, .absent)
     }
 
-    func testClaudeBudgetPercentAndEstimatedReset() {
-        var s = settings
-        s.claudeFiveHourTokenBudget = 1000
-        let ledger = UsageLedger(fileURL: nil)
-        ledger.append([UsageEvent(id: "e1", providerId: "claude-code", timestamp: date("2026-01-15T10:07:00Z"),
-                                  tokens: TokenBreakdown(input: 800), sourceKind: "test")])
-        let engine = LimitEngine(stateURL: nil)
-        let state = engine.limitState(providerId: "claude-code", ledger: ledger, settings: s,
-                                      now: date("2026-01-15T11:00:00Z"))
-        XCTAssertEqual(state.fiveHour.usedPercent!, 80, accuracy: 0.01)
-        XCTAssertEqual(state.fiveHour.confidence, .estimated)
+    func testClaudeReadingAtWarnThresholdWarns() {
+        let engine = LimitEngine()
+        _ = engine.ingestTransitions(readings: [RateLimitReading(
+            providerId: "claude-code", observedAt: date("2026-01-15T10:00:00Z"),
+            primary: RateLimitWindowReading(usedPercent: 80, windowMinutes: 300, resetsAt: date("2026-01-15T13:00:00Z")),
+            secondary: nil)], settings: settings)
+        let state = engine.limitState(providerId: "claude-code", ledger: UsageLedger(fileURL: nil), settings: settings,
+                                      now: date("2026-01-15T10:05:00Z"))
+        XCTAssertEqual(state.fiveHour.usedPercent, 80)
         XCTAssertEqual(state.warning, .warning)
-
-        // 區塊結束後,noteEstimatedBlock 應觸發 reset
-        _ = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T15:00:00Z"),
-                                      blockTokens: 800, now: date("2026-01-15T11:00:00Z"))
-        let t = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: nil, blockTokens: 0,
-                                          now: date("2026-01-15T15:10:00Z"))
-        XCTAssertTrue(t.contains(.reset(providerId: "claude-code", window: "5h", estimated: true)))
-    }
-
-    /// 官方 5h 窗口仍在治理(hasUsableWindow,與顯示端同一條規則)→ 估算邊界不得發 reset。
-    /// 2026-07-16 實測回報:官方 resets 18:20、估算區塊 18:00 結束 → 寵物提前 20 分鐘假慶祝。
-    func testEstimatedResetSuppressedWhenOfficialWindowGoverns() {
-        let engine = LimitEngine(stateURL: nil)
-        _ = engine.ingestTransitions(readings: [RateLimitReading(
-            providerId: "claude-code", observedAt: date("2026-01-15T12:00:00Z"),
-            primary: RateLimitWindowReading(usedPercent: 36, windowMinutes: 300,
-                                            resetsAt: date("2026-01-15T14:20:00Z")),
-            secondary: nil)], settings: settings)
-        _ = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T14:00:00Z"),
-                                      blockTokens: 500_000, now: date("2026-01-15T13:00:00Z"))
-        // 14:02:估算邊界已過,但官方窗口(resets 14:20)仍存活 → 不得發 reset
-        let t = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T14:00:00Z"),
-                                          blockTokens: 500_000,
-                                          lastEventAt: date("2026-01-15T13:59:00Z"),
-                                          now: date("2026-01-15T14:02:00Z"))
-        XCTAssertTrue(t.isEmpty, "官方治理時估算邊界不得發 reset(寵物不得跟 dashboard 自相矛盾)")
-        // 被壓下的邊界已標記 handled:官方之後過期也不得補發這則陳舊消息
-        let late = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T14:00:00Z"),
-                                             blockTokens: 500_000, now: date("2026-01-15T15:00:00Z"))
-        XCTAssertTrue(late.isEmpty, "已壓下的估算邊界不得於官方過期後補發")
-    }
-
-    /// 官方 hook 停更(過期 + 帳本活動反證)→ 估算恢復治理,「下一個」邊界照發並標示 estimated。
-    func testEstimatedResetFiresForNextBoundaryWhenOfficialStopsGoverning() {
-        let engine = LimitEngine(stateURL: nil)
-        _ = engine.ingestTransitions(readings: [RateLimitReading(
-            providerId: "claude-code", observedAt: date("2026-01-15T12:00:00Z"),
-            primary: RateLimitWindowReading(usedPercent: 36, windowMinutes: 300,
-                                            resetsAt: date("2026-01-15T14:20:00Z")),
-            secondary: nil)], settings: settings)
-        _ = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T14:00:00Z"),
-                                      blockTokens: 500_000, now: date("2026-01-15T13:00:00Z"))
-        // 邊界 14:02 被官方壓下;同呼叫換到新區塊(blockEnd 變更 → handled 重新武裝)
-        _ = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T20:00:00Z"),
-                                      blockTokens: 300_000,
-                                      lastEventAt: date("2026-01-15T13:59:00Z"),
-                                      now: date("2026-01-15T14:02:00Z"))
-        // 20:05:官方已過期且帳本在 reset 後有新活動(19:00)領先官方觀測 >60s → hook 停更,
-        // 估算治理 → 新邊界照發,estimated: true(通知/寵物按估算措辭呈現)
-        let t = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T20:00:00Z"),
-                                          blockTokens: 300_000,
-                                          lastEventAt: date("2026-01-15T19:00:00Z"),
-                                          now: date("2026-01-15T20:05:00Z"))
-        XCTAssertTrue(t.contains(.reset(providerId: "claude-code", window: "5h", estimated: true)))
-    }
-
-    /// codex SEV1 round-2(F1):app 睡過邊界後,官方過期+活動反證使官方「當下」不治理,
-    /// 但 18:00 估算邊界已是陳舊消息 → 新鮮度閘擋下,不得與官方 sweep reset 撞成雙通知。
-    func testEstimatedResetStaleBoundaryDoesNotFireAfterSleep() {
-        let engine = LimitEngine(stateURL: nil)
-        _ = engine.ingestTransitions(readings: [RateLimitReading(
-            providerId: "claude-code", observedAt: date("2026-01-15T12:00:00Z"),
-            primary: RateLimitWindowReading(usedPercent: 36, windowMinutes: 300,
-                                            resetsAt: date("2026-01-15T14:20:00Z")),
-            secondary: nil)], settings: settings)
-        _ = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T14:00:00Z"),
-                                      blockTokens: 500_000, now: date("2026-01-15T13:00:00Z"))
-        // 14:00–14:26 之間 app 無刷新;14:26 首刷:官方已過期且帳本 14:25 有活動(反證)
-        // → hasUsableWindow=false,但邊界已過 26 分 —— 仍不得發(15 分新鮮度閘)。
-        let t = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: date("2026-01-15T14:00:00Z"),
-                                          blockTokens: 500_000,
-                                          lastEventAt: date("2026-01-15T14:25:00Z"),
-                                          now: date("2026-01-15T14:26:00Z"))
-        XCTAssertTrue(t.isEmpty, "睡過的估算邊界是陳舊消息,不得補發")
     }
 
     /// codex SEV1 round-2(F2):官方排程 reset 也有同一道新鮮度閘 —— app 關閉跨過邊界,
     /// 重啟首刷不得說「剛剛重置」(一天前的 reset)。
     func testSweepDoesNotCelebrateStaleExpiry() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z",
                                                    resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 邊界 14:00,29 小時後首次 sweep → 靜默(expiryHandled 照設,不重複)
@@ -2034,18 +1790,18 @@ final class LimitEngineTests: XCTestCase {
 
     /// 新鮮邊界(≤15 分)照常慶祝 —— 新鮮度閘不得誤殺正常情境。
     func testSweepStillCelebratesFreshExpiry() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z",
                                                    resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         let sweep = engine.sweepExpiredWindows(now: date("2026-01-15T14:05:00Z"))
-        XCTAssertTrue(sweep.contains(.reset(providerId: "codex", window: "5h", estimated: false)))
+        XCTAssertTrue(sweep.contains(.reset(providerId: "codex", window: "5h")))
     }
 
     /// grok/codex SEV1 round-3:app 關閉期間 provider 已寫入新窗讀數,重開後 ingest(fold)
     /// 先於 sweep 採納新窗 —— 翻轉「證據」(observedAt)距真實 now 太久 → 只默默採納,
     /// 不得補發兩小時前的「剛剛重置」。
     func testFoldRolloverProcessedLateAdoptsSilently() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [windowReading(80, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")], settings: settings)
         // 新窗讀數 14:05 寫入磁碟;app 16:00 才重開掃到(now 顯式傳入)
         let late = engine.ingestTransitions(readings: [windowReading(5, at: "2026-01-15T14:05:00Z", resetsAt: "2026-01-15T19:00:00Z")],
@@ -2056,22 +1812,6 @@ final class LimitEngineTests: XCTestCase {
         let state = engine.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                                       settings: settings, now: date("2026-01-15T16:00:00Z"))
         XCTAssertEqual(state.fiveHour.usedPercent, 5, "採納不受新鮮度閘影響")
-    }
-
-    /// 同 provider+window 官方與估算同刷撞 reset → 留官方(估算不得蓋掉官方歸因)。
-    func testPreferOfficialResetsDropsEstimatedDuplicate() {
-        let mixed: [LimitTransition] = [
-            .reset(providerId: "claude-code", window: "5h", estimated: false),
-            .reset(providerId: "claude-code", window: "5h", estimated: true),
-            .reset(providerId: "codex", window: "weekly", estimated: false),
-            .reset(providerId: "grok-code", window: "5h", estimated: true),
-        ]
-        let out = LimitEngine.preferOfficialResets(mixed)
-        XCTAssertEqual(out.count, 3)
-        XCTAssertFalse(out.contains(.reset(providerId: "claude-code", window: "5h", estimated: true)),
-                       "官方在場時估算重複必須被丟棄")
-        XCTAssertTrue(out.contains(.reset(providerId: "grok-code", window: "5h", estimated: true)),
-                      "無官方對應的估算 reset 保留")
     }
 
     // MARK: 同窗官方下修(二筆確認;政策 = DATA_SOURCES「Limit calculation policy」通道 (c))
@@ -2094,7 +1834,7 @@ final class LimitEngineTests: XCTestCase {
 
     // ① 單筆下修(任意幅度、任意新鮮)不改 percent。
     func testSameWindowSingleLowerReadingStaysPinned() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(20, at: "2026-01-15T10:10:00Z")], settings: settings)
         let s = state(engine, now: "2026-01-15T10:15:00Z")
@@ -2104,7 +1844,7 @@ final class LimitEngineTests: XCTestCase {
 
     // ② 兩筆 observedAt 嚴格遞增且降幅 >0.5 → 採納第二筆值 + corrected(official)。
     func testSameWindowDecreaseAdoptsAfterTwoNewerReadings() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:20:00Z")], settings: settings)
@@ -2117,7 +1857,7 @@ final class LimitEngineTests: XCTestCase {
 
     // ③ 重放(observedAt 未前進)不可自我確認。
     func testSameWindowDecreaseReplayCannotSelfConfirm() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings) // 重放
@@ -2129,7 +1869,7 @@ final class LimitEngineTests: XCTestCase {
 
     // ④ 第二筆略高於第一筆、仍低於 current-0.5 → 屬同一次下修事件,採納最新值 45.4。
     func testSameWindowDecreaseSecondReadingSlightlyHigherStillConfirms() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45.0, at: "2026-01-15T10:10:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45.4, at: "2026-01-15T10:20:00Z")], settings: settings)
@@ -2140,7 +1880,7 @@ final class LimitEngineTests: XCTestCase {
 
     // ⑤ 上升讀數清空下修候選:60→45→61 之後,再一筆 45 不得立即採納(計數重新起算)。
     func testRisingReadingClearsPendingDecrease() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(61, at: "2026-01-15T10:20:00Z")], settings: settings)
@@ -2152,25 +1892,9 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertFalse(s.fiveHour.corrected)
     }
 
-    // ⑥ fullReindex:單筆即可下修(reason=reindex),且一併清空下修候選。
-    func testFullReindexClearsPendingDecreaseAndStampsReason() {
-        let engine = LimitEngine(stateURL: nil)
-        _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
-        _ = engine.ingestTransitions(readings: [farReading(50, at: "2026-01-15T10:10:00Z")], settings: settings) // 候選 count=1
-        _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:20:00Z")], settings: settings, fullReindex: true)
-        var s = state(engine, now: "2026-01-15T10:25:00Z")
-        XCTAssertEqual(s.fiveHour.usedPercent, 45)
-        XCTAssertTrue(s.fiveHour.corrected)
-        XCTAssertEqual(s.fiveHour.correctedReason, .reindex)
-        // 若 reindex 沒清掉先前的 50-候選,這筆 44 會被誤當第二筆確認而立即採納。
-        _ = engine.ingestTransitions(readings: [farReading(44, at: "2026-01-15T10:30:00Z")], settings: settings)
-        s = state(engine, now: "2026-01-15T10:35:00Z")
-        XCTAssertEqual(s.fiveHour.usedPercent, 45, "reindex 後的單筆下修必須重新起算")
-    }
-
     // ⑦ epsilon 邊界:恰 -0.5 走單調路徑;超過 0.5 才進下修候選。
     func testDecreaseEpsilonBoundary() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(59.5, at: "2026-01-15T10:10:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(59.5, at: "2026-01-15T10:20:00Z")], settings: settings)
@@ -2182,38 +1906,14 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertEqual(s.fiveHour.usedPercent!, 59.4, accuracy: 0.0001)
     }
 
-    // ⑧ 舊版 state 檔(無 pendingDecrease/correctedAt 欄位)可解碼,行為同現制;
-    //    黏著的 legacy corrected:true(無 correctedAt,生產實際形狀)一律不 surface。
-    func testLegacyStateWithoutNewFieldsDecodes() throws {
-        let dir = makeTempDir()
-        let stateURL = dir.appendingPathComponent("limits-state.json")
-        let legacy = """
-        {"codex":{"primary":{"percent":60,"resetsAt":"2026-01-19T00:00:00Z","observedAt":"2026-01-15T10:00:00Z","windowMinutes":300,"corrected":false,"expiryHandled":false,"history":[]},"secondary":{"percent":45,"resetsAt":"2026-01-19T00:00:00Z","observedAt":"2026-01-15T10:00:00Z","windowMinutes":10080,"corrected":true,"expiryHandled":false,"history":[]}}}
-        """
-        try legacy.data(using: .utf8)!.write(to: stateURL)
-        let engine = LimitEngine(stateURL: stateURL)
-        var s = state(engine, now: "2026-01-15T10:05:00Z")
-        XCTAssertEqual(s.fiveHour.usedPercent, 60, "舊 state 檔必須成功載入")
-        XCTAssertFalse(s.fiveHour.corrected)
-        // 2026-07-10 事故遺留的生產形狀:corrected=true 但無 correctedAt → 永不 surface(黏著註記治癒)。
-        XCTAssertEqual(s.weekly.usedPercent, 45)
-        XCTAssertFalse(s.weekly.corrected, "legacy corrected:true 無 correctedAt 不得 surface")
-        XCTAssertNil(s.weekly.correctedAt)
-        XCTAssertNil(s.weekly.correctedReason)
-        _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings)
-        s = state(engine, now: "2026-01-15T10:15:00Z")
-        XCTAssertEqual(s.fiveHour.usedPercent, 60, "單筆下修不得改變舊 state 的值")
-    }
-
     // pendingDecrease 跨引擎重載持久化:count/observedAt 不因重啟歸零(對偶於換窗 pending 的 reload 測試)。
     func testPendingDecreaseSurvivesEngineReload() throws {
         let dir = makeTempDir()
-        let stateURL = dir.appendingPathComponent("limits-state.json")
-        let a = LimitEngine(stateURL: stateURL)
+        let a = LimitEngine(dataDir: dir)
         _ = a.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = a.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings) // count=1 落盤
 
-        let b = LimitEngine(stateURL: stateURL) // 重啟
+        let b = LimitEngine(dataDir: dir) // 重啟
         _ = b.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:20:00Z")], settings: settings) // 第二筆
         let s = b.limitState(providerId: "codex", ledger: UsageLedger(fileURL: nil),
                              settings: settings, now: date("2026-01-15T10:25:00Z"))
@@ -2224,7 +1924,7 @@ final class LimitEngineTests: XCTestCase {
 
     // ⑨ corrected 是一次性事件:採納後 24h 內 surface,之後自動熄滅(UI/報告/CLI 同源)。
     func testCorrectedSurfacesOnly24Hours() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:20:00Z")], settings: settings)
@@ -2237,7 +1937,7 @@ final class LimitEngineTests: XCTestCase {
 
     // ⑩ primary-only 讀數不得驚動 weekly 槽(per-window 拆筆的引擎端保證)。
     func testPrimaryOnlyReadingsDoNotDisturbStaleWeekly() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [reading(60, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-19T00:00:00Z", weekly: 50)],
                           settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:10:00Z")], settings: settings)
@@ -2249,7 +1949,7 @@ final class LimitEngineTests: XCTestCase {
 
     // 亂序遲到的高值讀數(觀測時間早於候選)不得作廢下修候選(與換窗 pending 同律)。
     func testOutOfOrderHighReadingKeepsPendingDecrease() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:00:00Z")], settings: settings)
         _ = engine.ingestTransitions(readings: [farReading(45, at: "2026-01-15T10:20:00Z")], settings: settings) // 候選@10:20
         _ = engine.ingestTransitions(readings: [farReading(60, at: "2026-01-15T10:10:00Z")], settings: settings) // 亂序遲到
@@ -2260,14 +1960,14 @@ final class LimitEngineTests: XCTestCase {
         XCTAssertEqual(s.fiveHour.correctedReason, .official)
     }
 
-    // plan-only 讀數:planType 落地、窗口完全不受影響;statusline 失效時 chip 不消失。
+    // plan-only 讀數:planType 落地、窗口完全不受影響;讀數失效時 chip 不消失。
     func testPlanOnlyReadingSetsPlanTypeWithoutWindows() {
-        let engine = LimitEngine(stateURL: nil)
+        let engine = LimitEngine()
         _ = engine.ingestTransitions(readings: [
             RateLimitReading(providerId: "claude-code", observedAt: date("2026-01-15T10:00:00Z"),
                              primary: nil, secondary: nil, planType: "Max 20x")
         ], settings: settings)
-        // 無任何窗口讀數 → claude 走預算估算路徑;planType 仍須存在。
+        // 無任何窗口讀數 → 兩窗未知;planType 仍須存在。
         let s = engine.limitState(providerId: "claude-code", ledger: UsageLedger(fileURL: nil),
                                   settings: settings, now: date("2026-01-15T10:05:00Z"))
         XCTAssertEqual(s.planType, "Max 20x")
@@ -2315,7 +2015,7 @@ final class PricingTests: XCTestCase {
         XCTAssertGreaterThan(generated!.count, 50, "完整價目應涵蓋長尾模型")
         for entry in generated! {
             XCTAssertGreaterThan(entry.inputPerMillion, 0)
-            XCTAssertTrue(["claude-code", "codex", "antigravity", "grok-code"].contains(entry.providerId))
+            XCTAssertTrue(["claude-code", "codex", "antigravity", "cursor-ide", "grok-code"].contains(entry.providerId))
         }
         let registry = PricingRegistry.loadDefault(overridesURL: nil)
 
@@ -2573,13 +2273,12 @@ final class ReportTests: XCTestCase {
             buckets: [("01-15 10:00", 1000)],
             pricingRows: [],
             unknownModels: [("codex/gpt-5.5", 200)],
-            dataQuality: ["codex: 1 unparsable line(s) skipped on last scan"],
-            petSummary: "Mochi was calm today."
+            dataQuality: ["codex: 1 unparsable line(s) skipped on last scan"]
         )
         let html = ReportGenerator.generateHTML(data)
 
         for heading in ["Summary", "Usage by coding agent", "Limit status", "Projects",
-                        "Timeline", "Model pricing assumptions", "Data quality", "Pet summary"] {
+                        "Timeline", "Model pricing assumptions", "Data quality"] {
             XCTAssertTrue(html.contains("<h2>\(heading)</h2>"), "缺少段落:\(heading)")
         }
         XCTAssertTrue(html.contains("generated locally"), "缺少隱私聲明")
@@ -2888,6 +2587,46 @@ final class GrokCodeAdapterTests: XCTestCase {
         XCTAssertNil(GrokCodeAdapter.readSubscriptionTier(from: [dir.appendingPathComponent("nope.jsonl")]))
     }
 
+    func testBillingTailSplitAcrossFilesKeepsIndependentFirstFileRules() throws {
+        let dir = makeTempDir()
+        let fileA = dir.appendingPathComponent("a.jsonl")
+        let fileB = dir.appendingPathComponent("b.jsonl")
+        let short = dir.appendingPathComponent("short.jsonl")
+        try """
+        {"ctx":{"subscriptionTier":"SuperGrok"}}
+        """.data(using: .utf8)!.write(to: fileA)
+        try """
+        {"ctx":{"subscriptionTier":"Free"}}
+        {"ctx":{"config":{"creditUsagePercent":40}}}
+        """.data(using: .utf8)!.write(to: fileB)
+        try "{\"subscriptionTier\"}".data(using: .utf8)!.write(to: short)
+
+        XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [fileA, fileB]), "SuperGrok")
+        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [fileA, fileB])?.usedPercent, 40)
+        XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [dir.appendingPathComponent("missing.jsonl"), fileA]), "SuperGrok")
+        XCTAssertNil(GrokCodeAdapter.readSubscriptionTier(from: [short]))
+
+        let adapter = GrokCodeAdapter(roots: [try makeFixtureSessions()], billingLogFiles: [fileA, fileB])
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.rateLimits.count, 1)
+        XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
+        XCTAssertEqual(result.rateLimits[0].secondary?.usedPercent, 40)
+    }
+
+    func testWeeklyCreditsPercentFromLogTail() throws {
+        let dir = makeTempDir()
+        let log = dir.appendingPathComponent("unified.jsonl")
+        let end = "2026-11-22T12:00:00Z"
+        try """
+        {"ts":"2026-07-01T00:00:00Z","msg":"noise"}
+        {"ts":"2026-07-05T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":12.0}}}
+        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"\(end)"},"subscriptionTier":"SuperGrok"}}
+        """.data(using: .utf8)!.write(to: log)
+        let weekly = GrokCodeAdapter.readWeeklyCreditsUsage(from: [log])
+        XCTAssertEqual(weekly?.usedPercent, 30)
+        XCTAssertEqual(weekly?.resetAt, ISO8601.parse(end))
+    }
+
     func testPlanOnlyReadingEmittedThroughRefresh() throws {
         let dir = makeTempDir()
         let log = dir.appendingPathComponent("unified.jsonl")
@@ -2898,12 +2637,612 @@ final class GrokCodeAdapterTests: XCTestCase {
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.rateLimits.count, 1)
         XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
-        XCTAssertNil(result.rateLimits[0].primary, "grok 仍不回報任何用量百分比")
-        XCTAssertNil(result.rateLimits[0].secondary)
+        XCTAssertNil(result.rateLimits[0].primary)
+        XCTAssertNil(result.rateLimits[0].secondary, "no config.creditUsagePercent → no weekly reading")
+    }
+
+    func testWeeklyReadingEmittedThroughRefresh() throws {
+        let dir = makeTempDir()
+        let log = dir.appendingPathComponent("unified.jsonl")
+        try """
+        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"2026-11-22T12:00:00Z"},"subscriptionTier":"SuperGrok"}}
+        """.data(using: .utf8)!.write(to: log)
+        let adapter = GrokCodeAdapter(roots: [try makeFixtureSessions()], billingLogFiles: [log])
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.rateLimits.count, 1)
+        XCTAssertEqual(result.rateLimits[0].secondary?.usedPercent, 30)
+        XCTAssertEqual(result.rateLimits[0].secondary?.windowMinutes, 10_080)
+        XCTAssertEqual(result.rateLimits[0].sourcePath, "grok:unified.jsonl")
     }
 }
 
-// MARK: - fmtUSD(千分位金額)
+// MARK: - Cursor IDE adapter
+
+final class CursorIdeAdapterTests: XCTestCase {
+    let projectPath = "/Users/dev/projects/cursor-demo"
+
+    func writeLog(lines: [String]) throws -> URL {
+        let root = makeTempDir()
+        let dir = root.appendingPathComponent("20261101T000000/window1/exthost/anysphere.cursor-always-local",
+                                              isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let log = dir.appendingPathComponent("Cursor Structured Logs.workspaceId-test.log")
+        try (lines.joined(separator: "\n") + "\n").data(using: .utf8)!.write(to: log)
+        return root
+    }
+
+    func workspaceLine() -> String {
+        let meta = """
+        {"workspacePathCount":"1","workspacePaths":"[\\"\(projectPath)\\"]"}
+        """
+        return "2026-11-10 08:00:00.000 [info] {\"level\":\"info\",\"key\":\"agent_exec\"," +
+            "\"message\":\"cursor_agent_exec.startup.workspace_paths\",\"metadata\":\(meta)}"
+    }
+
+    func tokenLine(ts: String, input: Int, output: Int, cache: Int = 0, model: String = "composer-2.5") -> String {
+        let meta = """
+        {"modelName":"\(model)","inputTokens":"\(input)","outputTokens":"\(output)","cacheReadTokens":"\(cache)","cacheWriteTokens":"0"}
+        """
+        return "\(ts) [debug] {\"level\":\"debug\",\"key\":\"agent_exec\"," +
+            "\"message\":\"Setting token details for client token ring\",\"metadata\":\(meta)}"
+    }
+
+    func testParsesPerRequestTokensModelAndProject() throws {
+        // Each token-ring line is one model request (inputTokens includes cached tokens).
+        let lines = [
+            workspaceLine(),
+            tokenLine(ts: "2026-11-10 08:01:00.000", input: 1000, output: 50),
+            tokenLine(ts: "2026-11-10 08:02:00.000", input: 1500, output: 80, cache: 10),
+        ]
+        let root = try writeLog(lines: lines)
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 2)
+        XCTAssertEqual(result.events[0].tokens.input, 1000)
+        XCTAssertEqual(result.events[0].tokens.output, 50)
+        XCTAssertEqual(result.events[1].tokens.input, 1490, "uncached input = inputTokens - cacheReadTokens")
+        XCTAssertEqual(result.events[1].tokens.output, 80, "output is per request, not a delta")
+        XCTAssertEqual(result.events[1].tokens.cacheRead, 10)
+        XCTAssertEqual(result.events[0].modelId, "composer-2.5")
+        XCTAssertEqual(result.events[0].projectId, projectPath)
+        XCTAssertEqual(result.events[0].providerId, "cursor-ide")
+        XCTAssertEqual(result.rateLimits.count, 0)
+    }
+
+    func testSmallerLaterRequestStillCounts() throws {
+        let lines = [
+            tokenLine(ts: "2026-11-10 08:01:00.000", input: 2000, output: 100),
+            tokenLine(ts: "2026-11-10 08:02:00.000", input: 500, output: 20),
+            tokenLine(ts: "2026-11-10 08:03:00.000", input: 800, output: 40),
+        ]
+        let root = try writeLog(lines: lines)
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.map(\.tokens.input), [2000, 500, 800])
+        XCTAssertEqual(result.events.map(\.tokens.output), [100, 20, 40])
+    }
+
+    func testCacheReadAboveInputClampsUncachedInputToZero() throws {
+        let root = try writeLog(lines: [tokenLine(ts: "2026-11-10 08:01:00.000", input: 100, output: 5, cache: 150)])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 1)
+        XCTAssertEqual(result.events[0].tokens.input, 0)
+        XCTAssertEqual(result.events[0].tokens.cacheRead, 150)
+    }
+
+    func testRealMoltenRoundsSumPerRequest() throws {
+        // Three consecutive rounds copied (numbers only) from a real daemon.log.
+        let lines = [
+            agentHostTokenLine(ts: "2026-12-05T07:12:57.813Z", input: 81643, output: 126, cache: 80640),
+            agentHostTokenLine(ts: "2026-12-05T07:12:58.759Z", input: 82904, output: 103, cache: 81536),
+            agentHostTokenLine(ts: "2026-12-05T07:13:02.665Z", input: 83759, output: 971, cache: 82816),
+        ]
+        let log = try writeDaemonLog(lines: lines)
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.map(\.tokens.input), [1003, 1368, 943])
+        XCTAssertEqual(result.events.map(\.tokens.output), [126, 103, 971])
+        XCTAssertEqual(result.events.map(\.tokens.cacheRead), [80640, 81536, 82816])
+    }
+
+    func testMoltenLinesAppendedBetweenRefreshesAreCounted() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        let handle = try FileHandle(forWritingTo: log)
+        handle.seekToEndOfFile()
+        handle.write((agentHostTokenLine(ts: "2026-12-05T07:00:05.000Z", input: 20, output: 2) + "\n")
+            .data(using: .utf8)!)
+        try handle.close()
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r1.events.count, 1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2], "same adapter instance must see the file grow")
+    }
+
+    func testMoltenEventIdsStayUniqueAfterDaemonLogTruncation() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        // Rotated/truncated log: a new, shorter file whose first line sits at the same byte offset.
+        try (agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 2, output: 1) + "\n")
+            .data(using: .utf8)!.write(to: log)
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r1.events.count, 1)
+        XCTAssertEqual(r2.events.count, 1)
+        XCTAssertTrue(r1.events.first?.id != r2.events.first?.id,
+                      "same byte offset after truncation must not reuse an id the ledger already holds")
+    }
+
+    func replaceFile(_ url: URL, lines: [String]) throws {
+        // A new file moved over the old path (new inode), as a log rotation would.
+        let tmp = url.deletingLastPathComponent().appendingPathComponent("replacement.tmp")
+        try (lines.joined(separator: "\n") + "\n").data(using: .utf8)!.write(to: tmp)
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+    }
+
+    func testMoltenReplacedLogLargerThanOldOffsetIsReadFromStart() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (_, s1) = try adapter.refreshUsage(state: ScanState())
+        try replaceFile(log, lines: [
+            agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 20, output: 2),
+            agentHostTokenLine(ts: "2026-12-05T08:00:01.000Z", input: 30, output: 3),
+            agentHostTokenLine(ts: "2026-12-05T08:00:02.000Z", input: 40, output: 4),
+        ])
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2, 3, 4], "a replaced log is a new file: read it from byte 0")
+    }
+
+    func testMoltenSameSizeReplacementIsRead() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (_, s1) = try adapter.refreshUsage(state: ScanState())
+        try replaceFile(log, lines: [agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 20, output: 2)])
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2], "same-size replacement must not look already consumed")
+    }
+
+    func testMoltenUpgradedMarkLearnsInodeWithoutNewLines() throws {
+        // A mark saved before inode tracking, already at EOF: an unchanged refresh must still record the
+        // inode, or a later same-size replacement looks consumed forever.
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (_, scanned) = try adapter.refreshUsage(state: ScanState())
+        var legacy = scanned
+        var mark = legacy.files[log.path]!
+        mark.context?["inode"] = nil
+        legacy.files[log.path] = mark
+        let (r1, s1) = try adapter.refreshUsage(state: legacy)
+        XCTAssertTrue(r1.events.isEmpty, "upgrade must not replay an already-consumed log")
+        try replaceFile(log, lines: [agentHostTokenLine(ts: "2026-12-05T08:00:00.000Z", input: 20, output: 2)])
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r2.events.map(\.tokens.output), [2])
+    }
+
+    func testDaemonMarkIsDroppedOnlyWhenBothInodesDifferKnown() {
+        XCTAssertTrue(CursorIdeAdapter.markStillApplies(savedInode: nil, currentInode: "1"))
+        XCTAssertTrue(CursorIdeAdapter.markStillApplies(savedInode: "1", currentInode: nil),
+                      "an unreadable inode is unknown, not a new file")
+        XCTAssertTrue(CursorIdeAdapter.markStillApplies(savedInode: "1", currentInode: "1"))
+        XCTAssertFalse(CursorIdeAdapter.markStillApplies(savedInode: "1", currentInode: "2"))
+    }
+
+    func testMoltenUnreadableTokenLinesCountAsParseErrors() throws {
+        let log = makeTempDir().appendingPathComponent("daemon.log")
+        var data = Data()
+        var bad = agentHostTokenLine(ts: "2026-12-05T07:00:00.000Z", input: 10, output: 1).data(using: .utf8)!
+        bad.insert(0xFF, at: bad.count - 2)   // invalid UTF-8 inside the meta
+        data.append(bad); data.append(0x0A)
+        data.append((agentHostTokenLine(ts: "not-a-time", input: 10, output: 1) + "\n").data(using: .utf8)!)
+        try data.write(to: log)
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log,
+                                       includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertTrue(result.events.isEmpty)
+        XCTAssertEqual(result.parseErrors, 2, "a dropped token line must be reported, not silently skipped")
+    }
+
+    func testMoltenBraceInsideQuotedValueDoesNotEndMeta() throws {
+        let line = "2026-12-05T07:00:00.000Z DEBUG Setting token details for client token ring meta={detail: \"a}b\", modelName: \"composer-2.5\", inputTokens: 100, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0}"
+        XCTAssertEqual(CursorIdeAdapter.parseAgentHostMeta(line)?["inputTokens"], "100")
+    }
+
+    func testOverflowingTokenCountSaturates() {
+        XCTAssertEqual(CursorIdeAdapter.parseInt("18446744073709551616"), CursorIdeAdapter.maxTokenCount)
+        XCTAssertEqual(CursorIdeAdapter.parseInt("-5"), 0)
+        XCTAssertEqual(CursorIdeAdapter.parseInt("abc"), 0)
+    }
+
+    func testDaemonInodeIsKeptWhenCurrentIsUnavailable() {
+        XCTAssertEqual(CursorIdeAdapter.inodeToStore(current: nil, saved: "1"), "1")
+        XCTAssertEqual(CursorIdeAdapter.inodeToStore(current: "2", saved: "1"), "2")
+        XCTAssertNil(CursorIdeAdapter.inodeToStore(current: nil, saved: nil))
+    }
+
+    func testStructuredIdsDoNotDependOnScanState() throws {
+        // Ids come from the file name, line time and offset only, so a re-read with lost scan state
+        // reproduces the ids the ledger already holds and the ledger drops the repeats.
+        let root = try writeLog(lines: [
+            tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1),
+            tokenLine(ts: "2026-12-05 07:01:00.000", input: 20, output: 2),
+        ])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (log, _) = adapter.structuredLogFiles(under: root)[0]
+        let stem = log.deletingPathExtension().lastPathComponent
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        let second = r1.events.map(\.id)[1]
+        XCTAssertEqual(r1.events.map(\.id), ["cu:\(stem):20261205070000000:0", second])
+        XCTAssertTrue(second.hasPrefix("cu:\(stem):"))
+        let (r2, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(r2.events.map(\.id), r1.events.map(\.id), "lost scan state must not change ids")
+        try (tokenLine(ts: "2026-12-05 07:00:00.000", input: 10, output: 1) + "\n").data(using: .utf8)!.write(to: log)
+        let (r3, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r3.events.map(\.id), ["cu:\(stem):20261205070000000:0"], "a surviving line keeps its id after a shrink re-read")
+    }
+
+    func testAgentHostMetaIgnoresKeysInsideQuotedValues() {
+        let line = "2026-12-05T07:00:00.000Z DEBUG Setting token details for client token ring meta={detail: \"inputTokens: 999, modelName: \\\"x\\\"\", modelName: \"composer-2.5\", inputTokens: 10, outputTokens: 1}"
+        let meta = CursorIdeAdapter.parseAgentHostMeta(line)
+        XCTAssertEqual(meta?["inputTokens"], "10")
+        XCTAssertEqual(meta?["outputTokens"], "1")
+        XCTAssertEqual(meta?["modelName"], "composer-2.5")
+        let nullInput = "2026-12-05T07:00:00.000Z DEBUG Setting token details for client token ring meta={inputTokens: null, outputTokens: 2}"
+        XCTAssertNil(CursorIdeAdapter.parseAgentHostMeta(nullInput)?["inputTokens"])
+        XCTAssertEqual(CursorIdeAdapter.parseAgentHostMeta(nullInput)?["outputTokens"], "2")
+    }
+
+    func testIncrementalEmitsOnlyNewLines() throws {
+        let root = try writeLog(lines: [tokenLine(ts: "2026-11-10 08:01:00.000", input: 100, output: 10)])
+        let adapter = CursorIdeAdapter(logRoots: [root], includeDefaultAgentHostLog: false)
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r1.events.count, 1)
+        XCTAssertTrue(r2.events.isEmpty)
+    }
+
+    func testAvailabilityFollowsRootExistence() {
+        XCTAssertFalse(CursorIdeAdapter(logRoots: [], includeDefaultAgentHostLog: false).detectAvailability().available)
+    }
+
+    func testIdenticalRequestsFromBothSourcesAreBothCounted() throws {
+        // No cross-source dedupe: the two logs never overlap in practice, and a token-count fingerprint
+        // cannot tell a duplicate from two real requests with the same counts.
+        let instant = date("2026-12-05T05:16:43.242Z")
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        local.timeZone = .current
+        let root = try writeLog(lines: [tokenLine(ts: local.string(from: instant), input: 500, output: 30)])
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T05:16:43.242Z", input: 500, output: 30)])
+        let adapter = CursorIdeAdapter(logRoots: [root], agentHostLogFile: log, includeDefaultAgentHostLog: false)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 2)
+    }
+
+    func testRefreshDropsLegacyCrossSourceStateKey() throws {
+        var state = ScanState()
+        state.files["$cursor-ide.crossSourceDedupe"] = FileScanMark(offset: 0, size: 0, context: ["entries": "x"])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], includeDefaultAgentHostLog: false)
+        let (_, newState) = try adapter.refreshUsage(state: state)
+        XCTAssertNil(newState.files["$cursor-ide.crossSourceDedupe"])
+    }
+
+    func testWatchFilesIncludesDaemonPathBeforeFileExists() {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cursor-molten-\(UUID().uuidString)/daemon.log")
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: missing,
+                                       includeDefaultAgentHostLog: false)
+        XCTAssertEqual(adapter.watchFiles.map(\.path), [missing.path])
+    }
+
+    func testWatchFilesIncludesMoltenDaemonLog() throws {
+        let log = try writeDaemonLog(lines: [agentHostTokenLine(ts: "2026-12-05T05:16:43.242Z", input: 10, output: 1)])
+        let adapter = CursorIdeAdapter(logRoots: [makeTempDir()], agentHostLogFile: log, includeDefaultAgentHostLog: false)
+        XCTAssertEqual(adapter.watchFiles.map(\.path), [log.path])
+    }
+
+    func testMoltenAgentHostPathIsBuiltinForDisclosure() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let agentLog = home.appendingPathComponent(".grok/agent-host-daemon/daemon.log", isDirectory: false)
+        let builtins = CursorIdeAdapter.builtinRoots(home: home)
+        let disclosure = RootDisclosure.classify(selectedRoot: agentLog, candidates: [agentLog], builtin: builtins)
+        XCTAssertEqual(disclosure, .builtin(label: "~/.grok/agent-host-daemon/daemon.log"))
+    }
+
+    func writeDaemonLog(lines: [String]) throws -> URL {
+        let root = makeTempDir()
+        let log = root.appendingPathComponent("daemon.log")
+        try (lines.joined(separator: "\n") + "\n").data(using: .utf8)!.write(to: log)
+        return log
+    }
+
+    func agentHostTokenLine(ts: String, input: Int, output: Int, cache: Int = 0, model: String = "composer-2.5") -> String {
+        """
+        \(ts) DEBUG Setting token details for client token ring meta={module_version: "test", loop: "local_loop", modelName: "\(model)", inputTokens: \(input), outputTokens: \(output), cacheReadTokens: \(cache), cacheWriteTokens: 0}
+        """
+    }
+
+    func testParsesMoltenAgentHostDaemonLog() throws {
+        let lines = [
+            agentHostTokenLine(ts: "2026-12-05T05:16:43.242Z", input: 1000, output: 50),
+            agentHostTokenLine(ts: "2026-12-05T05:16:44.965Z", input: 1500, output: 80, cache: 10),
+        ]
+        let log = try writeDaemonLog(lines: lines)
+        let emptyRoot = makeTempDir()
+        let adapter = CursorIdeAdapter(logRoots: [emptyRoot], agentHostLogFile: log, includeDefaultAgentHostLog: false)
+        XCTAssertTrue(adapter.detectAvailability().available)
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.count, 2)
+        XCTAssertEqual(result.events[0].tokens.input, 1000)
+        XCTAssertEqual(result.events[1].tokens.input, 1490)
+        XCTAssertEqual(result.events[1].tokens.output, 80)
+        XCTAssertEqual(result.events[1].tokens.cacheRead, 10)
+        XCTAssertEqual(result.events[0].sourceKind, "cursor-agent-host-log")
+        XCTAssertEqual(result.events[0].modelId, "composer-2.5")
+    }
+
+    func testAgentHostMetaParserHandlesQuotedModel() {
+        let line = #"""
+        2026-12-05T05:16:48.602Z DEBUG Setting token details for client token ring meta={modelName: "composer-2.5-fast", inputTokens: 82618, outputTokens: 326, cacheReadTokens: 80256, cacheWriteTokens: 0}
+        """#
+        let fields = CursorIdeAdapter.parseAgentHostMeta(line)
+        XCTAssertEqual(fields?["modelName"], "composer-2.5-fast")
+        XCTAssertEqual(fields?["inputTokens"], "82618")
+    }
+
+    func testCursorEnabledInDefaultSettings() {
+        XCTAssertTrue(CoreSettings().enabledProviders.contains("cursor-ide"))
+    }
+}
+
+// MARK: - Antigravity quota fetcher
+
+final class AntigravityQuotaDisplayTests: XCTestCase {
+    func testExpandLimitStatesIntoTwoBuckets() {
+        let base = ProviderLimitState(
+            providerId: "antigravity",
+            fiveHour: LimitWindowState(usedPercent: 1, windowMinutes: 300, confidence: .high),
+            weekly: LimitWindowState(usedPercent: 1, windowMinutes: 10_080, confidence: .high))
+        let quota = AntigravityQuotaSnapshot(
+            fetchedAt: date("2026-11-15T12:00:00Z"),
+            groups: [
+                AntigravityQuotaGroup(name: "Gemini Models", buckets: [
+                    AntigravityQuotaBucket(id: "g5", label: "5h", windowMinutes: 300,
+                                             usedPercent: 2, remainingPercent: 98, resetsAt: nil)]),
+                AntigravityQuotaGroup(name: "Claude and GPT models", buckets: [
+                    AntigravityQuotaBucket(id: "c5", label: "5h", windowMinutes: 300,
+                                             usedPercent: 0, remainingPercent: 100, resetsAt: nil)]),
+            ])
+        let expanded = AntigravityQuotaDisplay.expandLimitStates([base], quota: quota,
+                                                               now: date("2026-11-15T12:01:00Z"))
+        XCTAssertEqual(expanded.map(\.providerId), AntigravityQuotaDisplay.quotaChromeOrder)
+        XCTAssertEqual(expanded[0].fiveHour.usedPercent, 2)
+        XCTAssertEqual(expanded[1].fiveHour.usedPercent, 0)
+    }
+
+    func testOrderedGroupsPutsGeminiBeforeClaudeAndStillShowsLegacyArgon() {
+        let groups = [
+            AntigravityQuotaGroup(name: "Gemini 4 Argon", buckets: []),
+            AntigravityQuotaGroup(name: "Gemini Models", buckets: []),
+            AntigravityQuotaGroup(name: "Claude and GPT models", buckets: []),
+        ]
+        XCTAssertEqual(AntigravityQuotaDisplay.orderedGroups(groups).map(\.name), [
+            "Gemini Models",
+            "Claude and GPT models",
+            "Gemini 4 Argon",
+        ])
+    }
+
+    func testAntigravityMenuSegmentsGroupBuckets() {
+        let gem = ProviderLimitState(
+            providerId: AntigravityQuotaDisplay.geminiId,
+            fiveHour: LimitWindowState(usedPercent: 1, windowMinutes: 300, confidence: .high),
+            weekly: LimitWindowState(windowMinutes: 10_080, confidence: .high))
+        let third = ProviderLimitState(
+            providerId: AntigravityQuotaDisplay.claudeGptId,
+            fiveHour: LimitWindowState(usedPercent: 0, windowMinutes: 300, confidence: .high),
+            weekly: LimitWindowState(windowMinutes: 10_080, confidence: .high))
+        let ordered = ChromeMenuGrouping.orderForMenu([third, gem])
+        let parts = ChromeMenuGrouping.partition(ordered)
+        XCTAssertEqual(parts.antigravity.count, 2)
+        XCTAssertTrue(ChromeMenuGrouping.menuSegments(ordered).contains { seg in
+            if case .antigravityGroup(let g) = seg { return g.count == 2 }
+            return false
+        })
+    }
+}
+
+final class AntigravityQuotaFetcherTests: XCTestCase {
+    func testParseUsageJSONAndGeminiRateLimit() {
+        let json = """
+        {"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+          {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.998,"reset_time":"2026-11-21T07:56:33Z"},
+          {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.997,"reset_time":"2026-11-15T15:58:10Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+          {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"2026-11-22T13:11:54Z"}]}
+        ]}}}
+        """.data(using: .utf8)!
+        struct Fake: Decodable {}
+        _ = Fake.self
+        let snapshot = AntigravityQuotaFetcher.fetch(now: date("2026-11-15T12:00:00Z"),
+                                                     executableURL: URL(fileURLWithPath: "/fake/agy")) { _ in json }
+        XCTAssertEqual(snapshot?.groups.count, 2)
+        let reading = AntigravityQuotaFetcher.geminiModelsRateLimit(from: snapshot!)
+        let used5h = reading?.primary?.usedPercent ?? -1
+        XCTAssertEqual(used5h, 0.3, accuracy: 0.2)
+        XCTAssertNotNil(reading?.secondary)
+    }
+}
+
+// MARK: - Agy adapter
+
+final class AgyAdapterTests: XCTestCase {
+    let brainUUID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    let projectPath = "/Users/dev/projects/agy-demo"
+    let sentinel = "SENTINEL_DO_NOT_LEAK_f4c2"
+
+    func writeBrain(lines: [String], metadataJSON: String?) throws -> (brain: URL, cache: URL) {
+        let root = makeTempDir()
+        let brain = root.appendingPathComponent("brain")
+        let transcript = brain.appendingPathComponent(brainUUID)
+            .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+        try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try (lines.joined(separator: "\n") + "\n").data(using: .utf8)!.write(to: transcript)
+        let cache = root.appendingPathComponent("cache")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        if let metadataJSON {
+            try metadataJSON.data(using: .utf8)!
+                .write(to: cache.appendingPathComponent("conversation_metadata.json"))
+        }
+        return (brain, cache)
+    }
+
+    func tokenLine(step: Int, input: Int, output: Int, cache: Int = 0, model: String?,
+                   ts: String = "2026-11-10T08:53:14Z") -> String {
+        var parts = ["\"step_index\":\(step)", "\"source\":\"MODEL\"", "\"type\":\"PLANNER_RESPONSE\"",
+                     "\"status\":\"DONE\"", "\"created_at\":\"\(ts)\"",
+                     "\"input_tokens\":\(input)", "\"cache_read_tokens\":\(cache)",
+                     "\"output_tokens\":\(output)", "\"content\":\"synthetic\""]
+        if let model { parts.append("\"model\":\"\(model)\"") }
+        return "{\(parts.joined(separator: ","))}"
+    }
+
+    func testParsesTokensModelAndProject() throws {
+        let metadata = """
+        {"conversations":{\"\(brainUUID)\":{\"summary\":{\"WorkspaceURIs\":[\"file://\(projectPath)\"]}}}}
+        """
+        let lines = [
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"\(sentinel)\"}",
+            tokenLine(step: 1, input: 100, output: 20, cache: 5, model: "gemini-3.8-flash-medium"),
+            tokenLine(step: 2, input: 200, output: 30, cache: 0, model: nil),
+        ]
+        let (brain, cache) = try writeBrain(lines: lines, metadataJSON: metadata)
+        let adapter = AgyAdapter(brainRoots: [brain],
+                                 conversationMetadataURLs: [cache.appendingPathComponent("conversation_metadata.json")],
+                                 quotaFetcher: { nil })
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+
+        XCTAssertEqual(result.events.count, 2)
+        XCTAssertEqual(result.events[0].id, "ag:\(brainUUID):1")
+        XCTAssertEqual(result.events[0].tokens.input, 100)
+        XCTAssertEqual(result.events[0].tokens.output, 20)
+        XCTAssertEqual(result.events[0].tokens.cacheRead, 5)
+        XCTAssertEqual(result.events[1].tokens.cacheRead, 0)
+        XCTAssertEqual(result.events[0].modelId, "gemini-3.8-flash-medium")
+        XCTAssertEqual(result.events[0].projectId, projectPath)
+        XCTAssertEqual(result.events[0].projectName, "agy-demo")
+        XCTAssertEqual(result.events[0].providerId, "antigravity")
+        XCTAssertEqual(result.events[1].modelId, "gemini-3.8-flash-medium", "model carries across turns")
+        XCTAssertEqual(result.rateLimits.count, 0)
+    }
+
+    func testSkipsZeroTokenLines() throws {
+        let lines = [tokenLine(step: 1, input: 0, output: 0, cache: 0, model: "gemini-3.8-flash-medium")]
+        let (brain, cache) = try writeBrain(lines: lines, metadataJSON: nil)
+        let adapter = AgyAdapter(brainRoots: [brain],
+                                 conversationMetadataURLs: [cache.appendingPathComponent("conversation_metadata.json")],
+                                 quotaFetcher: { nil })
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertTrue(result.events.isEmpty)
+    }
+
+    func testIncrementalEmitsOnlyNewLines() throws {
+        let (brain, cache) = try writeBrain(lines: [tokenLine(step: 1, input: 50, output: 10, model: "m")],
+                                            metadataJSON: nil)
+        let adapter = AgyAdapter(brainRoots: [brain],
+                                 conversationMetadataURLs: [cache.appendingPathComponent("conversation_metadata.json")],
+                                 quotaFetcher: { nil })
+        let (r1, s1) = try adapter.refreshUsage(state: ScanState())
+        let (r2, _) = try adapter.refreshUsage(state: s1)
+        XCTAssertEqual(r1.events.count, 1)
+        XCTAssertTrue(r2.events.isEmpty)
+    }
+
+    func testPrivacySentinelNeverLeaks() throws {
+        let lines = [
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"\(sentinel)\"}",
+            tokenLine(step: 1, input: 10, output: 1, model: nil),
+        ]
+        let (brain, cache) = try writeBrain(lines: lines, metadataJSON: nil)
+        let adapter = AgyAdapter(brainRoots: [brain],
+                                 conversationMetadataURLs: [cache.appendingPathComponent("conversation_metadata.json")],
+                                 quotaFetcher: { nil })
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        let blob = try JSONEncoder().encode(result.events)
+        XCTAssertFalse(String(data: blob, encoding: .utf8)!.contains(sentinel))
+    }
+
+    func testAvailabilityFollowsRootExistence() {
+        XCTAssertFalse(AgyAdapter(brainRoots: [], conversationMetadataURLs: []).detectAvailability().available)
+    }
+
+    func testOfficialQuotaFetchOptIn() throws {
+        var fetchCalled = false
+        let adapter = AgyAdapter(brainRoots: [], conversationMetadataURLs: [],
+                                 enableOfficialQuotaFetch: false,
+                                 quotaFetcher: { fetchCalled = true; return nil })
+        let (off, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertFalse(fetchCalled)
+        XCTAssertTrue(off.rateLimits.isEmpty)
+        XCTAssertNil(off.antigravityQuota)
+
+        fetchCalled = false
+        let on = AgyAdapter(brainRoots: [], conversationMetadataURLs: [],
+                            enableOfficialQuotaFetch: true,
+                            quotaFetcher: { fetchCalled = true; return nil })
+        _ = try on.refreshUsage(state: ScanState())
+        XCTAssertTrue(fetchCalled)
+    }
+
+    func testListsTranscriptsUnderHiddenSystemGenerated() throws {
+        let lines = [tokenLine(step: 1, input: 42, output: 7, model: "gemini-3.8-flash-medium")]
+        let (brain, _) = try writeBrain(lines: lines, metadataJSON: nil)
+        let listing = LogFiles.list(root: brain, pathExtension: "jsonl", includeHidden: false)
+        XCTAssertTrue(listing.isEmpty, "default list must skip .system_generated")
+        let withHidden = LogFiles.list(root: brain, pathExtension: "jsonl", includeHidden: true)
+        XCTAssertEqual(withHidden.count, 1)
+        XCTAssertTrue(AgyAdapter.isTranscriptLog(withHidden[0].url))
+    }
+
+    func testCacheReadTokensUseDeltasNotCumulativeSum() throws {
+        let lines = [
+            tokenLine(step: 1, input: 10, output: 1, cache: 1000, model: "m"),
+            tokenLine(step: 3, input: 10, output: 1, cache: 2500, model: "m"),
+            tokenLine(step: 5, input: 10, output: 1, cache: 4000, model: "m"),
+        ]
+        let (brain, cache) = try writeBrain(lines: lines, metadataJSON: nil)
+        let adapter = AgyAdapter(brainRoots: [brain],
+                                 conversationMetadataURLs: [cache.appendingPathComponent("conversation_metadata.json")],
+                                 quotaFetcher: { nil })
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(result.events.map(\.tokens.cacheRead), [1000, 1500, 1500])
+        XCTAssertEqual(result.events.map(\.tokens.cacheRead).reduce(0, +), 4000)
+    }
+
+    func testIgnoresChunkTranscripts() throws {
+        let root = makeTempDir()
+        let brain = root.appendingPathComponent("brain")
+        let chunk = brain.appendingPathComponent(brainUUID)
+            .appendingPathComponent(".system_generated/logs/chunks/transcript/00000000.jsonl")
+        try FileManager.default.createDirectory(at: chunk.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try tokenLine(step: 1, input: 999, output: 1, model: nil).data(using: .utf8)!.write(to: chunk)
+        let adapter = AgyAdapter(brainRoots: [brain], conversationMetadataURLs: [], quotaFetcher: { nil })
+        let (result, _) = try adapter.refreshUsage(state: ScanState())
+        XCTAssertTrue(result.events.isEmpty)
+    }
+}
+
+// MARK: - fmtUSD(千分位金
 
 final class FmtUSDTests: XCTestCase {
     /// 千分位契約(R3):分隔符固定 ,/.,不隨 locale 漂移;decimals 參數化。
@@ -2998,7 +3337,7 @@ final class PercentSharesTests: XCTestCase {
             title: "T", period: period, generatedAt: period.end, timezoneName: "UTC",
             totals: TokenBreakdown(input: 600), cost: CostResult(knownUSD: 0.6),
             byProvider: [], limitStates: [], projects: projects, models: [],
-            buckets: [], pricingRows: [], unknownModels: [], dataQuality: [], petSummary: nil)
+            buckets: [], pricingRows: [], unknownModels: [], dataQuality: [])
         let html = ReportGenerator.generateHTML(data)
         // 獨立捨入是 6 列全 16.7%(和 100.2);配額 + 平手一致化(xcheck r2)為
         // 6 列全 16.6%(和 99.6 ≤ 100,同值同標)。
@@ -3050,7 +3389,7 @@ final class AggregationCacheTests: XCTestCase {
         let box = EventBox()
         box.events = [mkEvent("e1", date("2026-02-01T10:00:00Z"), tokens: 100)]
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
@@ -3085,7 +3424,7 @@ final class AggregationCacheTests: XCTestCase {
         let box = EventBox()
         box.events = [mkEvent("e1", date("2026-02-01T10:00:00Z"), tokens: 100)]   // project "/p/a", model "m"
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
@@ -3113,7 +3452,7 @@ final class AggregationCacheTests: XCTestCase {
         let now = Date()
         box.events = [mkEvent("e1", now.addingTimeInterval(-7200), tokens: 100)]
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
@@ -3139,7 +3478,7 @@ final class AggregationCacheTests: XCTestCase {
         box.events = [mkEvent("past", t10.addingTimeInterval(-3600), tokens: 100),
                       mkEvent("skewed", t10.addingTimeInterval(1800), tokens: 50)]   // 10:30
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
@@ -3174,10 +3513,11 @@ final class AggregationCacheTests: XCTestCase {
         box.events = [mkEvent("oldA", oldA, tokens: 1), mkEvent("oldB", oldB, tokens: 1),
                       mkEvent("new", t0.addingTimeInterval(-60), tokens: 1)]
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [mock])
-        runRefresh(coord)   // 恰一次:compaction 檢查先於 adapter 掃描,故三筆皆物理留存、無 compact
+        runRefresh(coord)
+        openLedger(dir).add(box.events)   // directly: a refresh does not store expired events
         let q1 = trends(coord, days: 30, now: t0)
         XCTAssertEqual(q1.streak.longest, 2, "t0:oldA/oldB 皆 retained,連續兩日")
         // 前進 1h:cutoff 嚴格越過 oldA;revision/newest/day/tz 全未變 —— 快取必須 miss
@@ -3206,7 +3546,7 @@ final class AggregationCacheTests: XCTestCase {
         box.events = [mkEvent("a", a, tokens: 1), mkEvent("b", b, tokens: 1),
                       mkEvent("new", t0.addingTimeInterval(-60), tokens: 1)]
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
@@ -3233,13 +3573,14 @@ final class AggregationCacheTests: XCTestCase {
         box.events = [mkEvent("at", cutoff0, tokens: 1), mkEvent("b", b, tokens: 1),
                       mkEvent("new", t0.addingTimeInterval(-60), tokens: 1)]
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
         settings.retentionDays = 92
         let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [mock])
         runRefresh(coord)
+        openLedger(dir).add(box.events)   // directly: a refresh does not store expired events
         XCTAssertEqual(trends(coord, days: 30, now: t0).streak.longest, 2, "== cutoff 屬 retained")
         XCTAssertEqual(recomputeCount(coord), 1)
         XCTAssertEqual(trends(coord, days: 30, now: t0).streak.longest, 2)
@@ -3262,13 +3603,14 @@ final class AggregationCacheTests: XCTestCase {
         box.events = [mkEvent("a", a, tokens: 1), mkEvent("b", b, tokens: 1),
                       mkEvent("new", t0.addingTimeInterval(-60), tokens: 1)]
         let mock = MockAdapter("mock") { state in
-            (AdapterRefreshResult(events: box.events, completeness: .complete), state)
+            (AdapterRefreshResult(events: box.events), state)
         }
         var settings = CoreSettings()
         settings.enabledProviders = ["mock"]
         settings.retentionDays = 5
         let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [mock])
-        runRefresh(coord)   // 恰一次:refresh 的 compaction 檢查先於掃描 ⇒ a/b 物理留存(過期未壓縮)
+        runRefresh(coord)
+        openLedger(dir).add(box.events)   // directly: a refresh does not store expired events
         XCTAssertEqual(trends(coord, days: 30, now: t0).streak.longest, 1, "X=5d:a/b 過期,只剩 new")
         settings.retentionDays = 3650
         let sem = DispatchSemaphore(value: 0)

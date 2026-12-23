@@ -39,8 +39,11 @@ EOF
         printf '    <key>AIPetUsageReleaseTag</key><string>%s</string>\n' "$RELEASE_TAG"
     fi
     cat <<'EOF'
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
+    <key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><string>1</string></dict>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>Local-first. Your usage data never leaves this Mac.</string>
 </dict>

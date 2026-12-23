@@ -2,7 +2,7 @@
 
 This document lists exactly which local files the app reads, what is extracted, and why. It is the source of truth for the in-app "Providers" and "Data & Privacy" settings copy.
 
-Everything is read-only. Your usage data is never uploaded — no telemetry, no account login. Two optional network calls exist, each opt-in and off by default, and neither sends usage data: a GitHub version check for app updates (Settings → General), and an OpenRouter credit-balance check (Settings → Providers; see "OpenRouter credits" below).
+Everything is read-only. Your usage data is never uploaded — no telemetry, no account login. The app itself makes four kinds of optional network check, and none sends usage data: the GitHub update check (automatic checking is off by default; you can also check manually at any time — Settings → General), and the OpenRouter credits, Grok quota and Cursor plan-usage checks (opt-in, off by default — Settings → Providers). Separately, the app starts local command-line helpers that may contact their own services: the Codex CLI's `codex app-server` (when Codex is enabled — the default — and the Codex CLI is installed), `claude /usage` in a hidden terminal (when Claude Code is enabled — the default — and its limit reading is stale), and, only if you turn them on, `colab usage` and `agy -p /usage`. The full per-integration boundary is in `docs/DATA_BOUNDARY.md`.
 
 ## Codex (`providerId: codex`)
 
@@ -21,6 +21,8 @@ Everything is read-only. Your usage data is never uploaded — no telemetry, no 
 | `event_msg` / `token_count` | `info.total_token_usage` (input, cached_input, output), `rate_limits.primary/secondary` (`used_percent`, `window_minutes`, `resets_at` / `resets_in_seconds`), `plan_type`, line `timestamp` | token ledger events (per-turn deltas of cumulative totals) and official 5-hour / weekly limit readings |
 
 **Not read**: prompts, assistant messages, tool call payloads, `history.jsonl`, auth files.
+
+**Official limits via the local helper.** When the Codex provider is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local helper (`codex app-server`) at most about once a minute to read your official Codex rate limits. From its reply the app keeps only the 5-hour and weekly limit percentages, the window lengths that tell those two apart, their reset times, and a sanitized plan label, stored with your other limit readings. The helper is a program from your installed Codex CLI, not part of this app; this document does not describe the helper's own behavior. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes.
 
 **Narrow decode (privacy boundary).** Each matching line is parsed through a **narrow decoder** that
 declares only the fields listed above. Undeclared fields — `session_meta`'s `base_instructions`, a
@@ -50,16 +52,9 @@ Deduplication key is `message.id + requestId` (streaming rewrites the same messa
 declares only the metadata and usage fields listed above (`message.id`/`message.model`/`message.usage`,
 `requestId`, `cwd`, `timestamp`, `uuid`). Prompts, assistant/tool message content, attachments, and
 file-history snapshots are **not decoded into retained objects, written to the ledger, or included in
-reports/diagnostics.**
+reports.**
 
-**Official Claude Code limits (preferred source).** Claude Code feeds its statusline command a JSON payload that includes `rate_limits` — the official `five_hour` / `seven_day` `used_percentage` and `resets_at` (unix). Any statusline hook that saves this payload to disk gives the app provider-reported limits (confidence: high), exactly like Codex. The adapter checks:
-
-- `~/Library/Application Support/AIPetUsage/claude-statusline.json` — written by this repo's own hook, `Scripts/claude-statusline-hook.sh` (install via `settings.json → statusLine`; see the README's "Claude Code official limits" section). The hook persists a **frozen allowlist only**: `{"schema_version":1,"captured_at":"<UTC ISO8601>","model":{"id","display_name"},"rate_limits":{"five_hour":{"used_percentage","resets_at"},"seven_day":{…}}}` — everything else in the payload (session id, transcript path, cwd, unknown fields at any level) is discarded, and a payload without a usable window never overwrites the last good file (staleness decays via mtime, below). Users with an existing custom statusline keep it intact via wrapper mode (`--wrap /path/to/their-command`): the hook lands the same file, then forwards the original stdin/stdout/stderr/exit code to their command untouched.
-- `~/.claude/usage-status.json` — the same payload as saved by other statusline tools
-
-When several statusline files exist, the 5-hour and weekly windows are each taken from the file with the freshest `mtime` that carries that window, and each window keeps its own source file's observation time (a stale file can never borrow freshness from an active one).
-
-**Fallback estimation.** Without a statusline payload, session logs contain only token counts, so the app estimates the 5-hour window with the standard block rule (first event floors to the hour, window = start + 5h) and shows a percent only when the user sets a token budget in Settings → Limits. Weekly is a rolling 7-day sum. Estimated values are always labelled `estimated`.
+**Claude Code limits.** Session logs carry no limits, so the app asks the CLI: when the newest reading is at least 5 minutes old it runs `claude /usage` in a hidden terminal (at most every 5 minutes) and saves the percentages and reset times it prints to `claude-usage-probe.json` in the app's data folder. That file is the only source of Claude limits. It holds the 5-hour and weekly windows and any per-model weekly window (e.g. **Fable weekly**), each with the time it was read. See `docs/DATA_BOUNDARY.md`, "Local helpers". When a window has no usable reading its percentage is blank; the app does not estimate one from token counts.
 
 ## Grok Code (`providerId: grok-code`)
 
@@ -79,13 +74,77 @@ When several statusline files exist, the 5-hour and weekly windows are each take
 
 The session-folder name is the URL-encoded project path and is decoded to attribute usage to a project. Message contents (`params.update`) are never decoded — each line is read through a narrow parser that only sees the token counter and its metadata.
 
-**Also read**: the tail (last ≤2 MiB) of `logs/unified.jsonl`, only to extract the subscription tier label (`subscriptionTier`, e.g. "SuperGrok") from billing lines through a narrow decoder — no other log content is parsed or retained. (Billing lines are written on CLI startup and can sit ~1 MB deep under heavy use; once seen, the label persists even when later tails miss it.)
+**Also read**: the tail (last ≤2 MiB) of `logs/unified.jsonl`, to extract `subscriptionTier` and weekly `creditUsagePercent` (plus `billingPeriodEnd` / `currentPeriod.end` when present) from billing lines through a narrow decoder — no other log content is parsed or retained. (Billing lines are written on CLI startup and can sit ~1 MB deep under heavy use; once seen, values persist even when later tails miss them.)
 
 **Not read**: prompts, assistant/message contents, tool call payloads, `events.jsonl`, search indexes, other log content, auth/credential files.
 
-**Token figures are estimates that undercount.** Grok's local log exposes only a cumulative, context-size-like token counter per session, and it even regresses after context compaction (a later line reports a smaller value). The ledger event for each turn is the positive growth of that counter since the previous turn; on a regression the baseline is reset and no negative event is produced. Because the counter tracks context size rather than billed input/output, these figures **undercount actual billed usage** and have no input/output/cache split (all growth is recorded as input, confidence: estimated). **Grok exposes no usage limits locally, so no usage percent is provided.**
+**Token figures are estimates that undercount.** Grok's local log exposes only a cumulative, context-size-like token counter per session, and it even regresses after context compaction (a later line reports a smaller value). The ledger event for each turn is the positive growth of that counter since the previous turn; on a regression the baseline is reset and no negative event is produced. Because the counter tracks context size rather than billed input/output, these figures **undercount actual billed usage** and have no input/output/cache split (all growth is recorded as input, confidence: estimated). **Weekly subscription usage %** comes from `creditUsagePercent` in unified.jsonl (official Grok CLI billing snapshot), not from token activity. Optional Settings → Providers → Grok credit usage can refresh the same field from `GET /v1/billing?format=credits`; while it is on, that reply's % and billing-period end drive the Grok weekly meter and, rounded, the desktop widget's `widget-snapshot.json`.
 
 **Pricing: curated entries only, and costs are lower-bound estimates.** Auto-generated price entries are ignored for Grok (a price list refresh can never silently start pricing rough token estimates). Grok models are priced only through deliberate, source-verified curated entries or a user price override — currently `grok-4.5` ($2/$6, cache read $0.50, verified against docs.x.ai and OpenRouter 2026-07-11). Because the underlying token counts undercount billed usage, grok costs are **lower-bound estimates**, not invoices. Models without a verifiable public price (e.g. `grok-composer-2.5-fast`) stay unpriced and appear as "unknown model" rows.
+
+## Antigravity / agy CLI (`providerId: antigravity`; off by default)
+
+Antigravity does **not** write model quota or rate-limit percentages to disk (those live server-side). This app therefore shows **local token totals only** (from transcripts), not subscription % rings.
+
+**How on-disk layout maps to this repo**
+
+| Location (typical) | Used by AI Pet Usage? |
+|---|---|
+| `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` | **Yes** — per-turn `input_tokens` / `output_tokens` / `cache_read_tokens` |
+| `~/.gemini/antigravity-cli/cache/conversation_metadata.json` | **Yes** — workspace path for project attribution |
+| `~/.gemini/antigravity-cli/conversation_summaries.db` | **No** — search/metadata; no stable token ledger in the schema we rely on |
+| `~/.gemini/antigravity-cli/conversations/` | **No** |
+| `~/.gemini/antigravity-cli/antigravity_state.pbtxt` (and similar state blobs) | **No** |
+| Parallel tree `~/.gemini/antigravity/` (IDE) | **No** — same kinds of files, but the **agy CLI** home is `antigravity-cli` |
+| `~/Library/Application Support/Antigravity/` (Electron app) | **No** — different product surface; not the agy brain path |
+
+**Paths read**
+
+- `~/.gemini/antigravity-cli/brain/<conversation-uuid>/.system_generated/logs/transcript.jsonl`
+- `~/.gemini/antigravity-cli/cache/conversation_metadata.json` — conversation id → first `summary.WorkspaceURIs` entry only (`file://` workspace path for project attribution)
+
+Chunked transcript files under `logs/chunks/` are ignored.
+
+**Lines consumed**
+
+| line | fields extracted | purpose |
+|---|---|---|
+| model lines with `input_tokens` | `step_index`, `created_at`, `input_tokens`, `cache_read_tokens`, `output_tokens`, optional `model` | one ledger event per turn; `input`/`output` as reported; `cache_read_tokens` is **cumulative in the file** → stored as **positive deltas** (reset on compaction regression) |
+
+**Not read**: `content`, `thinking`, `tool_calls`, credentials, `conversation_summaries.db`, IDE-side `~/.gemini/antigravity/`, Electron Application Support trees, or other caches.
+
+**Narrow decode (privacy boundary).** Each matching line is parsed through a **narrow decoder** that declares only the fields listed above. Prompts, thinking, and tool payloads are **not decoded into retained objects, written to the ledger, or included in reports/diagnostics.**
+
+Token counts are **per-turn totals as recorded in the transcript** (confidence: high for shape; pricing uses the `antigravity` / Google model registry).
+
+**Official quota (two buckets, like the Antigravity Usage panel):** opt-in only — Settings → **Providers → Antigravity**, **Show plan usage % (agy /usage)** (default **off**). When on and Antigravity is enabled, refreshes run `agy -p "/usage" --output-format json` (at most every 5 minutes) if the `agy` binary is on `PATH`, parsing `remaining_fraction` / `reset_time` for **Gemini Models** (5h + weekly; includes Gemini 4 Argon and sibling Gemini tiers) and **Claude and GPT models** (5h + weekly). Older agy builds also returned a separate **Gemini 4 Argon** group; the app still renders that row when present in a cached `antigravity-quota.json`. That call uses your existing CLI login and may open agy OAuth if the session expired; nothing is stored besides the parsed percentages and reset times — in `antigravity-quota.json`, with your other limit readings (the Gemini Models window), and in the widget's `widget-snapshot.json`. Menu-bar rings use the **Gemini Models** 5h window; the Today card lists both groups.
+
+Enable the provider in Settings → Providers (off by default, like OpenCode). Token totals need only **Enabled**; **Show plan usage %** is on the same Antigravity section.
+
+## Cursor IDE (`providerId: cursor-ide`; on by default)
+
+**Paths read**
+
+- `~/Library/Application Support/Cursor/logs/**/anysphere.cursor-always-local/Cursor Structured Logs*.log` (classic extension-host logs)
+- `~/.grok/agent-host-daemon/daemon.log` (Molten / Cursor 3.33+ agent host; same token-ring lines with `meta={…}` instead of JSON)
+- Overrides: `CURSOR_LOGS` for structured-log root; `CURSOR_AGENT_HOST_LOG` for the Molten daemon log file path.
+
+Both sources are read and counted as they are; there is no cross-source dedupe. Cursor's classic structured logs stopped when the Molten `daemon.log` started (no overlapping requests were observed), and a token-count fingerprint cannot tell a duplicate from two real requests with the same counts. If a Cursor build ever wrote the same request to both logs, it would be counted twice.
+
+**Lines consumed**
+
+| line `message` | fields extracted | purpose |
+|---|---|---|
+| `cursor_agent_exec.startup.workspace_paths` | `metadata.workspacePaths` (JSON array string) | workspace → project attribution (first path only) |
+| `Setting token details for client token ring` | log timestamp prefix, `metadata.modelName`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` | one ledger event per line (one model request) |
+
+**Not read**: `~/.cursor/chats/**/store.db`, agent transcript JSONL (message bodies), other `globalStorage` / Keychain credentials except as below, network calls (except opt-in quota).
+
+**Narrow decode (privacy boundary).** Each matching line is parsed through a **narrow decoder** that declares only the fields listed above. Prompts, diffs, and chat content are **not decoded into retained objects, written to the ledger, or included in reports/diagnostics.**
+
+Token counts are **provider-reported per API round** (confidence: high for shape). Each `Setting token details for client token ring` line is **one model request** — `usedTokens` = input + output against the model's context window (`maxTokens`) — so each line becomes one event. `inputTokens` is the whole prompt including cached tokens, so the ledger records uncached input = `inputTokens` − `cacheReadTokens` − `cacheWriteTokens` (never below 0), plus output, cache read and cache write as reported. Structured-log event ids are `cu:<file stem>:<line time>:<byte offset>` and never depend on scan state, so a re-read after lost scan state reproduces the ids the ledger holds. Cursor rotates a log at about 5 MB (`X.log` becomes `X.1.log`): the rotation number is left out of the stem and a new file at a known path (new inode) is read from the start, so each request is counted once. Molten event ids include the line's timestamp, so a truncated or rotated `daemon.log` does not reuse an id the ledger already holds unless a new line has the same millisecond timestamp at the same byte offset; a replaced `daemon.log` (new inode) is read from the start. Molten lines carry no workspace path, so Molten usage has no project attribution. Cursor does **not** expose subscription usage-percent in these logs — local token totals never appear as a 0–100% ring (no fake “100%” at heavy use).
+
+**Official plan usage (opt-in):** Providers → **Cursor** → **Show plan usage % (Cursor dashboard)** — one-time **Allow (api2.cursor.sh)** consent; the consent sheet only checks bearer *files*, not env or `state.vscdb`. After Allow, the app resolves the full token chain and fetches immediately. The app **never uses Keychain**. Token order: (1) optional bearer file (default `~/Library/Application Support/AIPetUsage/cursor-dashboard-bearer.txt`, or Settings path / `CURSOR_DASHBOARD_BEARER_FILE`), (2) env `CURSOR_ACCESS_TOKEN`, (3) **plaintext** `cursorAuth/accessToken` from read-only `state.vscdb` (allowlisted `ItemTable` query; busy → ephemeral copy). Encrypted `cursor-safe-storage:v1:` rows are ignored. For accurate % on current Cursor, paste a fresh dashboard JWT into the bearer file yourself (the app does not read Keychain). When a usable JWT is present, it POSTs to `https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` about every 15 minutes (and on manual Refresh). Parsed: `planUsage.autoPercentUsed` (**Cursor models**), `planUsage.apiPercentUsed` (**Other models**), `billingCycleEnd`. JWT is sent only to `api2.cursor.sh` over HTTPS; never logged or persisted by the app (apart from the temporary `state.vscdb` copy above, deleted after the read). The two percentages and their reset time are also written, rounded, to the widget's `widget-snapshot.json`. Menu bar / pet chrome can show two monthly meters when the toggle is on.
 
 ## OpenCode (`providerId: opencode`; off by default)
 
@@ -144,10 +203,31 @@ will honestly show unknown-model rows for models it cannot price). Accepted valu
 "opencode-reported (models.dev rates, est.)" — always **estimated**, never an invoice. OpenCode
 exposes no usage limits locally, so **no usage percent is shown** (same posture as Grok).
 
+## Colab credits (optional, off by default; not a provider adapter)
+
+For people who use the **google-colab-cli** (`colab`) and want compute-unit balance in the menu bar. **Opt-in**
+(Settings → Providers), default **off**; no token ledger, rate-limit readings, or reports.
+
+**What the app does (only while enabled)**
+
+- Resolves `colab` on `PATH` (`~/.local/bin/colab`, Homebrew paths).
+- Does **not** read OAuth material. Current `google-colab-cli` stores tokens in the macOS Keychain
+  (`google-colab-cli`); older installs may still use `~/.config/colab-cli/token.json`. This app only spawns
+  `colab usage` — the CLI loads credentials itself.
+- Spawns `colab usage` (read-only; the CLI performs HTTPS to Google). Parses three lines from stdout:
+  `Current balance`, `Usage rate`, `Active assignments`. Stderr is read (up to 64 KiB) only to tell a login problem from a network one, and is never shown or stored; output over 64 KiB is refused.
+- Polls about every 15 minutes, once on enable, and on manual Refresh. Balance, burn rate, and active VM
+  count stay in memory, except that the balance and hourly rate shown on the desktop widget are also written
+  to `widget-snapshot.json`; disabling the toggle clears the in-memory values.
+
+**Honesty**
+
+- Values are **provider-reported** via the Colab CLI (confidence: high for shape). Errors use a closed
+  vocabulary (`not signed in — run colab once`, `colab CLI not found`, etc.) — never raw stderr.
+
 ## OpenRouter credits (optional, off by default; not a provider adapter)
 
-For people who run **opencode** on OpenRouter prepaid credits. This is the app's second (and last)
-network feature; it is **opt-in** (Settings → Providers), default **off**, and lives entirely outside the
+For people who run **opencode** on OpenRouter prepaid credits. This is one of the app's optional network checks (see `DATA_BOUNDARY.md`); it is **opt-in** (Settings → Providers), default **off**, and lives entirely outside the
 adapter layer — it produces no usage events, no rate-limit readings, and never feeds the rings, moods,
 notifications, reports, or the CLI.
 
@@ -173,7 +253,7 @@ notifications, reports, or the CLI.
 
 **What is shown, and how honestly**
 
-- The dropdown panel row and pet-bubble lines show the **derived** remaining balance
+- The dropdown panel row shows the **derived** remaining balance
   (`total_credits − total_usage`) with its age. It is presented as *calculated from OpenRouter-reported
   totals* — the app never labels the derived number "official". Overspend shows as a real negative
   ("over by $0.12"), never a fake `$0.00`; an account with no prepaid credits shows a fixed
@@ -182,7 +262,7 @@ notifications, reports, or the CLI.
   expire) clears the balance entirely. All error text comes from a **closed vocabulary** — raw error or
   response text is never rendered.
 - **Nothing is persisted**: the snapshot lives in memory only; disabling the toggle (or quitting) discards
-  it. Credit figures never appear in HTML reports, `aipet diag`, the CLI, or any export.
+  it. Credit figures never appear in HTML reports, the CLI, or any export.
 
 ## Limit calculation policy
 
@@ -190,9 +270,10 @@ Policy:
 
 - Provider-wide aggregates win over any single terminal panel.
 - Within one active window, a usage percent never goes **down** because an older/stale source event appeared. A single newer-but-lower reading does not lower it either.
-- **Temporal mutation authority (#49 I2, 2026-08-13 — supersedes the earlier unconditional same-window max).** Once a window has a committed observation at time `T`, any observation with `observedAt <= T` (equal included — no max tie-break) cannot mutate the committed value in any direction. Timestamps are the single mutation authority; this is what makes replay after a crash/watermark loss idempotent (no re-raised values, no duplicate threshold transitions). An explicit **Full Reindex** is the rebuild authorization and is exempt.
-- A percent may drop only through three channels: (a) the window rolls over (resets_at changes); (b) an explicit **Full Reindex**; or (c) **two consecutive newer official readings** — strictly increasing observation times, each more than 0.5pt below the stored value (e.g. after a plan upgrade or a backend recompute). Channels (b) and (c) are labelled `corrected` in the UI, reports, and CLI for 24 hours after the correction, then the label clears on its own.
-- Expired windows (resets_at in the past) display as recovered (0%, confidence `estimated`) until fresh data arrives.
+- **Temporal mutation authority (#49 I2, 2026-08-13 — supersedes the earlier unconditional same-window max).** Once a window has a committed observation at time `T`, any observation with `observedAt <= T` (equal included — no max tie-break) cannot mutate the committed value in any direction. Timestamps are the single mutation authority; this is what makes replay after a crash/watermark loss idempotent (no re-raised values, no duplicate threshold transitions). The first scan of a provider, before any value has been shown, is exempt.
+- A percent may drop only through two channels: (a) the window rolls over (resets_at changes); or (b) **two consecutive newer official readings** — strictly increasing observation times, each more than 0.5pt below the stored value (e.g. after a plan upgrade or a backend recompute). Channel (b) is labelled `corrected` in the UI, reports, and CLI for 24 hours after the correction, then the label clears on its own.
+- Expired windows (resets_at in the past) display as recovered (0%, confidence `estimated`) until fresh data arrives — **except the Claude Code 5-hour window**: once its `resets_at` has passed (or, with no `resets_at`, once the reading is older than 5 hours) the official value is treated as unusable and the 5-hour % shows as unknown. The ledger cannot see usage that shares the same quota outside Claude Code's JSONL logs, so "recovered 0%" would be invented.
+- Claude Code readings are timed by their `captured_at` (file mtime only as a fallback). Weekly and model-scoped (e.g. Fable) values older than 30 minutes keep their value but are labelled with their age ("as of 10h ago").
 
 ## Local storage
 
@@ -200,28 +281,27 @@ Most app-owned data lives in `~/Library/Application Support/AIPetUsage/`:
 
 | file | content |
 |---|---|
-| `ledger.jsonl` | normalized usage events (append-only; 92-day retention compaction) |
-| `scan-state.json` | per-file read offsets + parse context for incremental scans |
-| `limits-state.json` | folded rate-limit windows (monotonic guard state) + plan/tier labels |
+| `usage.sqlite` (+ `-wal`, `-shm`) | normalized usage events (92-day retention); for each log file, how far it has been read plus parse context; and the folded rate-limit windows with plan/tier labels |
 | `pricing-overrides.json` | user model-price overrides (highest precedence) |
 | `settings.json` | app settings (`core` section is shared with the CLI) |
-| `pet-state.json` | fullness / XP / feeding state |
 | `refresh.lock` | flock file serializing app↔CLI write phases |
+| `opencode-anchors.json` | how much of OpenCode's running totals is already counted, and an event that is just being stored (`cumulative-anchors.json` is the copy an earlier version used) |
+| `ledger.jsonl`, `scan-state.json`, `limits-state.json` | left from earlier versions: the ledger and the limits are imported into `usage.sqlite` once and the logs are then read once from the start; none of these files is changed. Keep them to go back to an older version, or delete them |
+| `pet-state.json`, `claude-statusline.json`, `claude-statusline-hook.sh` | left from earlier versions, no longer read. Delete them once your `statusLine` setting no longer points to the script |
 
 **Local paths persist on disk (but are redacted in what you share).** A ledger event's `projectId` is the
 source's project identifier — when the source provides a local cwd, that is a **local path** — and each
-event also records its `sourcePath` (the log file it was read from). `scan-state.json` is keyed by the
-**full log-file paths** it has scanned and may hold parse context such as the last `cwd`. These are used
+event also records its `sourcePath` (the log file it was read from). The scan marks are keyed by the
+**full log-file paths** and may hold parse context such as the last `cwd`. These are used
 only for stable grouping / incremental resume. The UI and HTML reports display only **redacted project
-names** (basename), never the full path — but the raw `ledger.jsonl` / `scan-state.json` on disk do contain
-paths, so **sharing those files is not as safe as sharing an HTML report or `aipet diag`.**
+names** (basename), never the full path — but the raw `usage.sqlite` (and an old `ledger.jsonl` / `scan-state.json`) on disk do contain
+paths, so **sharing those files is not as safe as sharing an HTML report.**
 
 **Not all state is in that folder.** Update-check preferences (auto-check toggle, last-check time, skipped
 version) live in macOS **UserDefaults**; the optional scheduled export writes a **LaunchAgent** under
 `~/Library/LaunchAgents/` and reports to the folder you chose; launch-at-login is system-managed.
 
-**Resetting / deleting local data.** There is no one-click "erase everything" control today (Settings →
-Data & Privacy has **Full Reindex**, which *rebuilds* the ledger from your logs — it is not an erase). To
+**Resetting / deleting local data.** There is no one-click "erase everything" control today. To
 delete app data manually: **quit the app**, then remove `~/Library/Application Support/AIPetUsage/`.
 Caveats:
 - Deleting the folder also removes `settings.json`, so the app's own settings return to defaults — including
@@ -248,4 +328,4 @@ The report is a **sink-side fail-closed** artifact: project names are reduced to
 path-shaped or missing name is redacted, never emitted as a full path), and data-quality notes are emitted
 as **closed-vocabulary** messages (raw parser-error text is never rendered). Reports contain project
 **names**, aggregate token counts, costs, model IDs, limit percentages / reset times / confidence, activity
-timeline + streak, and an optional pet summary — but never full local paths, prompts, or message contents.
+and timeline + streak — but never full local paths, prompts, or message contents.

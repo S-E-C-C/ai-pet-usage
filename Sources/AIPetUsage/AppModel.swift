@@ -2,7 +2,6 @@ import Foundation
 import AppKit
 import Observation
 import UsageCore
-import PetCore
 
 // `RangePreset` / `RangeSelection`(分頁時間範圍選擇)自 Usage-M3 B 起住在 UsageCore(DashboardRange.swift):
 // Projects 與 Models 各持一份 `RangeSelection`,區間構造只有 `RangeSelection.interval(now:)` 一份實作。
@@ -15,11 +14,7 @@ final class AppModel {
     /// F17 信任層:各 provider local 源的健康狀態(Data Health 面板消費;refresh 後更新)。
     private(set) var sourceStatuses: [DataSourceStatus] = []
     private(set) var settings: AppSettings
-    private(set) var petState: PetStateData
-    private(set) var mood = MoodEngine.Result(mood: .idle, animationSpeed: 1, summary: "starting…", reason: "Starting up…")
-    private(set) var treatsAvailable = 0
     private(set) var refreshing = false
-    private(set) var reindexing = false
 
     // Projects 頁狀態(Usage-M3 B:區間選擇為值型別 `RangeSelection`;Projects 與 Models **各持一份**,互不共享)
     var projectsRange = RangeSelection()
@@ -39,27 +34,49 @@ final class AppModel {
     /// Dashboard 視窗是否開啟(DashboardRoot onAppear/onDisappear 維護)。
     /// 關閉時 refreshNow 不重算 Projects/Trends 聚合 —— FSEvents 高頻刷新下,
     /// 沒人看的 All-time 聚合是 CPU / RSS 高水位的主要來源(2026-08-08 效能修正)。
-    private(set) var dashboardWindowOpen = false
+    private var dashboardWindowOpen: Bool { openDashboards > 0 }
+    /// Counted, not a flag: after a font or colour change the rebuilt view appears before the old one disappears.
+    private var openDashboards = 0
+    /// 當前可見分頁(僅 onChange 更新 —— 不掛在 DashboardRoot.body 以免 RAM-P0 TabView 洩漏)。
+    private(set) var dashboardVisibleTab: DashboardTab = .today
+
+    /// Checker 回調補發 widget 前,須等首輪 dashboard 落地(避免 `.empty` 把 widget 刷白)。
+    private var widgetSnapshotPublishAllowed = false
 
     // 內部
     let coordinator: UsageCoordinator
     /// OpenRouter credits 監控(opt-in;獨立 15 分鐘節奏,刻意不掛 FSEvents 刷新風暴)。
     let orCredits = OpenRouterCreditsChecker()
+    let colabCredits = ColabCreditsChecker()
     let grokQuota = GrokQuotaChecker()
+    let cursorQuota = CursorQuotaChecker()
+
+    /// Plan % fetch runs only when Cursor is enabled and the user opts into dashboard quota under the same provider block.
+    var cursorPlanQuotaActive: Bool {
+        settings.core.enabledProviders.contains("cursor-ide")
+            && settings.cursorQuotaEnabled
+            && settings.cursorPlanQuotaNetworkConsentGiven
+    }
     private let settingsStore: SettingsStore
     private let dataDir: URL
-    /// monitor-only(低 RAM)模式下完全不建立;只在 full 模式第一次用到時載入。
-    private var feeding: FeedingEngine?
-    private var petPanel: PetPanelController?
     private var refreshLoop: Task<Void, Never>?
-    private var activeMinutesToday: Double = 0
     /// 設定推送到 coordinator 的序列化尾巴:每次推送先 await 前一個,保證按呼叫順序落地
     /// (fire-and-forget Task 不保證順序,舊 core 可能覆蓋新 core)。
     private var settingsPushTask: Task<Void, Never>?
     /// FSEvents 檔案監看:provider 記錄變更即 refresh(取代 45s 輪詢);nil = 未啟用/建立失敗。
     private var fileWatcher: FileWatcher?
-    /// refresh 進行中又有新變更 → 記錄待處理,跑完再補一次(coalesce 檔案事件突發)。
-    private var refreshPending = false
+    /// refresh 進行中又有新變更 → 記錄待處理的 provider,跑完再補一次(coalesce 檔案事件突發)。nil = 沒有。
+    private var pendingRefresh: RefreshScope?
+    /// Skipped because another process was refreshing; read with the next refresh.
+    private var missedRefresh: RefreshScope?
+    private enum RefreshScope {
+        case all, only(Set<String>)
+        func union(_ other: RefreshScope?) -> RefreshScope {
+            guard let other else { return self }
+            if case .only(let a) = self, case .only(let b) = other { return .only(a.union(b)) }
+            return .all
+        }
+    }
     /// 是否所有已啟用的 provider 都已監看到記錄目錄。false 時維持快速輪詢以儘快發現新目錄,
     /// 全部鎖定後才切到 300s 慢速 fallback。
     private var allProviderRootsWatched = false
@@ -71,22 +88,21 @@ final class AppModel {
     /// stop() 後 fence:進行中的背景抓取(Task.detached 不受父 cancel 影響)完成時,據此不得再
     /// setCodexOfficialReadings / refreshNow(避免 teardown 後復活一次刷新)。
     private var codexStopped = false
+    /// Claude `/usage` 探針(Claude 限額的唯一來源)。
+    /// 單流 + 5 分鐘最小間隔(含手動);只在所有 Claude 讀數都陳舊時才真的 spawn。
+    private var claudeProbeGate = CodexAppServerLimits.FetchGate(minInterval: ClaudeUsageProbe.minInterval)
+    private var claudeProbeHandle: ClaudeUsageProbe.ProbeHandle?
+    private var claudeProbeTask: Task<Void, Never>?
 
     init() {
         dataDir = AppPaths.dataDirectory()
         settingsStore = SettingsStore(dataDir: dataDir)
         settings = settingsStore.settings
-        coordinator = UsageCoordinator(dataDir: dataDir, settings: settingsStore.settings.core)
-        petState = PetStateData()
-    }
-
-    /// full 模式限定的餵食引擎存取(延遲建立並載回持久化狀態)。
-    private var feedingEngine: FeedingEngine {
-        if let feeding { return feeding }
-        let engine = FeedingEngine(stateURL: dataDir.appendingPathComponent("pet-state.json"))
-        feeding = engine
-        petState = engine.state
-        return engine
+        coordinator = UsageCoordinator(
+            dataDir: dataDir,
+            settings: settingsStore.settings.core,
+            adapters: UsageCoordinator.productionAdapters(
+                antigravityOfficialQuota: settingsStore.settings.antigravityQuotaEnabled))
     }
 
     // MARK: - 生命週期
@@ -94,8 +110,9 @@ final class AppModel {
     func start() {
         // 持久化的 Appearance 偏好在任何視窗/面板建立前先套到 NSApp(整 app 一體繼承)。
         applyAppearancePreference()
-        // EngineV2 flag 必須在 petPanel 建立前映射(PetPanelController.show() 據此掛 driver)。
-        EngineV2.isEnabled = settings.petEngineV2Enabled
+        applyFontStylePreference()
+        applyTextColorPreference()
+        bumpMenuBarChromePresentation()
         if LaunchAtLogin.available {
             let enabled = LaunchAtLogin.isEnabled
             if settings.launchAtLogin != enabled {
@@ -104,21 +121,38 @@ final class AppModel {
         }
         if settings.notificationsEnabled { Notifier.requestAuthorization() }
         orCredits.setEnabled(settings.openRouterCreditsEnabled)
+        let publishCheckerWidget = { [weak self] in
+            guard let self, self.widgetSnapshotPublishAllowed else { return }
+            self.publishWidgetSnapshot()
+        }
+        colabCredits.onDidUpdate = { [weak self] in
+            publishCheckerWidget()
+            self?.bumpMenuBarChromePresentation()
+        }
+        grokQuota.onDidUpdate = publishCheckerWidget
+        cursorQuota.onDidUpdate = publishCheckerWidget
+        colabCredits.setEnabled(settings.colabCreditsEnabled)
         grokQuota.killedAtVersion = (
             get: { [weak self] in self?.settings.grokQuotaKilledAtVersion },
             set: { [weak self] v in self?.updateSettings { $0.grokQuotaKilledAtVersion = v } })
         grokQuota.setEnabled(settings.grokQuotaEnabled, isUserAction: false)   // bootstrap ≠ 手動 re-enable(r3)
-        applyModeSideEffects()
+        cursorQuota.setBearerFilePath(settings.cursorQuotaBearerFilePath)
+        cursorQuota.setEnabled(cursorPlanQuotaActive)
+        if cursorPlanQuotaActive { cursorQuota.refreshNow() }
+        presentFirstRunWelcomeIfNeeded()
+        presentCursorPlanQuotaConsentRepairIfNeeded()
         observeAppearanceChanges()
         // 排程匯出:啟動時重套(修正 app 被移動後 plist 內失效的絕對路徑);僅 bundle 版有效。
         if ScheduledReportManager.available { applyScheduledExport() }
         // 初次刷新 → 啟動 FSEvents 檔案監看 → 慢速 fallback 迴圈(補漏事件 + 撿後來出現的目錄)。
         refreshLoop = Task { [weak self] in
+            await self?.showStoredNumbers()
             await self?.refreshNow()
             await self?.startFileWatching()
+            S1FootprintReporter.scheduleAfterInitialRefresh()
             while !Task.isCancelled {
                 // 慢速 fallback 只在「FSEvents 已鎖定至少一個 provider 記錄目錄」時採用;
-                // 只監看 statusline 父目錄(尚無 provider 目錄)時維持快速輪詢以儘快發現新目錄。
+                // 只監看探針落地檔的父目錄(尚無 provider 目錄)時維持快速輪詢以儘快發現新目錄。
                 let watching = (self?.fileWatcher?.isActive ?? false) && (self?.allProviderRootsWatched ?? false)
                 let poll = max(15, self?.settings.refreshIntervalSeconds ?? 45)
                 let delay = watching ? 300.0 : poll
@@ -135,11 +169,11 @@ final class AppModel {
         let plan = await coordinator.watchPlan()
         allProviderRootsWatched = plan.allEnabledRootsWatched
         if fileWatcher == nil {
-            fileWatcher = FileWatcher(debounce: 1.0) { [weak self] in
-                Task { @MainActor in await self?.refreshNow() }
+            fileWatcher = FileWatcher(debounce: 1.0) { [weak self] providers in
+                Task { @MainActor in await self?.refreshNow(only: providers) }
             }
         }
-        fileWatcher?.start(dirs: plan.dirs, triggers: plan.triggers)
+        fileWatcher?.start(plan)
     }
 
     /// 停止背景活動(app 終止時呼叫)。
@@ -151,8 +185,12 @@ final class AppModel {
         settingsPushTask?.cancel()
         codexStopped = true           // fence:in-flight 抓取完成後不得再 apply/refresh
         codexFetchTask?.cancel()      // Source B:停止背景抓取(ProcessTransport 以 bounded timeout + teardown 自清)
+        claudeProbeTask?.cancel()     // 同 codexStopped fence
+        claudeProbeHandle?.cancel()   // 同步 SIGKILL 探針整個程序群組(detached 擷取不吃 task 取消;quit 不留孤兒)
         orCredits.setEnabled(false)
+        colabCredits.setEnabled(false)
         grokQuota.setEnabled(false)   // r1 三鏡:stop 漏停 grok 會讓輪詢在 teardown 後殘留
+        cursorQuota.setEnabled(false)
     }
 
     /// 系統深/淺色切換時選單列徽章需重烤(NSImage 顏色是預先算好的)。
@@ -166,6 +204,44 @@ final class AppModel {
         }
     }
 
+    /// `fontStyleTick` 變更時儀表板/設定會重繪以套用 `Theme.FontScale`。
+    private(set) var fontStyleTick = 0
+    /// 文字顏色代次:只讓儀表板重建;設定頁不換 identity,拖 ColorPicker 時才不會被打斷。
+    private(set) var textColorTick = 0
+    /// Menu bar badge 烤圖代次(墨色 / label 設定);`MenuBarExtra` label 需顯式讀取才會重烤。
+    private(set) var menuBarChromeTick = 0
+
+    private func applyFontStylePreference() {
+        Theme.applyFontStyle(design: settings.fontDesign, size: settings.fontSize)
+        fontStyleTick &+= 1
+    }
+
+    private func applyTextColorPreference() {
+        Theme.applyTextColors(preference: settings.dashboardTextColor,
+                              primaryHex: settings.dashboardTextPrimaryHex,
+                              secondaryHex: settings.dashboardTextSecondaryHex)
+        textColorTick &+= 1
+    }
+
+    /// Badge 墨色 / 標籤樣式變更:強制選單列 label 重烤(`MenuBarExtra` 不會只因 `settings` 變就重繪)。
+    func bumpMenuBarChromePresentation() {
+        menuBarChromeTick &+= 1
+        appearanceTick &+= 1
+    }
+
+    func resolveMenuBarBadgeLabel(providerId: String, displayName: String?) -> String {
+        let brand = ProviderBrands.brand(for: providerId, displayName: displayName)
+        let styleDefault: String
+        switch settings.menuBarBadgeLabelStyle {
+        case .code: styleDefault = brand.code
+        case .short: styleDefault = brand.shortName
+        case .full: styleDefault = String(brand.displayName.prefix(14))
+        }
+        return MenuBadgeLabel.resolve(
+            override: settings.chromeBadgeLabelOverrides?[providerId],
+            default: styleDefault)
+    }
+
     /// 把 app 外觀偏好套到 NSApp —— 整 app 唯一一處指派,Dashboard / Settings / A1 hover panel /
     /// menu-bar panel / pet panel / NSSavePanel 全部繼承(`.system` → nil = 回到跟隨系統)。
     /// 隨後走**同一條** `appearanceTick` 重烤路徑:手動偏好變更與系統外觀通知只有一個 refresh authority。
@@ -177,9 +253,93 @@ final class AppModel {
     /// 使用者手動刷新(⌘R / Refresh 鈕專用):credits/grok 的 manual 語義**只**綁真
     /// 使用者動作 —— refreshNow() 也被啟動/輪詢/FSEvents 自動呼叫,在那裡冒用 manual
     /// 會 bypass 401/kill 門檻(r4 ultra;與 bootstrap≠manual 同構)。
+    /// One-time welcome: local-first by default; network only after explicit Provider opt-in + consent.
+    private func presentFirstRunWelcomeIfNeeded() {
+        guard !settings.usageMonitorWelcomeAcknowledged else { return }
+        Self.presentModalLater { [weak self] in
+            guard let self, !self.settings.usageMonitorWelcomeAcknowledged else { return }
+            let alert = NSAlert()
+            alert.messageText = "Welcome to AI Pet Usage"
+            alert.informativeText = """
+            The app reads local usage logs on this Mac — your data is not uploaded. To show current limits it \
+            also runs your installed `codex app-server` and `claude /usage` (which starts a short Claude Code \
+            session); turn a provider off under Settings → Providers to stop that.
+
+            Optional features (Cursor plan %, Grok quota, OpenRouter credits, and similar) call provider \
+            APIs only after you turn them on under Settings → Providers and confirm when asked.
+            """
+            alert.addButton(withTitle: "Continue")
+            alert.runModal()
+            self.updateSettings { $0.usageMonitorWelcomeAcknowledged = true }
+            self.presentCursorPlanQuotaConsentRepairIfNeeded()
+        }
+    }
+
+    /// Runs a modal alert from the run loop, not from a main-queue block: `runModal()` inside such a block holds the
+    /// main queue until the alert closes, so no refresh result could be shown meanwhile.
+    private static func presentModalLater(_ body: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                NSApp.activate(ignoringOtherApps: true)
+                body()
+            }
+        }
+    }
+
+    /// Plan % toggle on without consent (e.g. pre-consent settings) — network fetch stays off until Allow.
+    private func presentCursorPlanQuotaConsentRepairIfNeeded() {
+        guard settings.usageMonitorWelcomeAcknowledged else { return }
+        guard settings.core.enabledProviders.contains("cursor-ide"),
+              settings.cursorQuotaEnabled,
+              !settings.cursorPlanQuotaNetworkConsentGiven else { return }
+        Self.presentModalLater { [weak self] in
+            guard let self,
+                  self.settings.cursorQuotaEnabled,
+                  !self.settings.cursorPlanQuotaNetworkConsentGiven else { return }
+            let alert = NSAlert()
+            alert.messageText = "Allow Cursor plan usage?"
+            alert.informativeText = """
+            Plan usage % is on but network consent was not recorded yet — official Cursor models / \
+            Other models percentages will not load until you allow https://api2.cursor.sh.
+            """
+            alert.addButton(withTitle: "Allow (api2.cursor.sh)")
+            alert.addButton(withTitle: "Turn off plan %")
+            alert.addButton(withTitle: "Not Now")
+            let response = alert.runModal()
+            switch response {
+            case .alertFirstButtonReturn:
+                self.setCursorPlanQuotaEnabled(true, networkConsentGiven: true)
+            case .alertSecondButtonReturn:
+                self.setCursorPlanQuotaEnabled(false, networkConsentGiven: false)
+            default:
+                break
+            }
+        }
+    }
+
+    func setCursorPlanQuotaEnabled(_ enabled: Bool, networkConsentGiven: Bool) {
+        updateSettings {
+            if enabled {
+                if networkConsentGiven {
+                    $0.cursorPlanQuotaNetworkConsentGiven = true
+                }
+                guard $0.cursorPlanQuotaNetworkConsentGiven else { return }
+                $0.cursorQuotaEnabled = true
+            } else {
+                $0.cursorQuotaEnabled = false
+            }
+        }
+        guard settings.cursorQuotaEnabled, settings.cursorPlanQuotaNetworkConsentGiven,
+              settings.core.enabledProviders.contains("cursor-ide"), cursorPlanQuotaActive else { return }
+        cursorQuota.refreshNow()
+        Task { await self.refreshSourceStatuses() }
+    }
+
     func userRefresh() async {
         orCredits.refreshNow()
+        if settings.colabCreditsEnabled { colabCredits.refreshNow() }
         if settings.grokQuotaEnabled { grokQuota.refreshNow() }
+        if cursorPlanQuotaActive { cursorQuota.refreshNow() }
         requestCodexOfficialFetch()   // ⌘R 亦受統一 60s 閘 + 單流(owner:B spawn 不超過 ~每 60s 一次)
         await refreshNow()
     }
@@ -216,39 +376,96 @@ final class AppModel {
         await coordinator.setCodexOfficialReadings(readings)   // 成功 = fresh 讀值;失敗/消失 = [] → fallback A
         // 跨 await 重 check:setCodexOfficialReadings 期間若 stop/停用,不得再 resurrect 一次 refresh。
         guard !codexStopped, settings.core.enabledProviders.contains("codex") else { return }
-        await refreshNow()                          // 經既有單一權威把 B 併入顯示(此輪 min-interval 自然跳過)
+        await refreshNow(only: [])                  // 經既有單一權威把 B 併入顯示;不重讀任何 log(此輪 min-interval 自然跳過)
     }
 
-    func refreshNow() async {
+    // MARK: - Claude `/usage` 探針
+
+    /// 請求一次探針。claude-code 未啟用 / 已 stop / 閘擋下 → 不做事。實際判斷是否陳舊與 spawn 都在背景。
+    func requestClaudeUsageProbe() {
+        guard !codexStopped, settings.core.enabledProviders.contains("claude-code") else { return }
+        guard claudeProbeGate.decide(now: ProcessInfo.processInfo.systemUptime) == .proceed else { return }
+        claudeProbeGate.begin()
+        claudeProbeTask = Task { [weak self] in await self?.performClaudeUsageProbe() }
+    }
+
+    private func performClaudeUsageProbe() async {
+        let dataDir = self.dataDir
+        let handle = ClaudeUsageProbe.ProbeHandle()
+        claudeProbeHandle = handle
+        if codexStopped { handle.cancel() }          // stop() 早於本 task 開跑 → 不 spawn
+        defer { if claudeProbeHandle === handle { claudeProbeHandle = nil } }
+        // nil = 讀數仍新鮮,沒跑;false = 跑了但失敗(fail-soft,不寫檔);true = 寫入新落地檔。
+        let outcome: Bool? = await Task.detached(priority: .utility) {
+            let stamps = ClaudeUsageProbe.freshnessStamps(of: [dataDir.appendingPathComponent(ClaudeUsageProbe.landingFileName)])
+            guard ClaudeUsageProbe.shouldProbe(capturedAts: stamps, now: Date()) else { return nil }
+            guard let binary = ClaudeUsageProbe.discoverClaudeBinary() else { return false }
+            return ClaudeUsageProbe.runOnce(binary: binary,
+                                            landing: dataDir.appendingPathComponent(ClaudeUsageProbe.landingFileName),
+                                            handle: handle)
+        }.value
+        if outcome == nil {
+            // 沒 spawn → 不佔用完整最小間隔,但 30s 內不再重讀檔(FSEvents 觸發的 refresh 很頻繁)。
+            claudeProbeGate.finish(at: ProcessInfo.processInfo.systemUptime - ClaudeUsageProbe.minInterval + 30)
+        } else {
+            claudeProbeGate.finish(at: ProcessInfo.processInfo.systemUptime)
+        }
+        guard outcome == true, !codexStopped else { return }
+        await refreshNow(only: ["claude-code"])        // 併入顯示(此輪閘的最小間隔自然跳過)
+    }
+
+    /// The numbers saved by the last run, so the menu bar is filled at once and not only after the first scan.
+    private func showStoredNumbers() async {
+        let stored = await coordinator.dashboard(todayChrome: false)
+        guard dashboard.lastRefreshAt == nil else { return }
+        dashboard = stored
+    }
+
+    /// `only`: providers whose logs changed (nil = read all).
+    func refreshNow(only: Set<String>? = nil) async {
+        requestClaudeUsageProbe()
         // Codex Source B hybrid(owner 2026-10-09):startup / FSEvents / 300s safety-net 全部匯流到此,
         // 故在此請求一次 off-hot-path 的 app-server 抓取(gate 做 single-flight + 60s 最小間隔,防 spawn
         // storm;抓取結束後自身會再呼叫一次 refreshNow 把 fresh B 併入顯示,屆時 min-interval 自然跳過)。
         requestCodexOfficialFetch()
         // 進行中又被要求 → 記錄待處理,由目前這輪跑完後補一次(coalesce 檔案事件突發)。
-        guard !refreshing else { refreshPending = true; return }
+        var scope: RefreshScope? = only.map { .only($0) } ?? .all
+        guard !refreshing else { pendingRefresh = scope?.union(pendingRefresh); return }
         refreshing = true
         defer { refreshing = false }
 
-        repeat {
-            refreshPending = false
+        while let requested = scope {
+            let current = requested.union(missedRefresh)
+            var providers: Set<String>?
+            if case .only(let changed) = current { providers = changed }
+            dashboardTodayLoadSeq &+= 1   // cancel in-flight Today-tab chrome reload vs this refresh
 
-            let outcome = await coordinator.refresh()
-            dashboard = outcome.dashboard
-            activeMinutesToday = await coordinator.activeMinutesToday()
+            let needTodayChrome = dashboardWindowOpen && dashboardVisibleTab == .today
+            let outcome = await coordinator.refresh(only: providers, todayChrome: needTodayChrome)
+            missedRefresh = outcome.skipped ? current : nil
+            if needTodayChrome {
+                dashboard = outcome.dashboard
+            } else {
+                dashboard = outcome.dashboard.preservingTodayAnalytics(from: dashboard)
+            }
             sourceStatuses = await assembleSourceStatuses()   // F17 信任層(local + API 分列)
 
             handleTransitions(outcome.transitions)
 
-            syncPetAfterDashboard()
+            if dashboard.lastRefreshAt != nil {
+                widgetSnapshotPublishAllowed = true
+            }
+            publishWidgetSnapshot()
 
             // 任何範圍(含 custom)都要跟著刷新,否則專案表會停留在舊資料。
             // 視窗關閉時跳過(重開時 dashboardOpened() + 各分頁 .task 會補載)。
             if dashboardWindowOpen {
-                await reloadProjectPage()
-                await reloadModelPage()   // Usage-M3 B:Models 分頁自有投影(1 walk;無新事件時 O(1) 快取命中)
-                await reloadTrends()
+                await reloadVisibleDashboardTab()
             }
-        } while refreshPending
+            scope = pendingRefresh
+            pendingRefresh = nil
+        }
+        malloc_zone_pressure_relief(nil, 0)   // hand memory used while scanning back to macOS
     }
 
     /// 重載寫回競態防護(xcheck r2 luna-ultra 提出、r3 luna-ultra 補強):任何兩條
@@ -259,19 +476,43 @@ final class AppModel {
     /// 序號必不匹配而被丟棄(比 r2 的 per-generation 方案強:同代交錯也涵蓋)。
     private var projectPageLoadSeq: UInt64 = 0
     private var trendsLoadSeq: UInt64 = 0
+    private var dashboardTodayLoadSeq: UInt64 = 0
 
     /// DashboardRoot onAppear:恢復分頁聚合並立即補一次(關窗期間的變更)。
     func dashboardOpened() {
-        dashboardWindowOpen = true
+        openDashboards += 1
         Task { [weak self] in
-            await self?.reloadProjectPage()
-            await self?.reloadModelPage()
-            await self?.reloadTrends()
+            await self?.reloadVisibleDashboardTab()
         }
     }
 
     func dashboardClosed() {
-        dashboardWindowOpen = false
+        openDashboards = max(0, openDashboards - 1)
+    }
+
+    /// DashboardRoot TabView selection changes only (not every FSEvents tick).
+    func noteDashboardTab(_ tab: DashboardTab, reload: Bool = true) {
+        dashboardVisibleTab = tab
+        guard reload else { return }
+        Task { [weak self] in await self?.reloadVisibleDashboardTab() }
+    }
+
+    private func reloadVisibleDashboardTab() async {
+        switch dashboardVisibleTab {
+        case .today:
+            dashboardTodayLoadSeq &+= 1
+            let seq = dashboardTodayLoadSeq
+            let dash = await coordinator.dashboard(now: Date(), todayChrome: true)
+            guard seq == dashboardTodayLoadSeq else { return }
+            dashboard = dash
+            publishWidgetSnapshot()
+        case .projects:
+            await reloadProjectPage()
+        case .models:
+            await reloadModelPage()
+        case .trends:
+            await reloadTrends()
+        }
     }
 
     /// F17:Data Health 面板開啟時主動拉一次(不等下一輪 refresh)。
@@ -290,57 +531,34 @@ final class AppModel {
         } else {
             rows.append(api)
         }
+        if cursorPlanQuotaActive {
+            let cursorApi = cursorQuota.dataSourceStatus()
+            if let i = rows.lastIndex(where: { $0.providerId == "cursor-ide" }) {
+                rows.insert(cursorApi, at: rows.index(after: i))
+            } else {
+                rows.append(cursorApi)
+            }
+        }
+        rows.append(colabCredits.dataSourceStatus())
         return rows
     }
 
-    func fullReindex() async {
-        reindexing = true
-        defer { reindexing = false }
-        let outcome = await coordinator.refresh(fullReindex: true)
-        dashboard = outcome.dashboard
-        activeMinutesToday = await coordinator.activeMinutesToday()
-        sourceStatuses = await assembleSourceStatuses()   // F17:reindex 也要刷新健康態(xcheck f17-r1)
-        // 重建後同步寵物側,否則 Pet 卡/a11y/匯出的 mood(含 reason 裡的百分比)沿用
-        // 重建前的舊值直到下次排程刷新(codex SEV2 round-2)。轉變(transitions)刻意
-        // 不處理:重建是重放,不該觸發慶祝/通知。
-        syncPetAfterDashboard()
-        if dashboardWindowOpen {
-            await reloadProjectPage()
-            await reloadModelPage()
-            await reloadTrends()
-        }
-    }
-
-    /// dashboard 更新後同步寵物側(tick / warning / treats / mood)。monitor-only 無寵物 → no-op。
-    private func syncPetAfterDashboard() {
-        guard settings.appMode == .full else { return }
-        let engine = feedingEngine
-        engine.tick(activeMinutesToday: activeMinutesToday, tokensToday: dashboard.todayTotals.total)
-        if dashboard.limitStates.contains(where: { $0.warning == .warning || $0.warning == .exhausted }) {
-            engine.noteWarningSeen()
-        }
-        petState = engine.state
-        treatsAvailable = engine.treatsAvailable(activeMinutesToday: activeMinutesToday)
-        mood = MoodEngine.evaluate(dashboard: dashboard, pet: petState,
-                                   warnThreshold: settings.core.warnThresholdPercent)
+    private func publishWidgetSnapshot() {
+        WidgetSnapshotPublisher.publish(
+            dashboard: dashboard,
+            limitStates: orderedChromeLimitStates,
+            enabledProviders: settings.core.enabledProviders,
+            colabCreditsEnabled: settings.colabCreditsEnabled,
+            colabSnapshot: colabCredits.status.snapshot
+        )
     }
 
     private func handleTransitions(_ transitions: [LimitTransition]) {
         for transition in transitions {
             switch transition {
-            case let .reset(providerId, window, estimated):
-                if settings.appMode == .full {
-                    // 歸因傳給寵物:慶祝訊息要能說出「誰的哪個窗、是否估算」(使用者實測:
-                    // 無歸因的慶祝被誤認成別家 provider 的官方重置)。
-                    feedingEngine.celebrate(until: Date().addingTimeInterval(120),
-                                            providerId: providerId, window: window, estimated: estimated)
-                    petState = feedingEngine.state
-                }
-                // 標題是通知最顯眼的表面 —— 估算邊界連標題都不得是無修飾的事實句(codex SEV1 round-2)。
-                notify(title: estimated ? "Quota likely reset 🎉" : "Quota reset 🎉",
-                       body: estimated
-                           ? "\(providerName(providerId)) \(window) block has likely reset (estimated from local activity)."
-                           : "\(providerName(providerId)) \(window) window has reset.")
+            case let .reset(providerId, window):
+                notify(title: "Quota reset 🎉",
+                       body: "\(providerName(providerId)) \(window) window has reset.")
             case let .crossedThreshold(providerId, window, percent, threshold):
                 notify(title: "Usage warning",
                        body: "\(providerName(providerId)) \(window) window at \(Int(min(100, percent)))% (threshold \(Int(threshold))%).")
@@ -381,39 +599,88 @@ final class AppModel {
     }
 
     func providerName(_ id: String) -> String {
-        dashboard.snapshots.first { $0.providerId == id }?.displayName ?? id
+        if let ag = AntigravityQuotaDisplay.displayName(forGroupId: id) { return ag }
+        if let cu = CursorQuotaDisplay.displayName(forChromeId: id) { return cu }
+        return dashboard.snapshots.first { $0.providerId == id }?.displayName ?? id
     }
 
     // MARK: - 設定
 
     func updateSettings(_ mutate: (inout AppSettings) -> Void) {
-        let oldMode = settings.appMode
         let oldProviders = settings.core.enabledProviders
-        let oldEngineV2 = settings.petEngineV2Enabled
-        let oldRange = settings.petWanderRangePercent
         let oldORCredits = settings.openRouterCreditsEnabled
+        let oldColabCredits = settings.colabCreditsEnabled
         let oldGrokQuota = settings.grokQuotaEnabled
+        let oldCursorQuota = settings.cursorQuotaEnabled
+        let oldCursorPlanConsent = settings.cursorPlanQuotaNetworkConsentGiven
+        let oldCursorBearerPath = settings.cursorQuotaBearerFilePath
+        let oldAntigravityQuota = settings.antigravityQuotaEnabled
         let oldAppearance = settings.appearance
+        let oldFontDesign = settings.fontDesign
+        let oldFontSize = settings.fontSize
+        let oldTextColor = settings.dashboardTextColor
+        let oldTextPrimary = settings.dashboardTextPrimaryHex
+        let oldTextSecondary = settings.dashboardTextSecondaryHex
+        let oldBadgeInk = settings.menuBarBadgeInk
+        let oldBadgeInkHex = settings.menuBarBadgeInkHex
+        let oldBadgeLabelStyle = settings.menuBarBadgeLabelStyle
+        let oldBadgeOverrides = settings.chromeBadgeLabelOverrides
         settingsStore.update(mutate)
         settings = settingsStore.settings
         // Appearance 偏好變更 → 與啟動套用同一條 apply/refresh 路徑(NSApp.appearance + appearanceTick)。
         if oldAppearance != settings.appearance {
             applyAppearancePreference()
         }
+        if oldFontDesign != settings.fontDesign || oldFontSize != settings.fontSize {
+            applyFontStylePreference()
+        }
+        if oldTextColor != settings.dashboardTextColor
+            || oldTextPrimary != settings.dashboardTextPrimaryHex
+            || oldTextSecondary != settings.dashboardTextSecondaryHex {
+            applyTextColorPreference()
+        }
+        if oldBadgeInk != settings.menuBarBadgeInk || oldBadgeInkHex != settings.menuBarBadgeInkHex
+            || oldBadgeLabelStyle != settings.menuBarBadgeLabelStyle
+            || oldBadgeOverrides != settings.chromeBadgeLabelOverrides {
+            bumpMenuBarChromePresentation()
+        }
+        // Checker setEnabled 在 settingsStore.update 之後執行,onDidUpdate 讀到的是新開關值。
         // OpenRouter credits 開關:啟用即抓一次 + 開始 15 分鐘輪詢;停用即取消並清空狀態。
         if oldGrokQuota != settings.grokQuotaEnabled {
             grokQuota.setEnabled(settings.grokQuotaEnabled)
             Task { [weak self] in await self?.refreshSourceStatuses() }   // Data Health 立即反映
         }
+        if settings.cursorQuotaBearerFilePath != oldCursorBearerPath {
+            cursorQuota.setBearerFilePath(settings.cursorQuotaBearerFilePath)
+            if cursorPlanQuotaActive { cursorQuota.refreshNow() }
+        } else {
+            cursorQuota.setBearerFilePath(settings.cursorQuotaBearerFilePath)
+        }
+        if oldCursorQuota != settings.cursorQuotaEnabled
+            || oldCursorPlanConsent != settings.cursorPlanQuotaNetworkConsentGiven
+            || settings.core.enabledProviders.contains("cursor-ide") != oldProviders.contains("cursor-ide") {
+            cursorQuota.setEnabled(cursorPlanQuotaActive)
+            if cursorPlanQuotaActive { cursorQuota.refreshNow() }
+            Task { [weak self] in await self?.refreshSourceStatuses() }
+        }
+        if oldAntigravityQuota != settings.antigravityQuotaEnabled {
+            let enabled = settings.antigravityQuotaEnabled
+            Task { [weak self] in
+                guard let self else { return }
+                await self.coordinator.setAntigravityOfficialQuotaEnabled(enabled)
+                if !enabled {
+                    AntigravityQuotaStore.save(nil, dataDir: self.dataDir)
+                }
+                await self.refreshNow()
+            }
+        }
         if oldORCredits != settings.openRouterCreditsEnabled {
             orCredits.setEnabled(settings.openRouterCreditsEnabled)
         }
-        // Pet Engine V2 切換:flag 先映射;面板重建整合進下方的單一分派
-        //(避免重建後又走一次 apply 的雙重 restart;grok P2-6)。
-        let v2Toggled = oldEngineV2 != settings.petEngineV2Enabled
-        if v2Toggled {
-            EngineV2.isEnabled = settings.petEngineV2Enabled
-            if !settings.petEngineV2Enabled { v2Frame = nil }
+        if oldColabCredits != settings.colabCreditsEnabled {
+            colabCredits.setEnabled(settings.colabCreditsEnabled)
+            bumpMenuBarChromePresentation()
+            Task { [weak self] in await self?.refreshSourceStatuses() }
         }
         // 串接成序列:第 N 次推送先 await 第 N-1 次,coordinator 收斂到最後寫入的值。
         let core = settings.core
@@ -421,21 +688,6 @@ final class AppModel {
         settingsPushTask = Task { [weak self] in
             _ = await previousPush?.value
             await self?.coordinator.updateSettings(core)
-        }
-        if oldMode != settings.appMode {
-            applyModeSideEffects()
-        } else if v2Toggled, settings.appMode == .full {
-            // V2 切換 → 整座重建 petPanel(driver 掛在 show()、舊 wander 閘在建立期讀
-            // flag);destroy() 無條件補寫位置、restoreOrigin() 讀回,切換不丟位置。
-            petPanel?.destroy()
-            petPanel = PetPanelController(model: self)
-            petPanel?.apply(settings: settings)
-        } else {
-            petPanel?.apply(settings: settings)
-        }
-        // 範圍變更 → 統一重錨 + 帶內夾限 + V2 同步重算(計畫 A1 觸發 (d))。
-        if oldRange != settings.petWanderRangePercent {
-            petPanel?.reanchorWanderHome()
         }
         // 啟用的 provider 變更 → 等設定推送到 coordinator 後立即重建 FSEvents 監看,
         // 不必等 300s fallback 才開始監看新啟用 provider 的目錄(watchPlan 依 coordinator 設定)。
@@ -456,67 +708,6 @@ final class AppModel {
     /// 套用目前的每日排程匯出設定到 launchd(啟用/停用/改時間或資料夾後呼叫)。
     func applyScheduledExport() {
         ScheduledReportManager.apply(settings: settings)
-    }
-
-    /// 模式切換的核心:monitor-only 完全銷毀寵物視窗與動畫(省 RAM),
-    /// 而不是單純隱藏。
-    private func applyModeSideEffects() {
-        switch settings.appMode {
-        case .full:
-            _ = feedingEngine // 載回持久化的寵物狀態(getter 副作用設 petState)
-            // 立即以現有 dashboard + 載回的 petState 重算 mood —— 否則 tooltip/caption/a11y/export
-            // 會顯示切回 full 之前的陳舊心情(含陳舊 provenance)直到下次刷新(codex SEV2)。
-            mood = MoodEngine.evaluate(dashboard: dashboard, pet: petState,
-                                       warnThreshold: settings.core.warnThresholdPercent)
-            if petPanel == nil { petPanel = PetPanelController(model: self) }
-            petPanel?.apply(settings: settings)
-            if settings.petVisible { petPanel?.show() }
-        case .monitorOnly:
-            petPanel?.destroy()
-            petPanel = nil
-            feeding = nil // 釋放互動引擎;寵物狀態已持久化,切回 full 會載回
-        }
-    }
-
-    func savePetPosition(_ origin: CGPoint) {
-        settingsStore.update {
-            $0.petPositionX = origin.x
-            $0.petPositionY = origin.y
-        }
-        settings = settingsStore.settings
-    }
-
-    // MARK: - 餵食
-
-    /// 餵食失敗的原因說明(寵物泡泡顯示;寵物隱藏時退回系統通知)。
-    private(set) var feedNotice: (text: String, at: Date)?
-
-    @discardableResult
-    func feed(_ food: FoodItem) -> FeedingEngine.FeedResult {
-        guard settings.appMode == .full else { return .notHungry }
-        let engine = feedingEngine
-        let result = engine.feed(food, activeMinutesToday: activeMinutesToday)
-        petState = engine.state
-        treatsAvailable = engine.treatsAvailable(activeMinutesToday: activeMinutesToday)
-        switch result {
-        case .ok:
-            mood = MoodEngine.evaluate(dashboard: dashboard, pet: petState,
-                                       warnThreshold: settings.core.warnThresholdPercent)
-        case .notHungry:
-            postFeedNotice("I'm full! (fullness \(Int(petState.hunger))%)")
-        case .noTreats:
-            postFeedNotice("no treats — earn 1 per 25 min of real work")
-        case .kibbleLimitReached:
-            postFeedNotice("kibble cap reached for today")
-        }
-        return result
-    }
-
-    private func postFeedNotice(_ text: String) {
-        feedNotice = (text, Date())
-        if !settings.petVisible {
-            notify(title: "Feeding", body: text)
-        }
     }
 
     // MARK: - Projects / Models 頁範圍(Usage-M3 B:各自一份 RangeSelection,同一份 interval 實作)
@@ -558,12 +749,9 @@ final class AppModel {
         panel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let summary = settings.appMode == .full
-            ? "\(settings.resolvedSpecies.displayName) mood: \(mood.mood.rawValue) · level \(petState.level) · \(mood.reason) · \(mood.summary)"
-            : nil
         Task {
             do {
-                try await coordinator.exportReport(kind: kind, to: url, petSummary: summary)
+                try await coordinator.exportReport(kind: kind, to: url)
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {
                 notifyExportFailure(error)
@@ -621,16 +809,28 @@ final class AppModel {
     /// 目前系統選單列是否深色 —— 每次讀取即時解析,label 在 appearanceTick 變動時重讀。
     var systemIsDark: Bool { systemAppearance.systemIsDark }
 
-    /// 選單列徽章(UIUX spec P0):物種 emoji 開頭、依顯示名稱字母序、
+    /// 選單列徽章(UIUX spec P0):🐾 開頭、依顯示名稱字母序、
     /// 略過無資料 provider、identity dot 恆定、severity 只上在百分比。
     var menuBarBadges: [MenuBadge] {
-        guard settings.menuBarDisplayMode != .petOnly else { return [] }
-        let states = dashboard.limitStates.map { st in
-            (id: st.providerId,
-             displayName: dashboard.snapshots.first { $0.providerId == st.providerId }?.displayName,
-             fiveHour: st.fiveHour.usedPercent,
-             weekly: st.weekly.usedPercent,
-             idle: st.fiveHour.idle)
+        let states = orderedChromeLimitStates.map { st -> (id: String, displayName: String?, badgeLabel: String?,
+                                                           fiveHour: Double?, weekly: Double?,
+                                                           todayActivityPercent: Double?) in
+            let name = AntigravityQuotaDisplay.displayName(forGroupId: st.providerId)
+                ?? ClaudeScopedDisplay.displayName(forChromeId: st.providerId)
+                ?? CursorQuotaDisplay.displayName(forChromeId: st.providerId)
+                ?? dashboard.snapshots.first { $0.providerId == st.providerId }?.displayName
+            let activity: Double? = {
+                if CursorQuotaDisplay.isQuotaChromeId(st.providerId) { return nil }
+                if st.providerId == "cursor-ide", cursorPlanQuotaActive || settings.cursorQuotaEnabled {
+                    return nil
+                }
+                return st.todayActivityPercent
+            }()
+            return (id: st.providerId, displayName: name,
+                    badgeLabel: resolveMenuBarBadgeLabel(providerId: st.providerId, displayName: name),
+                    fiveHour: st.fiveHour.usedPercent,
+                    weekly: st.weekly.usedPercent,
+                    todayActivityPercent: activity)
         }
         return MenuBadgeBuilder.badges(from: states,
                                        warn: settings.core.warnThresholdPercent,
@@ -638,57 +838,116 @@ final class AppModel {
                                        onlyWarnings: settings.menuBarDisplayMode == .compact)
     }
 
-    /// 選單列開頭標記:full 模式用所選物種,monitor-only 用 🐾。
-    /// pack id 先查 displayInfo(bird 無 enum case,resolvedSpecies 會錯落到 dog)。
-    var menuBarPetEmoji: String {
-        guard settings.appMode == .full else { return "🐾" }
-        return SpeciesPacks.displayInfo(packId: settings.speciesPackId)?.emoji
-            ?? settings.resolvedSpecies.emoji
+    /// Colab compute units on the menu bar icon (opt-in; not a 5h/wk ring).
+    var menuBarCreditBadges: [MenuCreditBadge] {
+        guard settings.colabCreditsEnabled, let snap = colabCredits.status.snapshot else { return [] }
+        let bal = ColabCreditsStatus.fmtUnits(snap.balanceUnits)
+        let brand = ProviderBrands.brand(for: "colab")
+        let label = resolveMenuBarBadgeLabel(providerId: "colab", displayName: brand.shortName) ?? brand.code
+        return [MenuCreditBadge(id: "colab", badgeLabel: label, dotColor: brand.dotColor,
+                                needsOutline: brand.needsOutline, value: "\(bal)CU")]
     }
 
-    /// 物種顯示名(面板 header / Today Pet tile);同上,pack 表優先。
-    var speciesDisplayName: String {
-        SpeciesPacks.displayInfo(packId: settings.speciesPackId)?.name
-            ?? settings.resolvedSpecies.displayName
-    }
+    /// Mark at the start of the menu bar title and the panel header.
+    let menuBarPetEmoji = "🐾"
 
-    // MARK: - EngineV2 渲染快照(C-P2c:driver 每 commit 發佈,PetView 原樣消費)
-
-    /// V2 引擎當前幀的 ready-to-render 快照;flag 關恆為 nil(PetView 走 legacy)。
-    var v2Frame: V2RenderFrame?
-
-    /// Full 模式且完全無資料時顯示「—」佔位;Compact/PetOnly 留空是語意本身。
+    /// Full 模式且完全無資料時顯示「—」佔位;Compact 留空是語意本身。
     var menuBarShowsPlaceholder: Bool {
-        settings.menuBarDisplayMode == .full && menuBarBadges.isEmpty
+        settings.menuBarDisplayMode == .full
+            && menuBarBadges.isEmpty && menuBarCreditBadges.isEmpty
     }
 
     /// 輔助功能全句(spec §11):全名 + severity,不得只給短代號。
     var menuBarAccessibilityLabel: String {
-        let base = MenuBadgeBuilder.accessibilitySummary(
-            petName: settings.appMode == .full ? settings.resolvedSpecies.displayName : "AI Pet Usage",
+        var base = MenuBadgeBuilder.accessibilitySummary(
+            petName: "AI Pet Usage",
             badges: menuBarBadges)
-        // 心情原因只在全模式附上(monitor-only 不建立寵物、mood 不更新)。
-        guard settings.appMode == .full else { return base }
-        return "\(base) Pet mood: \(mood.mood.rawValue) — \(mood.reason)"
+        if !menuBarCreditBadges.isEmpty {
+            let credits = menuBarCreditBadges.map { "\($0.badgeLabel) \($0.value)" }.joined(separator: ", ")
+            base = base + " Credits: \(credits)."
+        }
+        return base
     }
 
     /// 純文字後備(NSImage 烤製失敗時);不再夾帶心情/警示 emoji(spec P0)。
     var menuBarTitle: String {
+        let fableByProvider = Dictionary(uniqueKeysWithValues:
+            dashboard.limitStates.compactMap { st -> (String, Int)? in
+                guard let row = st.modelScopedWeekly?.first(where: { $0.displayName.lowercased().contains("fable") })
+                else { return nil }
+                return (st.providerId, Int(row.usedPercent.rounded()))
+            })
         let parts = menuBarBadges.map { badge -> String in
-            if badge.idle { return "\(badge.code) idle" }
+            let tag = badge.badgeLabel
+            if LimitMeterChrome.skipsFiveHourMeter(badge.providerId) {
+                let p = (badge.weekly ?? badge.fiveHour).map { "\($0.percent)%" } ?? "-"
+                return "\(tag)\(p)"
+            }
             let a = badge.fiveHour.map { "\($0.percent)%" } ?? "-"
             let b = badge.weekly.map { "\($0.percent)%" } ?? "-"
-            return "\(badge.code)\(a)/\(b)"
+            if let fab = fableByProvider[badge.providerId] {
+                return "\(tag)\(a)/\(b)/F\(fab)%"
+            }
+            return "\(tag)\(a)/\(b)"
         }
-        let usage = parts.isEmpty ? (menuBarShowsPlaceholder ? "—" : "") : parts.joined(separator: " ")
+        let creditParts = menuBarCreditBadges.map { "\($0.badgeLabel)\($0.value)" }
+        let combined = (parts + creditParts).joined(separator: " ")
+        let usage = combined.isEmpty ? (menuBarShowsPlaceholder ? "—" : "") : combined
         return usage.isEmpty ? menuBarPetEmoji : "\(menuBarPetEmoji) \(usage)"
     }
 
-    /// 依顯示名稱字母序的穩定排序(選單列、面板、儀表板一致;spec §5)。
-    var orderedLimitStates: [ProviderLimitState] {
-        dashboard.limitStates.sorted {
-            ProviderBrands.brand(for: $0.providerId).displayName.lowercased() <
-            ProviderBrands.brand(for: $1.providerId).displayName.lowercased()
+    /// Expanded limit rows before the user's menu-bar / ring selection filter.
+    var chromeLimitStateOptions: [ProviderLimitState] {
+        // On-disk expansions shared with `aipet usage --json` (L0Limits), then the app-only Cursor quota.
+        let onDisk = L0Limits.states(from: dashboard, now: Date())
+        let cursorSnap = cursorPlanQuotaActive ? cursorQuota.status.snapshot : nil
+        let expanded = CursorQuotaDisplay.expandLimitStates(onDisk, quota: cursorSnap)
+        return expanded.sorted {
+            ChromeMenuGrouping.sortKey(for: $0).lowercased() < ChromeMenuGrouping.sortKey(for: $1).lowercased()
+        }
+    }
+
+    /// Chrome limits for the menu dropdown (quota meters grouped by provider category).
+    var orderedChromeLimitStatesForMenu: [ProviderLimitState] {
+        ChromeMenuGrouping.orderForMenu(orderedChromeLimitStates)
+    }
+
+    /// Menu bar and dropdown (after `chromeProviderSelection` + Grok weekly-only merge).
+    var orderedChromeLimitStates: [ProviderLimitState] {
+        applyGrokChromeNormalization(applyChromeProviderSelection(chromeLimitStateOptions))
+    }
+
+    func isChromeProviderVisible(_ providerId: String) -> Bool {
+        guard let sel = settings.chromeProviderSelection else { return true }
+        return sel.contains(providerId)
+    }
+
+    func setChromeProviderVisible(_ providerId: String, _ visible: Bool) {
+        updateSettings { s in
+            var sel = s.chromeProviderSelection ?? Set(chromeLimitStateOptions.map(\.providerId))
+            if visible { sel.insert(providerId) } else { sel.remove(providerId) }
+            let allIds = Set(chromeLimitStateOptions.map(\.providerId))
+            if sel == allIds {
+                s.chromeProviderSelection = nil
+            } else {
+                s.chromeProviderSelection = sel
+            }
+        }
+    }
+
+    func resetChromeProviderSelection() {
+        updateSettings { $0.chromeProviderSelection = nil }
+    }
+
+    private func applyChromeProviderSelection(_ states: [ProviderLimitState]) -> [ProviderLimitState] {
+        guard let sel = settings.chromeProviderSelection else { return states }
+        return states.filter { sel.contains($0.providerId) }
+    }
+
+    private func applyGrokChromeNormalization(_ states: [ProviderLimitState]) -> [ProviderLimitState] {
+        let quota = settings.grokQuotaEnabled ? grokQuota.status.snapshot : nil
+        return states.map {
+            GrokChromeDisplay.normalizeLimitState($0, officialQuota: $0.providerId == "grok-code" ? quota : nil)
         }
     }
 
@@ -699,7 +958,7 @@ final class AppModel {
     /// 面板 header 的警示摘要(spec §8):取最嚴重的一條,一句話、不加 emoji。
     var alertSummary: (text: String, isDanger: Bool)? {
         var worst: (name: String, window: String, percent: Double, reset: Date?)?
-        for st in orderedLimitStates {
+        for st in orderedChromeLimitStates {
             for (label, w) in [("5h", st.fiveHour), ("weekly", st.weekly)] {
                 guard let p = w.usedPercent, p >= settings.core.warnThresholdPercent else { continue }
                 if worst == nil || p > worst!.percent {
@@ -712,19 +971,5 @@ final class AppModel {
         var text = "\(w.name) \(verb) \(w.window) limit"
         if let reset = w.reset { text += " · resets in \(countdown(to: reset))" }
         return (text, w.percent >= settings.core.dangerThresholdPercent)
-    }
-
-    // MARK: - 螢幕漫遊(pixel pet)
-
-    /// -1 左行 / 0 靜止 / 1 右行;由 PetPanelController 的漫遊迴圈驅動,PetView 據此切換走路動畫。
-    private(set) var wanderDirection: Int = 0
-
-    /// 朝向(與移動解耦;R3):停下(direction=0,含點擊觸發的拖曳暫停)時保留
-    /// 最後行進方向 —— 向左走時被點擊,寵物面朝左彈泡泡,不再瞬間轉回預設右向。
-    private(set) var petFacingDirection: Int = 1
-
-    func setWanderDirection(_ direction: Int) {
-        if wanderDirection != direction { wanderDirection = direction }
-        if direction != 0, petFacingDirection != direction { petFacingDirection = direction }
     }
 }

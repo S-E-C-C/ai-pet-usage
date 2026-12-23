@@ -152,7 +152,8 @@ public enum CodexAppServerLimits {
     static func classifyLine(_ obj: [String: Any]) -> LineOutcome {
         guard (obj["id"] as? Int) == 2 else { return .ignore }
         let hasError = obj["error"] != nil && !(obj["error"] is NSNull)
-        if !hasError, let result = obj["result"], let rd = try? JSONSerialization.data(withJSONObject: result) {
+        if !hasError, let result = obj["result"] as? [String: Any],
+           let rd = try? JSONSerialization.data(withJSONObject: result) {
             return .result(rd)
         }
         return .rpcError
@@ -187,7 +188,9 @@ public enum CodexAppServerLimits {
         // 明確覆寫(測試/進階使用者):CODEX_BIN 指向執行檔本身。
         if let bin = env["CODEX_BIN"], bin.hasPrefix("/") { candidates.append(URL(fileURLWithPath: bin)) }
         // CODEX_HOME(= 資料目錄,如 ~/.codex)下的 standalone 安裝。
-        let codexHome = env["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
+        let codexHome = env["CODEX_HOME"]
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
         candidates.append(codexHome.appendingPathComponent("packages/standalone/current/bin/codex"))
         candidates.append(home.appendingPathComponent(".local/bin/codex"))
         candidates.append(contentsOf: globalPaths)
@@ -257,11 +260,18 @@ public enum CodexAppServerLimits {
             self.clientVersion = clientVersion
         }
 
+        /// Writing to a child that already exited must fail with EPIPE, not kill this process with SIGPIPE.
+        static func makeStdinPipe() -> Pipe {
+            let pipe = Pipe()
+            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            return pipe
+        }
+
         public func fetchRateLimitsResult(timeout: TimeInterval) throws -> Data {
             let proc = Process()
             proc.executableURL = binary
             proc.arguments = ["app-server"]
-            let inPipe = Pipe(); let outPipe = Pipe()
+            let inPipe = Self.makeStdinPipe(); let outPipe = Pipe()
             proc.standardInput = inPipe
             proc.standardOutput = outPipe
             proc.standardError = FileHandle.nullDevice   // 丟棄 stderr:我方不讀 → 不會因 stderr 滿而死鎖

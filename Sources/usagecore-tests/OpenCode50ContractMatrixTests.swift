@@ -61,13 +61,11 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         if let err { sqlite3_free(err) }
     }
 
-    private func coord(_ dir: URL, _ dbURL: URL, anchor: DurabilityOps? = nil,
-                       ledgerOps: DurabilityOps? = nil) -> UsageCoordinator {
+    private func coord(_ dir: URL, _ dbURL: URL, anchor: DurabilityOps = .production) -> UsageCoordinator {
         var s = CoreSettings()
         s.enabledProviders = ["opencode"]
         return UsageCoordinator(dataDir: dir, settings: s, adapters: [OpenCodeAdapter(dbURL: dbURL)],
-                                limitsDurabilityOps: .production,
-                                anchorDurabilityOps: anchor, ledgerDurabilityOps: ledgerOps)
+                                anchorDurabilityOps: anchor)
     }
 
     @discardableResult
@@ -88,12 +86,12 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
     }
 
     private func ledger(_ dir: URL) -> UsageLedger {
-        UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
+        UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
     }
     private func inputTotal(_ dir: URL) -> Int {
-        ledger(dir).events.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
+        ledger(dir).allEvents.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
-    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("cumulative-anchors.json") }
+    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("opencode-anchors.json") }
     private func authority(_ dir: URL) -> CumulativeAuthority? {
         AtomicJSON.read(CumulativeAuthority.self, from: authorityURL(dir))
     }
@@ -170,7 +168,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         update(db, Row(id: "s1", ti: 70, tu: now, tc: boundary + 2_000))   // 另一個 incarnation
         runRefresh(coord(dir, db))
 
-        let ids = ledger(dir).events.filter { $0.providerId == "opencode" }.map(\.id)
+        let ids = ledger(dir).allEvents.filter { $0.providerId == "opencode" }.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count, "C4:兩個 incarnation 的事件 id 不得相同")
         XCTAssertEqual(inputTotal(dir), 110, "C4:40 + 70 皆須計入,不得被 dedup 吞掉")
     }
@@ -185,8 +183,9 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         runRefresh(coord(dir, db))
 
         update(db, Row(id: "s1", ti: 160, tu: now - Self.msPerDay, tc: tc))
-        let rec = DurabilityOpsRecorder(); rec.failSyncFile = true
-        runRefresh(coord(dir, db, ledgerOps: rec.ops))     // 造出 durable pending、帳本未寫
+        try rawDatabase(dir).failEventInserts()
+        runRefresh(coord(dir, db))     // 造出 durable pending、帳本未寫
+        try rawDatabase(dir).allowEventInserts()
         XCTAssertNotNil(anchors(dir)[key("s1", tc)]?.pending, "C5 前置:pending durable")
 
         _ = rebaseline(coord(dir, db))
@@ -279,7 +278,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         update(db, Row(id: "s1", ti: 260, tu: now, tc: tc, cost: 3.5))
         runRefresh(coord(dir, db))
 
-        let evs = ledger(dir).events.filter { $0.providerId == "opencode" }
+        let evs = ledger(dir).allEvents.filter { $0.providerId == "opencode" }
             .sorted { $0.timestamp < $1.timestamp }
 
         // (a) cost-only 的 $2.0 自成一筆(零 token ⇒ registry 估價為 0,不可能重複計價)。
@@ -314,13 +313,13 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         runRefresh(coord(dir, db))
 
         update(db, Row(id: "s1", ti: 160, tu: now - Self.msPerDay, tc: tc))
-        let failLedger = DurabilityOpsRecorder(); failLedger.failSyncFile = true
-        runRefresh(coord(dir, db, ledgerOps: failLedger.ops))   // 造出 durable pending
+        try rawDatabase(dir).failEventInserts()
+        runRefresh(coord(dir, db))   // 造出 durable pending
         let before = anchors(dir)
         XCTAssertNotNil(before[key("s1", tc)]?.pending, "C5b 前置:pending durable")
 
         // re-baseline 期間帳本仍不可寫 ⇒ 該 pending 無法 settle。
-        let outcome = rebaseline(coord(dir, db, ledgerOps: failLedger.ops))
+        let outcome = rebaseline(coord(dir, db))
         guard case .failed(let why) = outcome else {
             XCTAssertTrue(false, "C5b:pending 無法 settle 時 re-baseline 必須失敗")
             return
@@ -423,7 +422,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
             providerId: "opencode", modelId: "m/x", displayName: "fixture",
             inputPerMillion: 10.0, outputPerMillion: 10.0,
             effectiveFrom: "2026-01-01", source: "test")])
-        let evs = ledger(dir).events.filter { $0.providerId == "opencode" }
+        let evs = ledger(dir).allEvents.filter { $0.providerId == "opencode" }
             .sorted { $0.timestamp < $1.timestamp }
         XCTAssertEqual(evs.count, 3, "前置:三輪各自成一筆事件")
         guard evs.count == 3 else { return }   // 斷言失敗時不得讓下標把整個 runner 帶崩
@@ -632,15 +631,13 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         XCTAssertNotNil(anchors(dir)[key("s1", tc)]?.pending, "X1:pending 原封不動")
 
         // process C(fresh;storage 恢復):第一次 anchor barrier(= X1 confirm)當下 ledger 必須仍空。
-        let ledgerURL = dir.appendingPathComponent("ledger.jsonl")
         var ledgerLinesAtFirstBarrier: Int? = nil
         let rec3 = DurabilityOpsRecorder()
         let base = rec3.ops
         let probeOps = DurabilityOps(
             syncFile: { fd in
                 if ledgerLinesAtFirstBarrier == nil {
-                    let text = (try? String(contentsOf: ledgerURL, encoding: .utf8)) ?? ""
-                    ledgerLinesAtFirstBarrier = text.split(separator: "\n").count
+                    ledgerLinesAtFirstBarrier = openLedger(dir).allEvents.count
                 }
                 return base.syncFile(fd)
             },
@@ -669,14 +666,14 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         update(db, Row(id: "s1", ti: 100, tu: now - Self.msPerDay, tc: tc, cost: 6.5))
         runRefresh(coord(dir, db))                            // cost-only +3.5(token 全程不變)
 
-        let costOnly = ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
+        let costOnly = ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
             .sorted { $0.timestamp < $1.timestamp }
         XCTAssertEqual(costOnly.count, 2, "X2:兩次 cost-only 必須各自成一筆事件,不得被 keep-first 吞")
         XCTAssertEqual(Set(costOnly.map(\.id)).count, 2, "X2:兩筆必須有不同的 deterministic id")
         XCTAssertEqual(costOnly.first?.providerCostUSD ?? -1, 2.0, accuracy: 1e-6, "X2:第一筆 +2.0")
         XCTAssertEqual(costOnly.last?.providerCostUSD ?? -1, 3.5, accuracy: 1e-6, "X2:第二筆 +3.5")
         runRefresh(coord(dir, db))
-        XCTAssertEqual(ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
+        XCTAssertEqual(ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
                        2, "X2:冪等 —— replay 不得增筆")
     }
 
@@ -777,14 +774,14 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         update(db, Row(id: "s1", ti: 100, tu: now - Self.msPerDay, tc: tc, cost: 3.0))
         runRefresh(coord(dir, db))                            // cost-only +2(epoch 2)
 
-        let costOnly = ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
+        let costOnly = ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
             .sorted { $0.timestamp < $1.timestamp }
         XCTAssertEqual(costOnly.count, 2, "R4-A:兩個 +2 都必須入帳,不得被 keep-first 吞")
         XCTAssertEqual(Set(costOnly.map(\.id)).count, 2, "R4-A:重現的 cost transition 必須有不同 id(新 epoch)")
         let total = costOnly.compactMap(\.providerCostUSD).reduce(0, +)
         XCTAssertEqual(total, 4.0, accuracy: 1e-6, "R4-A:cost 貢獻合計必須是 4")
         runRefresh(coord(dir, db))
-        XCTAssertEqual(ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
+        XCTAssertEqual(ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
                        2, "R4-A:冪等")
     }
 
@@ -918,7 +915,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         let out = runRefresh(coord(dir, db))
         XCTAssertFalse(out.dashboard.dataQuality.contains { $0.contains("authority rejected") },
                        "R5-A O3:sub-eps pending 必須通過 validator(數值 contract 一致)")
-        let costOnly = ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
+        let costOnly = ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
         XCTAssertEqual(costOnly.count, 1, "R5-A O3:+0.0000005 必須自成一筆事件")
         XCTAssertEqual(costOnly.first?.providerCostUSD ?? -1, 0.0000005, accuracy: 1e-12,
                        "R5-A O3:恰好入帳 +0.0000005")
@@ -926,7 +923,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
                        accuracy: 0, "R5-A O3:baseline 同步推進(exact)")
         XCTAssertEqual(anchors(dir)[key("s1", tc)]?.epoch, 1, "R5-A O3:正向成長不 bump epoch")
         runRefresh(coord(dir, db))
-        XCTAssertEqual(ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
+        XCTAssertEqual(ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
                        1, "R5-A O3:冪等")
     }
 
@@ -944,9 +941,9 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         let a = anchors(dir)[key("s1", tc)]
         XCTAssertEqual(a?.epoch, 1, "R5-A O4:cost 恰等 ⇒ 不得 rollback")
         XCTAssertEqual(inputTotal(dir), 30, "R5-A O4:token 成長照常入帳")
-        let tokenEv = ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total > 0 }
+        let tokenEv = ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total > 0 }
         XCTAssertNil(tokenEv.first?.providerCostUSD, "R5-A O4:cost 恰等 ⇒ 無 provider cost(走 registry)")
-        XCTAssertEqual(ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
+        XCTAssertEqual(ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
                        0, "R5-A O4:不得產生 cost-only 事件")
         XCTAssertEqual(a?.accountedThrough.cost ?? -1, 2.5, accuracy: 0, "R5-A O4:cost 座標不動")
     }
@@ -986,7 +983,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
                        "前提:pending 攜帶 exact sub-epsilon provider cost")
         XCTAssertEqual(persisted?.accountedThrough.cost ?? -1, 1.0, accuracy: 0,
                        "前提:finalize 未發生(accountedThrough 仍在 previous)")
-        let costOnlyAfterCrash = ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
+        let costOnlyAfterCrash = ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
         XCTAssertEqual(costOnlyAfterCrash.count, 1, "前提:ledger 已含該事件(append 成功於 finalize 前)")
         let persistedId = persisted?.pending?.event.id ?? ""
         XCTAssertEqual(costOnlyAfterCrash.first?.id, persistedId, "前提:ledger 內就是 pending 的那個 event id")
@@ -1000,12 +997,12 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         XCTAssertNil(after?.pending, "S6:P3 recovery 完成後 pending 必須清除")
         XCTAssertEqual(after?.accountedThrough.cost ?? -1, 1.0000005, accuracy: 0,
                        "S6:anchor 必須 finalize 到 intent 的 target(exact)")
-        let costOnlyFinal = ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
+        let costOnlyFinal = ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }
         XCTAssertEqual(costOnlyFinal.count, 1, "S6:ledger 已含 event ⇒ 不得重複 append")
         let total = costOnlyFinal.compactMap(\.providerCostUSD).reduce(0, +)
         XCTAssertEqual(total, expectedDelta, accuracy: 0, "S6:恰好一次 exact sub-epsilon 貢獻")
         runRefresh(coord(dir, db))
-        XCTAssertEqual(ledger(dir).events.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
+        XCTAssertEqual(ledger(dir).allEvents.filter { $0.providerId == "opencode" && $0.tokens.total == 0 }.count,
                        1, "S6:冪等")
     }
 }

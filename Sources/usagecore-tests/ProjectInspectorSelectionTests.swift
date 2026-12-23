@@ -1,27 +1,8 @@
 import Foundation
 @testable import UsageCore
 
-// Usage-M3 A1 — Projects bottom-inspector selection contract (owner ruling 2026-09-29, Phase 1).
-//
-// ⚠️ NOT REGISTERED (Phase 1). The runner only executes suites registered in `Sources/usagecore-tests/main.swift`,
-// one of the 8 byte-frozen Appearance V1 files, so this suite COMPILES with the target but does NOT run and is NOT
-// counted in the usagecore-tests assertion total. The identical assertions are exercised (green + falsification
-// arms) by the standalone harness recorded under reviews/a1-bottom-inspector/. Phase 2 (after Appearance V1 is
-// merged and main.swift unfrozen) registers it — add before `finishTestRun()`:
-//
-//     let projectInspectorSelection = ProjectInspectorSelectionTests()
-//     runSuite("ProjectInspectorSelectionTests", [
-//         ("testNextMovesDownInCurrentOrder", projectInspectorSelection.testNextMovesDownInCurrentOrder),
-//         ("testPreviousMovesUpInCurrentOrder", projectInspectorSelection.testPreviousMovesUpInCurrentOrder),
-//         ("testBoundariesStopWithoutWrap", projectInspectorSelection.testBoundariesStopWithoutWrap),
-//         ("testSingleProjectStaysPut", projectInspectorSelection.testSingleProjectStaysPut),
-//         ("testNilSelectionIsInert", projectInspectorSelection.testNilSelectionIsInert),
-//         ("testStaleOrMissingSelectionFailsClosed", projectInspectorSelection.testStaleOrMissingSelectionFailsClosed),
-//         ("testReorderedListUsesNewOrder", projectInspectorSelection.testReorderedListUsesNewOrder),
-//         ("testRetainedKeepsSurvivingSelection", projectInspectorSelection.testRetainedKeepsSurvivingSelection),
-//         ("testRetainedClearsRemovedSelection", projectInspectorSelection.testRetainedClearsRemovedSelection),
-//         ("testRetainedNeverResurrects", projectInspectorSelection.testRetainedNeverResurrects),
-//     ])
+// Usage-M3 A1 — Projects bottom-inspector selection contract (owner ruling 2026-09-29).
+// Registered in main.swift (Phase 2): the Appearance V1 freeze on main.swift ended with #110.
 //
 // Convention matches the other suites: plain class + XCTAssert* shims from TestHarness.swift (executable target —
 // no XCTest module). Expected values are hand-written, never the implementation used as its own oracle.

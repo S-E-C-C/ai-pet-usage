@@ -34,7 +34,7 @@ public struct RangeSelection: Equatable, Sendable {
     public init(preset: RangePreset = .today, customStart: Date? = nil, customEnd: Date? = nil,
                 now: Date = Date(), calendar: Calendar = .current) {
         self.preset = preset
-        self.customStart = customStart ?? calendar.startOfDay(for: now.addingTimeInterval(-6 * 86400))
+        self.customStart = customStart ?? calendar.startOfDay(for: calendar.date(byAdding: .day, value: -6, to: now)!)
         self.customEnd = customEnd ?? now
     }
 
@@ -60,7 +60,10 @@ public struct RangeSelection: Equatable, Sendable {
             return DateInterval(start: Date(timeIntervalSince1970: 0), end: now)
         case .custom:
             let start = cal.startOfDay(for: customStart)
-            let end = min(cal.startOfDay(for: customEnd).addingTimeInterval(86400), now)
+            let customEndStart = cal.startOfDay(for: customEnd)
+            let next = cal.date(byAdding: .day, value: 1, to: customEndStart)
+                .map { cal.startOfDay(for: $0) } ?? customEndStart.addingTimeInterval(86400)
+            let end = min(next, now)
             return DateInterval(start: start, end: max(end, start.addingTimeInterval(60)))
         }
     }

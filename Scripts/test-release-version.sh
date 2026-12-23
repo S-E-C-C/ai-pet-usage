@@ -273,8 +273,8 @@ check "plist release tag" "$(plist_get "$TMP/rel.plist" AIPetUsageReleaseTag)" "
 VERSION=0.4.0 BUILD_CHANNEL=source "$WP" "$TMP/src.plist" 2>"$TMP/wp.err"
 check "plist source write exit" "$?" 0
 if plist_get "$TMP/src.plist" AIPetUsageReleaseTag >/dev/null; then bad "plist source must not carry AIPetUsageReleaseTag"; else ok; fi
-# Representation pin: Info.plist is a contract (macOS + updater). Source builds stay byte-identical to the
-# pre-reset build-app.sh heredoc; release builds add exactly one AIPetUsageReleaseTag line.
+# Representation pin: Info.plist is a contract (macOS + updater). Source builds stay byte-identical to
+# this text; release builds add exactly one AIPetUsageReleaseTag line.
 cat > "$TMP/src.expected" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -288,8 +288,11 @@ cat > "$TMP/src.expected" <<'EOF'
     <key>CFBundleShortVersionString</key><string>0.4.0</string>
     <key>CFBundleVersion</key><string>0.4.0</string>
     <key>AIPetUsageBuildChannel</key><string>source</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
+    <key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><string>1</string></dict>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>Local-first. Your usage data never leaves this Mac.</string>
 </dict>

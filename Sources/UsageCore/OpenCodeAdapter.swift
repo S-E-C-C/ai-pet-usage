@@ -26,8 +26,6 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
     public let providerId = "opencode"
     /// adapter 契約明示 `rateLimits: []`:沒有 provider-reported limit 來源。
     public var reportedLimitCapability: ReportedLimitCapability { .notProvided }
-    // db 只存目前累計(非可重播歷史)→ 不可重掃重建;reindex 保留既有切片、只走增量(codex MF2)。
-    public var historyModel: ProviderHistoryModel { .cumulativeSnapshotOnly }
     public let displayName = "OpenCode"
 
     private let dbURL: URL
@@ -70,13 +68,6 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
                                         disclosure: disclosure)
         }
         return ProviderAvailability(available: true, detail: "found \(dbURL.path)", disclosure: disclosure)
-    }
-
-    /// db 與 wal 同 id 各報一筆:WAL 模式下寫入常只落 `-wal`,主檔 mtime 可能停在上次
-    /// checkpoint —— diag 的同 id 合併取較新者,WAL 活躍不得誤判 stale(R2 grok F3)。
-    public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        [DiagnosticSourceDescriptor(id: .opencodeDb, url: dbURL),
-         DiagnosticSourceDescriptor(id: .opencodeDb, url: URL(fileURLWithPath: dbURL.path + "-wal"))]
     }
 
     public func explainDataSources() -> String {
@@ -239,8 +230,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
         // highWater 與全部基準同存於**同一** FileScanMark → 原子同進退(G2)。
         newState.files[key] = FileScanMark(offset: maxSeen, size: size, context: context)
         return (AdapterRefreshResult(events: events, rateLimits: [],
-                                     scannedFiles: rows.isEmpty ? 0 : 1, parseErrors: parseErrors,
-                                     completeness: .complete),   // 整輪讀取成功才走到這(任何 sqlite 錯誤已在上游 throw)
+                                     scannedFiles: rows.isEmpty ? 0 : 1, parseErrors: parseErrors),   // 整輪讀取成功才走到這(任何 sqlite 錯誤已在上游 throw)
                 newState)
     }
 

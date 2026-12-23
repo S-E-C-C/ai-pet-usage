@@ -1,6 +1,5 @@
 import SwiftUI
 import UsageCore
-import PetCore
 
 // MARK: - 共用格式化
 
@@ -14,7 +13,7 @@ func costDisplay(_ c: CostResult) -> (value: String, caption: String?) { ReportG
 func costText(_ c: CostResult) -> String { costDisplay(c).value }
 
 func countdown(to date: Date?, now: Date = Date()) -> String {
-    // 邏輯移至 UsageCore.ResetLabel(可單元測試;menu 面板 compact reset 共用同一倒數)。
+    // 邏輯移至 UsageCore.ResetLabel(可單元測試;menu 面板 5h 倒數共用同一函式)。
     ResetLabel.countdown(to: date, now: now)
 }
 
@@ -29,9 +28,9 @@ func timeAgo(_ date: Date?, now: Date = Date()) -> String {
 
 // MARK: - 根視圖(工具列統一 Export,依分頁切換行為)
 
-/// 分頁順序 = Today | Limits | Projects | Models | Trends(Usage-M3 B 新增獨立 Models 分頁)。
+/// 分頁順序 = Today | Projects | Models | Trends(Usage-M3 B 新增獨立 Models 分頁)。
 enum DashboardTab: Hashable {
-    case today, limits, projects, models, trends
+    case today, projects, models, trends
 }
 
 struct DashboardRoot: View {
@@ -41,7 +40,6 @@ struct DashboardRoot: View {
     var body: some View {
         TabView(selection: $tab) {
             TodayView().tabItem { Label("Today", systemImage: "sun.max") }.tag(DashboardTab.today)
-            LimitsView().tabItem { Label("Limits", systemImage: "gauge.with.needle") }.tag(DashboardTab.limits)
             // isActive:Projects 是否為當前分頁。切離 → 清除 bottom inspector 的選取;切回 → inspector 一律從關閉開始
             // (Usage-M3 A1 owner ruling 2026-09-29)。`tab` 是本地 @State,於 body 讀取不違反 RAM-P0 的 Observation
             // 隔離(只追蹤 $tab,不回讀 model 可觀測屬性)。
@@ -53,9 +51,17 @@ struct DashboardRoot: View {
             TrendsView().tabItem { Label("Trends", systemImage: "chart.xyaxis.line") }.tag(DashboardTab.trends)
         }
         .frame(minWidth: 860, minHeight: 600)
-        .onAppear { model.dashboardOpened() }
+        .onAppear {
+            model.noteDashboardTab(tab, reload: false)
+            model.dashboardOpened()
+        }
         .onDisappear { model.dashboardClosed() }
+        .onChange(of: tab) { _, newTab in model.noteDashboardTab(newTab) }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                AppMarkSwiftUIView(fallbackEmoji: "🐾", pointSize: 22)
+                    .help("AI Pet Usage")
+            }
             // macOS 26 玻璃工具列會把同一 ToolbarItemGroup 的項目合進一顆共用膠囊:
             // 「Refreshed just now」溢出膠囊寬、刷新中 spinner 與分享鈕黏成一團、
             // 深色下膠囊幾乎不可見(2026-08-08 使用者回報)。改為:文字退出膠囊
@@ -105,7 +111,7 @@ struct DashboardRoot: View {
     private var exportButton: some View {
         Button {
             switch tab {
-            case .today, .limits: model.exportToday()
+            case .today: model.exportToday()
             case .projects: model.exportCurrentRange()
             case .models: model.exportModelsRange()   // Models 自己的 range(非 Projects 的)
             case .trends: model.exportTrends()
@@ -119,7 +125,6 @@ struct DashboardRoot: View {
     private var exportLabel: String {
         switch tab {
         case .today: return "Export Today"
-        case .limits: return "Export Snapshot"
         case .projects, .models: return "Export Range"
         case .trends: return "Export Trends"
         }
@@ -316,62 +321,6 @@ struct StatusBadge: View {
     }
 }
 
-/// Limits 頁 Claude 本機估算 bar(v0.8 A2b)。**顯示的 main / secondary 文字全部**來自
-/// `EstimateBarText.render`(→ `EstimateRowText`);本 view 不自呼 `ResetLabel.countdown`、
-/// 不讀 `Date()`、不自行格式化 tokens / % / `no budget set` / `rolling 7-day` —— 所有相對 reset
-/// 文字由呼叫端注入的 `now` 控制,與 Today 卡 / CLI 同一張 estimate vocabulary。gauge 由 estimate-domain
-/// `usedPercent` 餵、affordance 用抽出的共用 predicate(規則不改);`.help` 是固定句 chrome(非 vocabulary)。
-struct EstimateBar: View {
-    @Environment(\.openSettings) private var openSettings
-    let title: String
-    let window: LimitWindowState
-    let kind: LimitWindowKind
-    let now: Date
-    let warn: Double
-    var danger: Double = 99.5
-    var showBudgetAffordance = false
-
-    var body: some View {
-        let m = EstimateBarText.render(window: window, kind: kind, now: now)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.caption.weight(.medium)).foregroundStyle(Theme.textPrimary)
-                Spacer()
-                Text(m.main).font(.caption).monospacedDigit().foregroundStyle(Theme.textPrimary)
-            }
-            GaugeBar(percent: m.gaugePercent ?? 0, warn: warn, danger: danger)
-                .frame(height: 6)
-                .opacity(m.gaugePercent == nil ? 0.25 : 1)
-            HStack {
-                Text(m.secondary).font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textSecondary)
-                Spacer()
-            }
-            // affordance predicate byte-semantic unchanged(抽成共用 helper);chrome 保留。
-            if BudgetAffordance.limitsEstimateBarShowsBudgetButton(window: window, showBudgetAffordance: showBudgetAffordance) {
-                HStack(spacing: 6) {
-                    Text("Percent unavailable").font(.caption2).foregroundStyle(Theme.textMuted)
-                    Button("Set estimated budget…") {
-                        NSApp.activate(ignoringOtherApps: true)
-                        openSettings()
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption2)
-                }
-            }
-        }
-        .help(helpText)
-    }
-
-    /// idle / no-data 的固定說明句 tooltip(chrome;非 vocabulary —— 不格式化任何數值,只依 window 布林選一句)。
-    private var helpText: String {
-        if window.idle { return "No active 5h window found in local Claude logs." }
-        if window.usedPercent == nil, window.usedTokens == nil, showBudgetAffordance {
-            return "No local Claude usage found."
-        }
-        return ""
-    }
-}
-
 /// 純 SwiftUI 長條時間軸:單一 plot-area hover,tooltip 跟隨游標(A4)。
 struct HourlyChart: View {
     let buckets: [HourBucket]
@@ -514,6 +463,43 @@ struct HourlyChart: View {
     }
 }
 
+// MARK: - Colab credits (opt-in Today card)
+
+struct ColabCreditsDashboardCard: View {
+    let status: ColabCreditsStatus
+    let now: Date
+
+    var body: some View {
+        let brand = ProviderBrands.brand(for: "colab")
+        let p = status.presentation(now: now)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ProviderDot(brand: brand)
+                Text(brand.displayName).font(Theme.FontScale.cardTitle)
+                Spacer()
+                if let age = p.age {
+                    Text(age).font(.caption).monospacedDigit().foregroundStyle(Theme.textSecondary)
+                }
+            }
+            if let detail = p.detail {
+                Text(p.primary).font(.title3.weight(.semibold)).monospacedDigit()
+                Text("\(detail)\(p.stale ? " · refresh failed or stale" : "")")
+                    .font(Theme.FontScale.secondaryInfo)
+                    .foregroundStyle(p.stale ? .orange : Theme.textSecondary)
+            } else {
+                Text(p.primary)
+                    .font(Theme.FontScale.secondaryInfo)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        .help(p.tooltip)
+    }
+}
+
 // MARK: - Page 1: Today
 
 struct TodayView: View {
@@ -539,12 +525,6 @@ struct TodayView: View {
                     StatTile(title: "Estimated cost", value: cost.value, caption: cost.caption)
                     StatTile(title: "Burn rate", value: "\(tk(Int(dash.burnRateTokensPerHour)))/h",
                              caption: burnCaption(dash))
-                    if model.settings.appMode == .full {
-                        StatTile(title: "Pet",
-                                 value: "\(model.speciesDisplayName) · \(model.mood.mood.rawValue)",
-                                 caption: model.mood.reason)
-                            .help("\(PetInfo.tooltip)\n\nLv.\(model.petState.level) · fullness \(Int(model.petState.hunger))%")
-                    }
                 }
 
                 Text("Coding agents").font(Theme.FontScale.cardTitle)
@@ -558,8 +538,19 @@ struct TodayView: View {
                         AgentCard(snapshot: snap,
                                   limit: dash.limitStates.first { $0.providerId == snap.providerId },
                                   reported: dash.reportedLimits.first { $0.providerId == snap.providerId },
+                                  antigravityQuota: snap.providerId == "antigravity" ? dash.antigravityQuota : nil,
+                                  cursorQuota: snap.providerId == "cursor-ide" && model.cursorPlanQuotaActive
+                                    ? model.cursorQuota.status.snapshot : nil,
                                   now: now)
                     }
+                }
+
+                if model.settings.colabCreditsEnabled {
+                    Text("Colab compute credits")
+                        .font(Theme.FontScale.cardTitle)
+                    Text("Account balance from `colab usage` (not token usage from local logs)")
+                        .font(.caption2).foregroundStyle(Theme.textMuted)
+                    ColabCreditsDashboardCard(status: model.colabCredits.status, now: now)
                 }
 
                 HStack(alignment: .top, spacing: 16) {
@@ -695,282 +686,197 @@ struct ProjectShareRow: View {
     }
 }
 
+// MARK: - Agent cards (usage and limits of one provider)
+
+/// One limit window as shown on a card. All texts come from the shared closed vocabularies
+/// (`ReportedLimitText`, `AntigravityQuotaDisplay`, `CursorQuotaDisplay`).
+struct LimitMeter {
+    let label: String
+    let text: String
+    var detail = ""
+    let percent: Double?   // nil = no reading: empty bar, never 0
+    var corrected = false
+
+    init(label: String, text: String, percent: Double?) {
+        self.label = label
+        self.text = text
+        self.percent = percent
+    }
+
+    init(label: String, field: ReportedLimitField, cue: ReportedLimitCue, now: Date) {
+        let r = ReportedLimitText.render(field: field, cue: cue, now: now)
+        self.init(label: label, text: r.main, percent: r.gaugePercent)
+        detail = r.secondary
+        if case .provided(_, _, _, true) = field { corrected = true }
+    }
+}
+
+/// Meters that belong together; with a title they get their own box (Account / Fable, Gemini / Claude and GPT, …).
+struct LimitMeterGroup {
+    var title: String?
+    let meters: [LimitMeter]
+}
+
+struct LimitMeterGroupView: View {
+    let group: LimitMeterGroup
+    let warn: Double
+    let danger: Double
+
+    var body: some View {
+        if let title = group.title {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                rows
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        } else {
+            VStack(alignment: .leading, spacing: 6) { rows }
+        }
+    }
+
+    private var rows: some View {
+        ForEach(Array(group.meters.enumerated()), id: \.offset) { _, meter in
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(meter.label).frame(width: 78, alignment: .leading).foregroundStyle(Theme.textMuted)
+                    Text(meter.text)
+                    Spacer(minLength: 4)
+                    if meter.corrected { Text("corrected").foregroundStyle(.orange) }
+                    Text(meter.detail).foregroundStyle(Theme.textMuted).lineLimit(1)
+                }
+                UsageQuotaProgressBar(percent: meter.percent, warn: warn, danger: danger, width: nil)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 struct AgentCard: View {
-    @Environment(\.openSettings) private var openSettings
+    @Environment(AppModel.self) private var model
     let snapshot: UsageSnapshot
     let limit: ProviderLimitState?
     /// provider-reported 四態投影(usage ≠ limits split,M1);與本機用量是兩個資料域。
     let reported: ProviderReportedLimits?
+    let antigravityQuota: AntigravityQuotaSnapshot?
+    let cursorQuota: CursorQuotaSnapshot?
     /// 相對時間片段的單一時刻(D46/D51:投影不自讀 `Date()`)。
     let now: Date
 
     var body: some View {
         let brand = ProviderBrands.brand(for: snapshot.providerId, displayName: snapshot.displayName)
-        // owner spike-repair Phase 2(compact 卡):domain 說明移到「Coding agents」下的共用 caption;每卡不再重複
-        // 「Local observed usage…」與 per-provider 的 provider-reported 標題。行數不再強制恆等(A3 的恆-7-行由 owner
-        // 明示放棄:不留恆置 `—` 佔位)。底層 UsageSnapshot / limits 語意完全不變 —— 純呈現。
+        let limits = limitGroups
         VStack(alignment: .leading, spacing: 6) {
-            // 1. header(dot + 名稱 + 方案 chip + 狀態)
             HStack(spacing: 6) {
                 ProviderDot(brand: brand)
-                Text(snapshot.displayName).font(Theme.FontScale.cardTitle)
+                Text(snapshot.displayName).font(Theme.FontScale.cardTitle).foregroundStyle(Theme.textPrimary)
                 if let plan = limit?.planType {
                     PlanChip(plan: plan)   // A7:訂閱方案 chip(Max 20x / Plus / SuperGrok)
                 }
                 Spacer()
                 StatusBadge(status: snapshot.status)
             }
-            .help("\(brand.displayName) — shown as \(brand.code) in the menu bar and pet gauges")
+            .help("\(brand.displayName) — shown as \(brand.code) in the menu bar")
 
-            // 2. 本機用量:today 大數字 + in/out/cache(domain 由共用 caption 標示)
-            metric("today", tk((snapshot.tokenInput ?? 0) + (snapshot.tokenOutput ?? 0) + (snapshot.tokenCache ?? 0)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("today").font(.caption2).foregroundStyle(Theme.textMuted)
+                Text(tk((snapshot.tokenInput ?? 0) + (snapshot.tokenOutput ?? 0) + (snapshot.tokenCache ?? 0)))
+                    .font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Theme.textPrimary)
+            }
             Text("in \(tk(snapshot.tokenInput ?? 0)) · out \(tk(snapshot.tokenOutput ?? 0)) · cache \(tk(snapshot.tokenCache ?? 0))")
-                .font(Theme.FontScale.secondaryInfo)
-                .foregroundStyle(Theme.textSecondary)
 
-            // 3. provider-reported 限額:5h/weekly 併一行;整組不提供 → 單行(不重複兩次 Not provided)。四態投影不變。
-            limitsLine
-
-            // 4. estimate:僅在有 active estimate 窗時 render(非 claude / 缺載體 / official 治理中 → 不渲染,
-            // 不留恆置 `—`)。行只在 claude 有內容時出現,故不再需要舊那條「available for Claude Code only」help。
-            if let est = meaningfulEstimateLine {
-                Text(est)
-                    .font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textMuted)
+            if let header = limits.header {
+                Text(header).font(.caption2).foregroundStyle(Theme.textMuted)
             }
-
-            // 5. Set estimated budget 按鈕(predicate 與今日 byte-identical;estimate 域控制,D13)
-            if BudgetAffordance.todayButtonVisible(snapshot: snapshot, limit: limit) {
-                Button("Set estimated budget…") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openSettings()
-                }
-                .buttonStyle(.link)
-                .font(.caption2)
+            ForEach(Array(limits.groups.enumerated()), id: \.offset) { _, group in
+                LimitMeterGroupView(group: group, warn: model.settings.core.warnThresholdPercent,
+                                    danger: model.settings.core.dangerThresholdPercent)
             }
-            // 6. 既有 shareSafeError 行(條件行,不改;error 保持可見)
+            if limits.groups.isEmpty {
+                Text("Limits · not provided by this source").foregroundStyle(Theme.textMuted)
+            }
+            activityLine
+
             if let err = snapshot.shareSafeError {
                 Text(err).font(.caption2).foregroundStyle(.red).lineLimit(2)
             }
         }
+        .font(Theme.FontScale.secondaryInfo)
+        .foregroundStyle(Theme.textSecondary)
         .padding(12)
-        // owner spike#3 §3:卡片填滿 LazyVGrid 列高 → 同一列的 Claude/Codex/Grok 灰卡等高(不靠假 `—` 佔位)。
+        // owner spike#3 §3:卡片填滿 LazyVGrid 列高 → 同一列的灰卡等高。
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    /// provider-reported 限額(compact):兩窗皆 `.notProvidedBySource`(adapter capability 明示不提供)→ 單行;
-    /// 否則 5h / weekly 各自**一列**(owner spike #2 refinement:不再併一行——併一行太密、會換行;改固定寬度標籤欄
-    /// 讓兩列數值對齊)。provided / temporarilyUnavailable / 混合皆帶真實資訊。缺載體 → 單行中性佔位。
-    @ViewBuilder
-    private var limitsLine: some View {
-        if let reported {
-            if isNotProvided(reported.fiveHour) && isNotProvided(reported.weekly) {
-                // owner spike#3 §3:整組不提供 → 兩列(語意同「單行 Not provided」,純呈現)。
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Limits")
-                    Text("Not provided by this source")
+    /// Burn rate, when the limit will run out at this pace, and the last use.
+    @ViewBuilder private var activityLine: some View {
+        if let limit {
+            HStack(spacing: 12) {
+                if limit.burnRateTokensPerHour > 0 {
+                    Label("\(tk(Int(limit.burnRateTokensPerHour)))/h", systemImage: "flame").help("Tokens in the last hour")
                 }
-                .font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textMuted)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    limitRow("5h", reportedInline(\.fiveHour))
-                    limitRow("weekly", reportedInline(\.weekly))
-                }
-                .font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textSecondary)
-            }
-        } else {
-            Text("Limits · —")
-                .font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textMuted)
-        }
-    }
-
-    /// 一列限額:固定寬度標籤欄(5h / weekly 對齊)+ 值。
-    private func limitRow(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 6) {
-            Text(label).frame(width: 46, alignment: .leading).foregroundStyle(Theme.textMuted)
-            Text(value)
-        }
-    }
-
-    private func isNotProvided(_ field: ReportedLimitField) -> Bool {
-        if case .notProvidedBySource = field { return true }
-        return false
-    }
-
-    /// 四態單行文字(主文,次行非空時接 ` · 次行`);載體缺席時 `—`(A3 佔位,不縮行)。
-    private func reportedInline(_ kp: KeyPath<ProviderReportedLimits, ReportedLimitField>) -> String {
-        guard let reported else { return "—" }
-        return ReportedLimitText.inline(field: reported[keyPath: kp], cue: reported.cue, now: now)
-    }
-
-    /// Today 卡第 7 行:claude 至少一窗 active → estimate 文字;非 claude / 載體缺席 → `—`。
-    private var estimateLine: String {
-        guard let reported, let limit else { return "—" }
-        return EstimateRowText.todayLine(reported: reported, limit: limit, now: now)
-    }
-
-    /// estimate 列文字,僅在有 active estimate 窗時回傳(claude-code ∧ official ∈ {expiredUnusable, absent},
-    /// 即 `EstimateRowText.todayLine` :248 產生實質內容的同一訊號);否則 nil → compact 卡不渲染該行
-    ///(隱藏非 claude 的 `—`,也隱藏「official 窗治理中」的 `… · —` 尾巴,對齊 owner mockup)。
-    private var meaningfulEstimateLine: String? {
-        guard let reported, reported.fiveHourEstimateActive || reported.weeklyEstimateActive else { return nil }
-        let line = estimateLine
-        return (line == "—" || line.isEmpty) ? nil : line
-    }
-
-    private func metric(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.caption2).foregroundStyle(Theme.textMuted)
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
-        }
-    }
-}
-
-// MARK: - Page 2: Limits
-
-struct LimitsView: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let dash = model.dashboard
-        // D46/D51:相對時間片段共用單一 `now`。
-        let now = Date()
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(model.orderedLimitStates) { limit in
-                    LimitRow(limit: limit,
-                             snapshot: dash.snapshots.first { $0.providerId == limit.providerId },
-                             reported: dash.reportedLimits.first { $0.providerId == limit.providerId },
-                             now: now,
-                             warn: model.settings.core.warnThresholdPercent,
-                             danger: model.settings.core.dangerThresholdPercent)
-                }
-
-                // D7:提示改由 presence 驅動 —— 任一 hook 落地檔皆不存在(`.hookNotInstalled` 的超集,
-                // 殘留 provided 期間也顯);不再用 `usedPercent == nil` 猜。提示句不改字。
-                if dash.reportedLimits.first(where: { $0.providerId == "claude-code" })?.statuslinePresent == false {
-                    Label("Claude Code official limits appear automatically when a statusline hook saves Claude Code's payload locally — run `aipet install-hook` once to set it up (if your statusLine already points at a script, it wraps that script untouched). Without it, set an estimated token budget in Settings → Limits.",
-                          systemImage: "info.circle")
-                        .font(Theme.FontScale.note)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            .padding(16)
-        }
-    }
-}
-
-struct LimitRow: View {
-    let limit: ProviderLimitState
-    let snapshot: UsageSnapshot?
-    /// provider-reported 四態投影;與本機估算是兩個資料域。
-    let reported: ProviderReportedLimits?
-    /// 相對時間片段的單一時刻(D46/D51)。
-    let now: Date
-    let warn: Double
-    var danger: Double = 99.5
-
-    var body: some View {
-        let brand = ProviderBrands.brand(for: limit.providerId, displayName: snapshot?.displayName)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                ProviderDot(brand: brand)
-                Text(snapshot?.displayName ?? limit.providerId).font(Theme.FontScale.cardTitle)
-                if let plan = limit.planType {
-                    PlanChip(plan: plan)   // A7:與 Today 卡同一呈現("plus" → "Plus")
-                }
-                Spacer()
-                if let snapshot { StatusBadge(status: snapshot.status) }
-            }
-            .help("\(brand.displayName) — shown as \(brand.code) in the menu bar and pet gauges")
-            // provider-reported 標題(封閉字串;與 Today 卡同一張表)
-            Text(ReportedLimitText.header(providerId: limit.providerId))
-                .font(.caption2).foregroundStyle(Theme.textMuted)
-            // provider-reported 兩條 bar:只吃投影輸出 + corrected chrome(D27:型別上進不了 affordance)
-            HStack(alignment: .top, spacing: 24) {
-                reportedBar("5-hour window", reported?.fiveHour ?? .unknownCapability)
-                reportedBar("Weekly window", reported?.weekly ?? .unknownCapability)
-            }
-            // 本機估算 bar(v0.8 A2b:新 EstimateBar,文字全來自 EstimateRowText、reset 由注入 now 控制):
-            // 只 claude、只該窗 estimate active 時渲染(D16/D30)
-            if let reported, reported.providerId == "claude-code",
-               reported.fiveHourEstimateActive || reported.weeklyEstimateActive {
-                HStack(alignment: .top, spacing: 24) {
-                    if reported.fiveHourEstimateActive {
-                        EstimateBar(title: "Estimated from local logs (your budget) · 5-hour",
-                                    window: limit.fiveHour, kind: .fiveHour, now: now,
-                                    warn: warn, danger: danger, showBudgetAffordance: true)
-                    }
-                    if reported.weeklyEstimateActive {
-                        EstimateBar(title: "Estimated from local logs (your budget) · Weekly",
-                                    window: limit.weekly, kind: .weekly, now: now,
-                                    warn: warn, danger: danger, showBudgetAffordance: true)
-                    }
-                }
-            }
-            HStack(spacing: 16) {
-                Label("\(tk(Int(limit.burnRateTokensPerHour)))/h burn", systemImage: "flame")
                 if let projected = limit.projectedExhaustionAt {
                     Label("limit in ~\(countdown(to: projected))", systemImage: "hourglass")
-                        .foregroundStyle(projected.timeIntervalSinceNow < 5400 ? .orange : Theme.textSecondary)
+                        .foregroundStyle(projected.timeIntervalSince(now) < 5400 ? .orange : Theme.textSecondary)
                 }
                 if let lastEvent = limit.lastEventAt {
-                    Label("last event \(timeAgo(lastEvent))", systemImage: "clock")
-                }
-                Spacer()
-            }
-            .font(Theme.FontScale.secondaryInfo)
-            .foregroundStyle(Theme.textSecondary)
-            if let source = limit.lastSourceDescription {
-                Text(source).font(.caption2).foregroundStyle(Theme.textMuted)
-            }
-        }
-        .padding(14)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    /// provider-reported bar:由投影輸出(main / secondary / gaugePercent)+ corrected chrome 建構。
-    /// 這裡是唯一呼叫 `ReportedLimitText.render` 的地方;`ReportedLimitBar` 本身收不到 `LimitWindowState`。
-    private func reportedBar(_ title: String, _ field: ReportedLimitField) -> ReportedLimitBar {
-        let r = ReportedLimitText.render(field: field, cue: reported?.cue ?? .none, now: now)
-        var corrected = false
-        if case .provided(_, _, _, let c) = field { corrected = c }
-        return ReportedLimitBar(title: title, main: r.main, secondary: r.secondary,
-                                gaugePercent: r.gaugePercent, corrected: corrected, warn: warn, danger: danger)
-    }
-}
-
-/// provider-reported 限額的 bar(D27):輸入**只有** `ReportedLimitText` 投影輸出 + `corrected` chrome 旗標。
-/// 刻意**沒有** `LimitWindowState` / `showBudgetAffordance` 參數 —— 型別層保證 `Percent unavailable` /
-/// `Set estimated budget…` 這類 estimate 域 affordance 絕不會出現在 provider-reported 區塊。
-struct ReportedLimitBar: View {
-    let title: String
-    let main: String
-    let secondary: String
-    /// nil = 非 provided → 空軌、無 % 文字(不再 `usedPercent ?? 0`)。
-    let gaugePercent: Double?
-    let corrected: Bool
-    let warn: Double
-    var danger: Double = 99.5
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.caption.weight(.medium)).foregroundStyle(Theme.textPrimary)
-                Spacer()
-                Text(main).font(.caption).monospacedDigit().foregroundStyle(Theme.textPrimary)
-            }
-            GaugeBar(percent: gaugePercent ?? 0, warn: warn, danger: danger)
-                .frame(height: 6)
-                .opacity(gaugePercent == nil ? 0.25 : 1)
-            HStack {
-                Text(secondary).font(Theme.FontScale.secondaryInfo).foregroundStyle(Theme.textSecondary)
-                Spacer()
-                if corrected {
-                    Text("corrected").font(.caption2).foregroundStyle(.orange)   // chrome(不進次行片段)
+                    Label(timeAgo(lastEvent, now: now), systemImage: "clock").help(limit.lastSourceDescription ?? "Last use")
                 }
             }
+            .font(.caption2)
         }
+    }
+
+    private var limitGroups: (header: String?, groups: [LimitMeterGroup]) {
+        func asOf(_ date: Date) -> String {
+            StatuslineAge.asOfLabel(observedAt: date, now: now).map { " · \($0)" } ?? ""
+        }
+        if let quota = antigravityQuota, !quota.groups.isEmpty {
+            return ("\(AntigravityQuotaDisplay.categoryName) official quota" + asOf(quota.fetchedAt),
+                    AntigravityQuotaDisplay.orderedGroups(quota.groups).map { group in
+                let id = AntigravityQuotaDisplay.groupId(forGroupName: group.name) ?? ""
+                let buckets = id == AntigravityQuotaDisplay.argonId
+                    ? group.buckets.filter { $0.windowMinutes != 300 } : group.buckets
+                return LimitMeterGroup(title: AntigravityQuotaDisplay.meterLabel(forGroupId: id) ?? group.name,
+                                       meters: buckets.map { bucket in
+                    let expired = AntigravityQuotaDisplay.isExpired(bucket, fetchedAt: quota.fetchedAt, now: now)
+                    return LimitMeter(label: bucket.windowMinutes == 300 ? "5h" : "weekly",
+                                      text: AntigravityQuotaDisplay.bucketSummary(bucket, fetchedAt: quota.fetchedAt, now: now),
+                                      percent: expired ? nil : bucket.usedPercent)
+                })
+            })
+        }
+        if let quota = cursorQuota {
+            let expired = quota.isPastBillingEnd(now: now)
+            func meter(_ id: String, _ fallback: String, _ used: Double) -> LimitMeter {
+                LimitMeter(label: CursorQuotaDisplay.meterLabel(forChromeId: id) ?? fallback,
+                           text: CursorQuotaDisplay.meterSummary(used, quota: quota, now: now), percent: expired ? nil : used)
+            }
+            return ("Official quota — monthly plan usage" + asOf(quota.fetchedAt),
+                    [LimitMeterGroup(title: CursorQuotaDisplay.categoryName,
+                                     meters: [meter(CursorQuotaDisplay.autoId, "Models", quota.autoPercentUsed),
+                                              meter(CursorQuotaDisplay.apiId, "Other models", quota.apiPercentUsed)])])
+        }
+        let cue = reported?.cue ?? .none
+        let scoped = snapshot.providerId == "claude-code" ? limit?.modelScopedWeekly ?? [] : []
+        var account: [LimitMeter] = []
+        if let reported, !(reported.fiveHour == .notProvidedBySource && reported.weekly == .notProvidedBySource) {
+            if LimitMeterChrome.showsFiveHourLimitUI(providerId: snapshot.providerId, reported: reported) {
+                account.append(LimitMeter(label: "5h", field: reported.fiveHour, cue: cue, now: now))
+            }
+            account.append(LimitMeter(label: LimitMeterChrome.periodLimitLabel(providerId: snapshot.providerId),
+                                      field: reported.weekly, cue: cue, now: now))
+        }
+        var groups = account.isEmpty ? [] : [LimitMeterGroup(title: scoped.isEmpty ? nil : "Account", meters: account)]
+        groups += scoped.map { row in
+            LimitMeterGroup(title: row.displayName, meters: [
+                LimitMeter(label: "weekly", field: .provided(percent: row.usedPercent, resetsAt: row.resetsAt,
+                                                             confidence: .high, corrected: false), cue: cue, now: now),
+            ])
+        }
+        return (nil, groups)
     }
 }
 

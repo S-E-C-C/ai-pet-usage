@@ -18,6 +18,20 @@ public struct ProviderDaySummary: Codable, Sendable, Identifiable {
     }
 }
 
+/// Today's usage on the **UTC** day, for the L0 surfaces only (menu usage strip, widget today line,
+/// `aipet usage --json`). Everything else in `DashboardState` uses the local day.
+public struct TodayUTCTotals: Sendable, Equatable {
+    public var totals: TokenBreakdown
+    public var cost: CostResult
+    public var tokensByProvider: [String: TokenBreakdown]
+    public static let zero = TodayUTCTotals(totals: .zero, cost: .zero, tokensByProvider: [:])
+    public init(totals: TokenBreakdown, cost: CostResult, tokensByProvider: [String: TokenBreakdown]) {
+        self.totals = totals
+        self.cost = cost
+        self.tokensByProvider = tokensByProvider
+    }
+}
+
 public struct DashboardState: Sendable {
     public var generatedAt: Date
     public var snapshots: [UsageSnapshot]
@@ -27,6 +41,8 @@ public struct DashboardState: Sendable {
     public var todayTotals: TokenBreakdown
     public var todayCost: CostResult
     public var todayByProvider: [ProviderDaySummary]
+    /// UTC-day totals for the L0 surfaces; `todayTotals` / `todayCost` / `todayByProvider` are local-day.
+    public var todayUTC: TodayUTCTotals
     public var burnRateTokensPerHour: Double
     public var burnCostPerHour: Double
     public var hourly: [HourBucket]
@@ -34,6 +50,12 @@ public struct DashboardState: Sendable {
     public var models: [ModelUsageSummary]
     public var dataQuality: [String]
     public var lastRefreshAt: Date?
+    /// Official multi-bucket quota from `agy /usage` (Gemini / Claude+GPT).
+    public var antigravityQuota: AntigravityQuotaSnapshot?
+    /// `false` when `dashboard(todayChrome: false)` omitted chart slices; carry-forward uses `preservingTodayAnalytics`.
+    public var todayAnalyticsIncluded: Bool
+    /// Charts were copied from a prior dashboard (eligible as carry source on the next lite refresh).
+    public var todayChartsCarriedForward: Bool
 
     /// 分享安全:GUI「Data quality」清單顯示用。每則過 fail-closed allowlist(`safeDataQuality`),
     /// 絕不外洩路徑/原始錯誤/絕對時間。原文 `dataQuality` 保留給 CLI `aipet status --full` 與報告 sink。
@@ -44,7 +66,8 @@ public struct DashboardState: Sendable {
     public static let empty = DashboardState(
         generatedAt: .distantPast, snapshots: [], limitStates: [], reportedLimits: [], todayTotals: .zero,
         todayCost: .zero, todayByProvider: [], burnRateTokensPerHour: 0, burnCostPerHour: 0,
-        hourly: [], topProjects: [], models: [], dataQuality: [], lastRefreshAt: nil
+        hourly: [], topProjects: [], models: [], dataQuality: [], lastRefreshAt: nil,
+        antigravityQuota: nil, todayAnalyticsIncluded: true, todayChartsCarriedForward: false
     )
 
     public init(generatedAt: Date, snapshots: [UsageSnapshot], limitStates: [ProviderLimitState],
@@ -52,7 +75,10 @@ public struct DashboardState: Sendable {
                 todayTotals: TokenBreakdown, todayCost: CostResult, todayByProvider: [ProviderDaySummary],
                 burnRateTokensPerHour: Double, burnCostPerHour: Double, hourly: [HourBucket],
                 topProjects: [ProjectSummary], models: [ModelUsageSummary],
-                dataQuality: [String], lastRefreshAt: Date?) {
+                dataQuality: [String], lastRefreshAt: Date?,
+                antigravityQuota: AntigravityQuotaSnapshot? = nil,
+                todayAnalyticsIncluded: Bool = true, todayChartsCarriedForward: Bool = false,
+                todayUTC: TodayUTCTotals = .zero) {
         self.generatedAt = generatedAt
         self.snapshots = snapshots
         self.limitStates = limitStates
@@ -60,6 +86,7 @@ public struct DashboardState: Sendable {
         self.todayTotals = todayTotals
         self.todayCost = todayCost
         self.todayByProvider = todayByProvider
+        self.todayUTC = todayUTC
         self.burnRateTokensPerHour = burnRateTokensPerHour
         self.burnCostPerHour = burnCostPerHour
         self.hourly = hourly
@@ -67,20 +94,26 @@ public struct DashboardState: Sendable {
         self.models = models
         self.dataQuality = dataQuality
         self.lastRefreshAt = lastRefreshAt
+        self.antigravityQuota = antigravityQuota
+        self.todayAnalyticsIncluded = todayAnalyticsIncluded
+        self.todayChartsCarriedForward = todayChartsCarriedForward
     }
-}
 
-/// #48 pivot §7:per-provider data action(fullReindex 時逐 provider 如實揭示)。
-/// counts 僅供固定 count-only 呈現——絕不攜帶 event ID、unknown key、path 或 payload。
-public enum ProviderDataAction: Equatable, Sendable {
-    case replaced
-    case appendedCumulative
-    case preservedHistoryMismatch(retained: Int, missing: Int, changed: Int,
-                                  duplicates: Int, canonicalizationErrors: Int)
-    case preservedIncomplete
-    case preservedUnavailable
-    case notAttempted
-    case failedBeforeCommit
+    /// Menu-bar / FSEvents path keeps prior Today-tab charts when `todayChrome` was skipped on refresh.
+    /// Ingest + limits + snapshots in `fresh` are always authoritative; chart slices are optional carry-forward only.
+    public func preservingTodayAnalytics(from previous: DashboardState) -> DashboardState {
+        guard !todayAnalyticsIncluded else { return self }
+        let chartsFromPrior = previous.todayAnalyticsIncluded || previous.todayChartsCarriedForward
+        guard chartsFromPrior else { return self }
+        guard Calendar.current.isDate(generatedAt, inSameDayAs: previous.generatedAt) else { return self }
+        guard todayTotals.total > 0 else { return self }
+        var d = self
+        d.hourly = previous.hourly
+        d.topProjects = previous.topProjects
+        d.models = previous.models
+        d.todayChartsCarriedForward = true
+        return d
+    }
 }
 
 public struct RefreshOutcome: Sendable {
@@ -89,16 +122,12 @@ public struct RefreshOutcome: Sendable {
     public var insertedEvents: Int
     /// 另一個行程(app ↔ CLI)正持有資料鎖,本次刷新未執行寫入。
     public var skipped: Bool
-    /// #48 §7:fullReindex 時逐 requested provider 的 data action(增量刷新為空)。
-    public var providerOutcomes: [String: ProviderDataAction]
-
     public init(transitions: [LimitTransition], dashboard: DashboardState, insertedEvents: Int,
-                skipped: Bool = false, providerOutcomes: [String: ProviderDataAction] = [:]) {
+                skipped: Bool = false) {
         self.transitions = transitions
         self.dashboard = dashboard
         self.insertedEvents = insertedEvents
         self.skipped = skipped
-        self.providerOutcomes = providerOutcomes
     }
 }
 
@@ -156,9 +185,11 @@ public struct TrendsData: Sendable {
     public var streak: UsageStreak
     public var thisWeekTokens: Int     // 最近 7 天
     public var lastWeekTokens: Int     // 前一個 7 天
+    /// False when retention cuts into the previous 7 days: `lastWeekTokens` is then partial, not comparable.
+    public var lastWeekComplete: Bool
 
     public init(rangeDays: Int, startDay: Date, endDay: Date, daily: [DayBucket],
-                streak: UsageStreak, thisWeekTokens: Int, lastWeekTokens: Int) {
+                streak: UsageStreak, thisWeekTokens: Int, lastWeekTokens: Int, lastWeekComplete: Bool = true) {
         self.rangeDays = rangeDays
         self.startDay = startDay
         self.endDay = endDay
@@ -166,22 +197,29 @@ public struct TrendsData: Sendable {
         self.streak = streak
         self.thisWeekTokens = thisWeekTokens
         self.lastWeekTokens = lastWeekTokens
+        self.lastWeekComplete = lastWeekComplete
     }
 }
 
-/// FSEvents 檔案監看計畫:要監看的目錄 + 只在變更路徑命中白名單時才觸發 refresh。
-public struct WatchPlan: Sendable, Equatable {
-    public var dirs: [String]       // FSEvents 監看的目錄
-    public var triggers: [String]   // 變更路徑「等於或位於其下」命中才觸發 refresh
-    /// 是否有任何已啟用的 provider(其「存在的」根目錄皆已納入監看)。false 僅剩「沒有任何
-    /// 啟用中的 provider」一種情況,維持快速輪詢;未安裝(根目錄不存在)的啟用 provider
-    /// 沒有可監看目標,不會擋下慢速 fallback——fallback 每輪重取 watchPlan,
-    /// 新出現的目錄 ≤300s 內即被接手監看。
+/// What to watch for changes. `providersByTrigger` maps a folder (everything below it) or a single file to the providers
+/// that read it, so a change only re-reads those.
+public struct WatchPlan: Equatable, Sendable {
+    public var dirs: [String]
+    public var providersByTrigger: [String: Set<String>]
+    /// 至少一個 provider 已啟用(false ⇒ 呼叫端維持快速輪詢)。
     public var allEnabledRootsWatched: Bool
-    public init(dirs: [String], triggers: [String], allEnabledRootsWatched: Bool) {
+
+    public init(dirs: [String], providersByTrigger: [String: Set<String>], allEnabledRootsWatched: Bool) {
         self.dirs = dirs
-        self.triggers = triggers
+        self.providersByTrigger = providersByTrigger
         self.allEnabledRootsWatched = allEnabledRootsWatched
+    }
+
+    /// Providers affected by these paths; empty = none of ours (for example a file this app wrote itself).
+    public func providers(changed paths: [String]) -> Set<String> {
+        providersByTrigger.reduce(into: Set<String>()) { result, entry in
+            if paths.contains(where: { $0 == entry.key || $0.hasPrefix(entry.key + "/") }) { result.formUnion(entry.value) }
+        }
     }
 }
 
@@ -192,22 +230,13 @@ public struct WatchPlan: Sendable, Equatable {
 public actor UsageCoordinator {
     public let dataDir: URL
     private var settings: CoreSettings
-    private let adapters: [ProviderAdapter]
+    private var adapters: [ProviderAdapter]
     private let ledger: UsageLedger
     private let limits: LimitEngine
-    private var scanStates: [String: ScanState]
     private var pricing: PricingRegistry
     private var lastRefreshAt: Date?
     private var refreshErrors: [String: String] = [:]
     private var parseErrorCounts: [String: Int] = [:]
-    private var fullReindexPreservedProviderIds: Set<String> = []
-    /// 非 nil 表示 scan-state 檔存在但讀不到 / 損壞;與 ledger/limits 的 loadError 一起閘住本輪寫入(#44 契約 A)。
-    private var scanStateLoadError: Error?
-    /// RAM P0(2026-09-02):scan-state 讀取快取 —— fingerprint(#44 契約 D 同款:dev+ino+size+mtime)
-    /// 未變即重用上次解碼結果(每 tick 省 ~1.9MB 解碼)。AtomicJSON.write 為原子替換(必換 inode),
-    /// 任何行程的寫出都使其失效;判定永遠對「持鎖後的磁碟現況」stat,絕不以本行程記憶體是否變動
-    /// 為準(#44 契約 C「持鎖後磁碟唯一真相」不受影響)。
-    private var scanStateReadCache: (fingerprint: FileFingerprint, states: [String: ScanState])?
     /// F2(grok-50-r2):上一次 authority durable write 以 outcome-unknown 結束(rename 已生效、
     /// dir-sync 失敗)。設起後:cumulative accounting 一律 fail closed(cursor/boundary 不推進),
     /// 直到 reconcile(confirm 可見 entry durable + load() 三關)成功。
@@ -221,7 +250,7 @@ public actor UsageCoordinator {
     /// false 時不得執行任何 correctness-affecting 動作(pending recovery、ledger append、
     /// anchor/boundary 推進、cursor adoption)。
     private var loadedAuthorityDurabilityConfirmed = false
-    /// 本輪 reindex 的「誠實通知」(切片保留/累計未重建等,非 error):流入 dashboard dataQuality,兩個 sink 皆辨識。
+    /// 本輪 refresh 的「誠實通知」(非 error):流入 dashboard dataQuality,兩個 sink 皆辨識。
     private var refreshQualityNotes: [String] = []
     /// 跨行程互斥:app 與 CLI 對同一資料目錄的寫入階段必須互斥。
     private let refreshLock: FileLock
@@ -267,10 +296,6 @@ public actor UsageCoordinator {
     /// 本輪自磁碟載入的 authority(入鎖後重讀;C8)。
     private var authority: AuthorityLoad = .absent
 
-    private var scanStateURL: URL { dataDir.appendingPathComponent("scan-state.json") }
-    private var ledgerURL: URL { dataDir.appendingPathComponent("ledger.jsonl") }
-    /// #48 §7:本次 refresh 的逐 provider data action(每輪 refresh 重置;僅 fullReindex 填寫)。
-    private var providerOutcomes: [String: ProviderDataAction] = [:]
     /// Codex Source B(app-server)最近一次成功抓取的官方讀值(owner 2026-10-09)。背景 async
     /// 驅動以 `setCodexOfficialReadings` 寫入;refresh 於**adapter 迴圈後**以一次**獨立**的
     /// LimitEngine.ingest 折入(見迴圈後區塊),刻意**不耦合**於 rollout(Source A)adapter 分支的
@@ -278,82 +303,6 @@ public actor UsageCoordinator {
     /// rollout)。空 = B 不可用/失敗 → A 依既有 freshness/expiry 規則治理。
     /// 重入冪等:observedAt 固定,committed 後再 ingest 完全 inert(#49 I2),故每輪重折入無害。
     private var pendingCodexOfficialReadings: [RateLimitReading] = []
-
-    /// #83 A′ restart 判定(PLAN-v2 §3.4)。取代 proto-I4 的 absence→full 推導與 process-local
-    /// pending-fullReindex set:full 續跑意圖由 R7(amended)顯式 durable intent 欄位
-    ///(`ScanState.pendingFullReconcile`)承載,absence 單獨不再授權 full-fold 語義
-    ///(owner row-7 verdict:full source scan ≠ full-reindex fold semantics)。
-    private enum ProviderStartDisposition: Equatable {
-        case ordinary
-        /// row 2:R7(amended)顯式 durable intent(`pendingFullReconcile`)→ 續跑 full。
-        case resumeFull
-        /// row 6:first authoritative construction(gen∧ack 皆缺、wm 缺,rebuildable)→
-        /// full fold 語義(#83 U4:「空 state 下 ordinary 等價」被 [60@t1,45@t2] 反證——
-        /// decrease-ending 歷史下 ordinary 得 60+pendingDecrease、full 得 45)。
-        /// historical rescan of already-established provider(gen 存在)仍一律 ordinary。
-        case firstContact
-        /// row 5/8:ack 超前 limits(gen<ack,或 gen 缺席∧ack 存在)= invariant violation →
-        /// loud fail-closed:本輪該 provider 完全 skip(不 scan、不落帳、不 ingest、watermark 不動,
-        /// **派生 pass 亦排除**,U2),絕不自動 identity-reset(owner row-8 POISON verdict)。
-        case poison(String)
-    }
-
-    /// #83 W1(clearing-2):poison 判定的**唯一**真相來源——pre-pass 與 classify 共用,
-    /// 不在不同 phase 各自重算(owner contract)。
-    private func poisonReason(_ pid: String) -> String? {
-        let gen = limits.reconcileGeneration(for: pid)
-        guard let ack = scanStates[pid]?.ackGeneration else { return nil }
-        guard let g = gen else {
-            return "scan-state acks generation \(ack) but limits has no reconciliation identity (row 8) — fail closed; explicit reindex required"
-        }
-        if g < ack {
-            return "scan-state acks generation \(ack) ahead of limits generation \(g) (row 5) — fail closed; limits store appears rolled back"
-        }
-        return nil
-    }
-
-    private func classifyProviderStart(_ pid: String, historyModel: ProviderHistoryModel) -> ProviderStartDisposition {
-        let gen = limits.reconcileGeneration(for: pid)
-        let scan = scanStates[pid]
-        if let why = poisonReason(pid) { return .poison(why) }
-        // row 2(R7 amended):顯式 durable intent;ack==gen(或首次 requested-full:皆 nil)= full
-        // 未 commit → 續跑。intent 在 ∧ gen>ack = full 已 commit、tail 丟 → ordinary(R6,
-        // generation evidence 優先於 intent bit),成功 adopt 順手清 flag。
-        if historyModel == .rebuildableHistory, scan?.pendingFullReconcile == true,
-           gen == scan?.ackGeneration {
-            return .resumeFull
-        }
-        if historyModel == .rebuildableHistory, gen == nil, scan?.ackGeneration == nil,
-           scan?.files.isEmpty ?? true {
-            return .firstContact   // row 6(U4)
-        }
-        if gen != nil, scan?.ackGeneration == nil {
-            // row 7(U1):limits 歷史存在而 scan acknowledgement 遺失——ordinary 重掃(零重發),
-            // 但必須 loud;ack 於本輪首個成功 reconciliation 重建。
-            refreshQualityNotes.append("\(pid): scan-state acknowledgement missing while limits history exists (row 7) — ordinary rescan; acknowledgement will be re-established")
-        }
-        // rows 1/3/4/6′/7:ordinary(gen>ack 或 wm absent 一律 ordinary replay,R6;legacy 由
-        // ingest 於首個 reconciliation 建立 identity)。fold 的 fullReindex flag 三源:
-        // requested、row-2 resume、row-6 first contact。
-        return .ordinary
-    }
-
-    /// #83 U1(#48 §7):providerOutcomes 只在 **requested** fullReindex 輪填寫;row-2 resume
-    /// 輪(fullReindex=false)不得污染「增量刷新為空」contract——resume 的揭示走 quality note。
-    private func recordReindexOutcome(_ pid: String, requested: Bool, _ action: ProviderDataAction) {
-        if requested { providerOutcomes[pid] = action }
-    }
-
-    /// R5:成功腿統一經此 adopt——ack 寫入「此刻已 durable committed/confirmed」的 generation;
-    /// full intent(若在)一併清除(reconciliation 完成 = intent 履行,R7 amended)。
-    private func adoptScanState(_ pid: String, _ newState: ScanState) {
-        var adopted = newState
-        adopted.ackGeneration = limits.reconcileGeneration(for: pid)
-        adopted.pendingFullReconcile = nil
-        scanStates[pid] = adopted
-    }
-
-
 
     // MARK: - #50 explicit re-baseline(operator recovery)
 
@@ -389,6 +338,8 @@ public actor UsageCoordinator {
             return .failed("another AI Pet Usage process holds the data lock")
         }
         defer { refreshLock.release() }
+        ledger.recover(refreshLockHeld: true)   // an import still to come would bring the old totals back
+        if let error = ledger.loadError { return .failed("the stored usage cannot be read: \(error)") }
 
         // 與正常路徑同一個 census(同一 authorizer / privacy boundary);
         // 傳入空 anchors + establishOnly ⇒ 每個可觀測 incarnation 都取得 zero-delta baseline。
@@ -521,8 +472,7 @@ public actor UsageCoordinator {
             }
         }
         guard !replay.isEmpty else { return out }
-        _ = ledger.append(replay)
-        guard ledger.writeError == nil else { return out }   // 未能落盤 ⇒ pending 保留 ⇒ 呼叫端失敗
+        guard (try? ledger.append(replay)) != nil else { return out }   // 未能落盤 ⇒ pending 保留 ⇒ 呼叫端失敗
         let done = Set(replay.map(\.id))
         for (k, anchor) in out {
             if let pend = anchor.pending, done.contains(pend.event.id) {
@@ -532,98 +482,31 @@ public actor UsageCoordinator {
         return out
     }
 
-    /// #48 gate 判定(純函式,可測):whole-file raw canonicalization → per-provider baseline 切片 →
-    /// candidate 以實際持久化 bytes canonicalize → compareMonotonic。任一 raw/canonicalization
-    /// failure ⇒ preserve(count-only;檔級失敗無法歸屬 provider,對本 provider 一律 fail closed)。
-    public enum MonotonicGateDecision: Equatable, Sendable {
-        case pass
-        case preserve(retained: Int, missing: Int, changed: Int, duplicates: Int, canonicalizationErrors: Int)
-    }
-    /// v3.3 §3:gate 比較於 **retained projection 視圖**上進行 —— 可證明過期
-    ///(ledgerEventClassifier 接受 ∧ < cutoff)的行雙側豁免;不可證明過期(malformed/
-    /// lenient-only timestamp)不豁免(缺席仍 → missing → preserve)。豁免集 ≡ compact 將刪集
-    ///(單一分類器)。retentionDays/now 由 caller 傳同一 refresh 的值(same-now 紀律)。
-    public static func monotonicGateDecision(baselineRaw: Data, providerId: String,
-                                      candidate: [UsageEvent],
-                                      retentionDays: Int, now: Date) -> MonotonicGateDecision {
-        func canonErrors(_ f: CanonicalLedgerV1.FailureSummary) -> Int {
-            f.malformedLines + f.missingRequiredKeys + f.unknownTopLevelKeys + f.unknownTokenKeys
-                + f.duplicateJSONMembers + f.escapedKeyNames + f.bomCount + f.nulByteCount
-                + f.invalidEncodingCount + f.invalidTypes
-        }
-        switch CanonicalLedgerV1.canonicalizeRawLines(baselineRaw) {
-        case .failure(let f):
-            return .preserve(retained: 0, missing: 0, changed: 0,
-                             duplicates: f.duplicateIDs, canonicalizationErrors: canonErrors(f))
-        case .success(let whole):
-            let b = CanonicalLedgerV1.Slice(events: whole.events.filter {
-                $0.value.fields["providerId"] == .string(providerId)
-            })
-            // gate-r1 luna L4:candidate 只准含本 provider 的事件——壞 adapter 夾帶他 provider
-            // 事件會在 replace 時被整批注入(污染而非遺失,但同屬未授權寫入)⇒ fail closed。
-            guard candidate.allSatisfy({ $0.providerId == providerId }) else {
-                return .preserve(retained: b.count, missing: 0, changed: 0,
-                                 duplicates: 0, canonicalizationErrors: 1)
-            }
-            switch CanonicalLedgerV1.canonicalizePersistedBytes(of: candidate) {
-            case .failure(let f):
-                return .preserve(retained: b.count, missing: 0, changed: 0,
-                                 duplicates: f.duplicateIDs, canonicalizationErrors: canonErrors(f))
-            case .success(let c):
-                // v3.3 §3:雙側 retained projection(candidate 端本以同 now 過濾,projection
-                // 對其冪等 —— 仍套用,保持對稱與單一函式)。
-                let cutoff = UsageLedger.retentionCutoff(retentionDays: retentionDays, now: now)
-                let pb = CanonicalLedgerV1.projectRetained(b, cutoff: cutoff)
-                let pc = CanonicalLedgerV1.projectRetained(c, cutoff: cutoff)
-                switch CanonicalLedgerV1.compareMonotonic(baseline: pb, candidate: pc) {
-                case .pass:
-                    return .pass
-                case .fail(let missing, let changed):
-                    return .preserve(retained: b.count, missing: missing, changed: changed,
-                                     duplicates: 0, canonicalizationErrors: 0)
-                }
-            }
-        }
-    }
-    /// 持久化 scan-state(checked;供 reindex 前置「安全排序」用——失敗即 throw,呼叫端據此不 replace)。
-    ///
-    /// #64 P3(owner-locked、刻意的 asymmetry,勿「補強」):**A scan watermark is never a commit
-    /// record. It may lag durable ledger state, but it must never lead it.**
-    /// scan-state 是 rebuildable progress hint,**刻意不做 durability barrier**(帳本才是 authoritative
-    /// accounting state,由 #64 P1/P2 的 F_FULLFSYNC+dir-fsync commit boundary 保護)。
-    /// never-lead 由順序保證:記憶體 watermark 只在 ledger mutation durable ack 之後推進,本函數
-    /// 又只寫當下記憶體 —— 任何 durable watermark 都蘊含一個更早完成的 ledger barrier。
-    /// 丟失方向恆 safe:watermark 丟/舊 → 重掃 + id 去重(C-MF2);絕不因此把它做成雙檔 transaction
-    ///(那不增 correctness、徒增 I/O,並誤導 maintainer 以為兩檔必須原子)。
-    private func persistScanState() throws {
-        try AtomicJSON.write(scanStates, to: scanStateURL)
-    }
     private var pricingOverridesURL: URL { dataDir.appendingPathComponent("pricing-overrides.json") }
 
-    /// `readOnly`:純唯讀入口(如 `aipet diag`)不得建立資料目錄——略過 `ensureDirectory`,
-    /// 使得對不存在的資料目錄執行時「零檔案系統副作用」(目錄仍不存在)。其餘讀取路徑
-    /// (ledger/limits/scan-state/pricing)本就容忍缺檔並回傳空值。
     public init(dataDir: URL? = nil, settings: CoreSettings = CoreSettings(),
-                adapters: [ProviderAdapter]? = nil, refreshLockTimeout: TimeInterval = 60,
-                readOnly: Bool = false) {
+                adapters: [ProviderAdapter]? = nil, refreshLockTimeout: TimeInterval = 60) {
         self.init(dataDir: dataDir, settings: settings, adapters: adapters,
-                  refreshLockTimeout: refreshLockTimeout, readOnly: readOnly,
-                  limitsDurabilityOps: .production)
+                  refreshLockTimeout: refreshLockTimeout,
+                  anchorDurabilityOps: .production)
     }
 
     /// production wiring 的 adapter 列表(internal:tests 走訪它驗 capability 宣告集合,不另抄一份)。
     /// adapter init 皆無 I/O(只組 URL)。
-    static let defaultProductionAdapters: [any ProviderAdapter] = [
-        CodexAdapter(), ClaudeCodeAdapter(), GrokCodeAdapter(), OpenCodeAdapter(),
-    ]
+    public static func productionAdapters(antigravityOfficialQuota: Bool = false) -> [any ProviderAdapter] {
+        [
+            CodexAdapter(), ClaudeCodeAdapter(), GrokCodeAdapter(), OpenCodeAdapter(),
+            AgyAdapter(enableOfficialQuotaFetch: antigravityOfficialQuota),
+            CursorIdeAdapter(),
+        ]
+    }
 
-    /// internal(tests-only via `@testable`,mirror #64 DP-3):注入 LimitEngine barrier 失敗排程;
-    /// production 一律經 public init(針 .production,無注入面)。
+    static let defaultProductionAdapters: [any ProviderAdapter] = productionAdapters()
+
+    /// For tests: `anchorDurabilityOps` can make writing the OpenCode totals fail.
     init(dataDir: URL? = nil, settings: CoreSettings = CoreSettings(),
          adapters: [ProviderAdapter]? = nil, refreshLockTimeout: TimeInterval = 60,
-         readOnly: Bool = false, limitsDurabilityOps: DurabilityOps,
-         anchorDurabilityOps: DurabilityOps? = nil,
-         ledgerDurabilityOps: DurabilityOps? = nil) {
+         anchorDurabilityOps: DurabilityOps) {
         let dir = dataDir ?? AppPaths.dataDirectory()
         self.dataDir = dir
         self.settings = settings
@@ -631,27 +514,28 @@ public actor UsageCoordinator {
         // 憑證同檔,保守側勝出)——註冊於此使 Settings → Providers 顯示啟用開關。
         self.adapters = adapters ?? Self.defaultProductionAdapters
         self.refreshLockTimeout = refreshLockTimeout
-        if !readOnly { try? AppPaths.ensureDirectory(dir) }
+        try? AppPaths.ensureDirectory(dir)
         self.refreshLock = FileLock(url: dir.appendingPathComponent("refresh.lock"))
-        self.ledger = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"),
-                                  durabilityOps: ledgerDurabilityOps ?? .production)
-        self.limits = LimitEngine(stateURL: dir.appendingPathComponent("limits-state.json"), durabilityOps: limitsDurabilityOps)
+        self.ledger = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+        self.limits = LimitEngine(ledger: ledger)
         // #50:借 #64 的 DurabilityOps syscall contract,不抽共用 store。
-        self.anchorStore = CumulativeAnchorStore(fileURL: dir.appendingPathComponent("cumulative-anchors.json"),
-                                                 durabilityOps: anchorDurabilityOps ?? .production)
-        do {
-            self.scanStates = try AtomicJSON.readOrThrow([String: ScanState].self, from: dir.appendingPathComponent("scan-state.json")) ?? [:]
-        } catch {
-            self.scanStates = [:]
-            self.scanStateLoadError = error   // 存在但讀不到/損壞:刷新時據此中止寫入,不覆寫
-        }
+        self.anchorStore = CumulativeAnchorStore(fileURL: dir.appendingPathComponent(LegacyLedgerImport.anchors),
+                                                 durabilityOps: anchorDurabilityOps)
         self.pricing = PricingRegistry.loadDefault(overridesURL: dir.appendingPathComponent("pricing-overrides.json"))
-        // 注意:init 必須是純讀取——壓縮(會重寫帳本檔)只能在 refresh() 持鎖後執行,
-        // 否則唯讀的 CLI 指令也會寫檔,破壞跨行程安全。
     }
 
     public func updateSettings(_ new: CoreSettings) {
         settings = new
+    }
+
+    /// GUI opt-in for `agy /usage` (default off — avoids unsolicited agy OAuth during refresh).
+    public func setAntigravityOfficialQuotaEnabled(_ enabled: Bool) {
+        guard let idx = adapters.firstIndex(where: { $0.providerId == "antigravity" }) else { return }
+        adapters[idx] = AgyAdapter(enableOfficialQuotaFetch: enabled)
+    }
+
+    private var antigravityOfficialQuotaEnabled: Bool {
+        (adapters.first { $0.providerId == "antigravity" } as? AgyAdapter)?.officialQuotaFetchEnabled ?? false
     }
 
     public func currentSettings() -> CoreSettings { settings }
@@ -660,45 +544,14 @@ public actor UsageCoordinator {
         adapters.map { ($0.providerId, $0.displayName, $0.detectAvailability(), $0.explainDataSources(), $0.explainRequiredPermissions()) }
     }
 
-    /// 診斷用:對每個 adapter 的候選來源做 stat,回報固定 id + 狀態 + mtime 分桶。
-    /// **只 stat 根本身,不走訪子項**——故任何子路徑/專案名都不會外洩。fail-closed:
-    /// 無法判定存在(EACCES/其他 errno)絕不當成 present。symlink 的根會回報其目標狀態
-    /// (使用者刻意把資料目錄 symlink 出去是合法的;此處僅讀取狀態,不寫入)。唯讀。
-    public func diagnosticSourceStates(now: Date = Date()) -> [DiagnosticSourceState] {
-        let fm = FileManager.default
-        var out: [DiagnosticSourceState] = []
-        for adapter in adapters {
-            for src in adapter.diagnosticSources() {
-                let path = src.url.path
-                var st = stat()
-                let state: SourceState
-                var age: AgeBucket? = nil
-                if stat(path, &st) == 0 {
-                    state = fm.isReadableFile(atPath: path) ? .present : .unreadable
-                    let mtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
-                    age = AgeBucket(seconds: now.timeIntervalSince(mtime))
-                } else {
-                    switch errno {
-                    case ENOENT, ENOTDIR: state = .missing
-                    case EACCES: state = .unreadable
-                    default: state = .unknown          // fail-closed:判定不了 → 絕不宣稱 present
-                    }
-                }
-                out.append(DiagnosticSourceState(id: src.id, state: state, modifiedAge: age))
-            }
-        }
-        return out
-    }
-
-    /// FSEvents 監看計畫。監看目錄 = 存在的 provider 記錄目錄 + statusline 檔的存在父目錄;
-    /// 觸發白名單 = provider 目錄(整棵樹)+ statusline 檔路徑(精確)。App Support 內我方
-    /// 寫入的帳本/設定雖與 statusline 同目錄而被「監看」,但不在白名單,故不會自我觸發 refresh。
+    /// FSEvents 監看計畫。監看目錄 = 存在的 provider 記錄目錄 + 探針落地檔的存在父目錄;
+    /// 觸發白名單 = provider 目錄(整棵樹)+ 探針落地檔路徑(精確)。App Support 內我方
+    /// 寫入的帳本/設定雖與它同目錄而被「監看」,但不在白名單,故不會自我觸發 refresh。
     /// 每次呼叫重新取得,fallback 迴圈藉此撿到啟動後才建立的目錄/檔。
     public func watchPlan() -> WatchPlan {
         let fm = FileManager.default
-        var providerDirs: Set<String> = []
+        var triggers: [String: Set<String>] = [:]
         var watchDirs: Set<String> = []
-        var triggerFiles: Set<String> = []
         var anyEnabled = false
         // 只監看已啟用的 provider(refresh() 亦以 enabledProviders 跳過停用者;停用即停止監看其目錄)。
         // 註:「已啟用但根目錄不存在」(未安裝該 CLI)的 provider 沒有可監看的目標,不再擋下
@@ -707,68 +560,23 @@ public actor UsageCoordinator {
         for adapter in adapters where settings.enabledProviders.contains(adapter.providerId) {
             anyEnabled = true
             for root in adapter.roots {
-                providerDirs.insert(root.path)
+                triggers[root.path, default: []].insert(adapter.providerId)
                 watchDirs.insert(root.path)
             }
             for file in adapter.watchFiles {
-                triggerFiles.insert(file.path)
+                triggers[file.path, default: []].insert(adapter.providerId)
                 let parent = file.deletingLastPathComponent()
-                if fm.fileExists(atPath: parent.path) { watchDirs.insert(parent.path) }
+                guard parent.path != "/" else { continue }
+                if fm.fileExists(atPath: file.path) || fm.fileExists(atPath: parent.path) {
+                    if fm.fileExists(atPath: parent.path) {
+                        watchDirs.insert(parent.path)
+                    }
+                }
             }
         }
         return WatchPlan(dirs: watchDirs.sorted(),
-                         triggers: providerDirs.union(triggerFiles).sorted(),
+                         providersByTrigger: triggers,
                          allEnabledRootsWatched: anyEnabled)
-    }
-
-    /// #48 gate-r1 luna L6:run-level skip(in-flight/lock/state-poison)時,fullReindex 的
-    /// requested providers 如實標 not-attempted(增量刷新維持空 map)。
-    private func notAttemptedOutcomes(fullReindex: Bool) -> [String: ProviderDataAction] {
-        guard fullReindex else { return [:] }
-        var m: [String: ProviderDataAction] = [:]
-        for a in adapters where settings.enabledProviders.contains(a.providerId) {
-            m[a.providerId] = .notAttempted
-        }
-        return m
-    }
-
-    // MARK: 刷新
-
-    /// RAM P0(2026-09-02):scan-state 的 fingerprint 快取讀取。
-    /// 不變式:回傳/擲出與「此刻 AtomicJSON.readOrThrow 一次」完全同義 —— tri-state 原樣保留
-    ///(nil=真缺檔可建新;throw=unreadable/malformed;值=解碼結果;斷 symlink 沿用
-    /// pathIsGenuinelyMissing 判定,#44 契約 A / C-MF7)。fingerprint 與內容繫在同一個 fd
-    ///(stat 描述的就是讀到的那份 bytes);本函式只在 refresh 持鎖後呼叫,跨行程寫出
-    ///(原子替換必換 inode)必致失效 —— 契約 C 的「磁碟唯一真相」由磁碟 stat 維持。
-    private func readScanStatesCached() throws -> [String: ScanState]? {
-        let fd = open(scanStateURL.path, O_RDONLY)
-        if fd < 0 {
-            let openErrno = errno
-            if AtomicJSON.pathIsGenuinelyMissing(scanStateURL.path) {
-                scanStateReadCache = nil
-                return nil
-            }
-            throw StateReadError.unreadable(underlying: NSError(domain: NSPOSIXErrorDomain, code: Int(openErrno)))
-        }
-        defer { close(fd) }
-        guard let fp = UsageLedger.fingerprint(ofFD: fd) else {
-            throw StateReadError.unreadable(underlying: NSError(domain: NSPOSIXErrorDomain, code: Int(errno)))
-        }
-        if let cached = scanStateReadCache, cached.fingerprint == fp { return cached.states }
-        let data: Data
-        do {
-            data = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd() ?? Data()
-        } catch {
-            throw StateReadError.unreadable(underlying: error)
-        }
-        do {
-            let decoded = try AtomicJSON.decoder().decode([String: ScanState].self, from: data)
-            scanStateReadCache = (fp, decoded)
-            return decoded
-        } catch {
-            scanStateReadCache = nil
-            throw StateReadError.malformed(underlying: error)
-        }
     }
 
     /// Codex Source B(app-server)官方讀值的 off-hot-path 注入口(owner 2026-10-09)。背景驅動
@@ -780,268 +588,58 @@ public actor UsageCoordinator {
         pendingCodexOfficialReadings = readings.filter { $0.providerId == "codex" }
     }
 
-    public func refresh(fullReindex: Bool = false) async -> RefreshOutcome {
+    /// `only`: read just these providers' logs (nil = all). Limits, expiry checks and the dashboard always cover everything.
+    public func refresh(only: Set<String>? = nil, todayChrome: Bool = true) async -> RefreshOutcome {
         let now = Date()
         if refreshInFlight {
-            var dash = dashboard(now: now)
+            var dash = dashboard(now: now, todayChrome: todayChrome)
             dash.dataQuality.append("refresh skipped — a refresh is already in progress")
-            return RefreshOutcome(transitions: [], dashboard: dash, insertedEvents: 0, skipped: true,
-                                  providerOutcomes: notAttemptedOutcomes(fullReindex: fullReindex))
+            return RefreshOutcome(transitions: [], dashboard: dash, insertedEvents: 0, skipped: true)
         }
         refreshInFlight = true
         defer { refreshInFlight = false }
 
         // 寫入階段需要跨行程互斥(首次索引可達十餘秒,逾時給足裕度)。
         guard await refreshLock.acquireAsync(timeout: refreshLockTimeout) else {
-            var dash = dashboard(now: now)
+            var dash = dashboard(now: now, todayChrome: todayChrome)
             dash.dataQuality.append("refresh skipped — another AI Pet Usage process (app or CLI) holds the data lock")
-            return RefreshOutcome(transitions: [], dashboard: dash, insertedEvents: 0, skipped: true,
-                                  providerOutcomes: notAttemptedOutcomes(fullReindex: fullReindex))
+            return RefreshOutcome(transitions: [], dashboard: dash, insertedEvents: 0, skipped: true)
         }
         defer { refreshLock.release() }
         refreshQualityNotes = []
-        providerOutcomes = [:]
         limits.clearDerivedFailure()   // #49 AM-8:derived loud-error 的明確 cycle reset(讀取在 refresh 尾)
-        ledger.clearWriteError()   // R2-NIT:清除上一輪殘留的落盤失敗旗標,避免誤觸本輪的 break
 
-        // 其他行程可能已推進帳本/掃描進度/限額狀態:先收斂再增量掃描,
-        // 內容穩定的事件 ID + 去重保證不重複計費。
-        // #44 契約 A:重載三個權威狀態檔;任一「存在但讀不到/損壞」(非「不存在」)→
-        // 中止本輪寫入,絕不以空/舊資料覆寫使用者仍可救回的檔案。
-        ledger.reloadIfChanged()
-        limits.reloadFromDisk()
-        var diskStates: [String: ScanState]? = nil
-        do {
-            diskStates = try readScanStatesCached()   // RAM P0:tri-state 同 readOrThrow,僅省未變 bytes 的重複解碼
-            scanStateLoadError = nil
-        } catch {
-            scanStateLoadError = error
+        // 其他行程可能已推進限額狀態:先收斂。讀不到 → 中止本輪寫入,絕不以空資料覆寫(通知由 dashboard() 推導)。
+        ledger.recover(refreshLockHeld: true)
+        limits.reload()
+        if ledger.loadError != nil || limits.loadError != nil {
+            return RefreshOutcome(transitions: [], dashboard: dashboard(now: now, todayChrome: todayChrome),
+                                  insertedEvents: 0, skipped: true)
         }
-        if ledger.loadError != nil || limits.loadError != nil || scanStateLoadError != nil {
-            // 通知由 dashboard() 從 loadError 中央推導(C-MF8),此處不再手動 append。
-            return RefreshOutcome(transitions: [], dashboard: dashboard(now: now), insertedEvents: 0, skipped: true,
-                                  providerOutcomes: notAttemptedOutcomes(fullReindex: fullReindex))
-        }
-        // #44 契約 C:持鎖後磁碟為唯一真相——**rebuildable** provider 整份採用磁碟狀態(取代陳舊記憶體、防止復活;
-        // 重讀去重安全)。**cumulativeSnapshotOnly** provider(如 OpenCode)則整段保留記憶體 scan-state、不參與此磁碟
-        // 採用——磁碟缺標記或含異 db-path 標記皆不會把 baseline 清成空而 zero-baseline overcount(回到本 PR 前的安全
-        // 基線;這是最小 pre-PR 回復,非新 heuristic)。cumulative 的 durable-state/recovery——mark identity、generation、
-        // 合法刪除/tombstone、跨行程收斂,含 codex「disk 非空但缺 live mark」案例——為 blocking follow-up(見追蹤)。
-        // #50 C8:accounting authority 已移出 ScanState;實作 CumulativeAnchorAdapter 的 provider
-        // 不再保留 process-local 記憶體,改由入鎖後自磁碟重讀的 authority 承載。
         // F2:先對帳上一次 outcome-unknown 的寫入(confirm 可見 entry durable),再重讀;
         // confirm 失敗則旗標保持,本輪 cumulative 分支一律 fail closed。
         reconcileAuthorityIfNeeded()
         authority = anchorStore.load()
         loadedAuthorityDurabilityConfirmed = false   // X1:新載入的 bytes 尚未確認 durability
-        let cumulativeInMemory = adapters
-            .filter { $0.historyModel == .cumulativeSnapshotOnly && !($0 is CumulativeAnchorAdapter) }
-            .reduce(into: [String: ScanState]()) { acc, adapter in
-                if let s = scanStates[adapter.providerId] { acc[adapter.providerId] = s }
-            }
-        scanStates = diskStates ?? [:]
-        for (pid, s) in cumulativeInMemory { scanStates[pid] = s }   // cumulative 整段保留記憶體(忽略磁碟採用)
-        // #48 gate-r1(luna L1/L2):compact 前的 raw 完整性 precheck + 失敗訊號。
-        // (a) typed 重寫會消滅 malformed/duplicate/unknown-key raw 行——compact「將動作」且 raw 層
-        //     可疑時跳過本輪 compact(證據保留;destructive gate 稍後對同一 raw 自然 fail closed)。
-        // (b) compact 落盤失敗 ⇒ 契約 step 4:本輪不得比較或 replacement(旗標令 gate 短路 preserve)。
-        var compactBlockedReason: String? = nil   // nil = compact 正常(applied/noop);非 nil = gate 必須 preserve
-        // v3.3 §2:heavy path 由批次 scheduler 觸發(expiredCount ≥ 64 ∨ overdueAge ≥ 1h),
-        // 不再每 refresh(steady-expiry rewrite storm 拆除)。本 refresh 的 `now` 即該 attempt
-        // 的 fixed cutoff snapshot(same-snapshot 紀律:compactRawPreserving 以同一 now 求
-        // cutoff 一次)。未達門檻時過期行合法暫存 —— logical layer(§1)保證 product 不可見,
-        // §3 projection 保證 gate 不把它們判成 history loss。
-        if ledger.shouldPhysicallyCompact(retentionDays: settings.retentionDays, now: now) {
-            // gate-r2 luna L1-殘餘:讀不到 raw 或 canonicalization 失敗**一律**跳過 compact(fail closed)
-            // ——typed 重寫會消滅 malformed/duplicate/unknown-key raw 證據,不得在可疑/不可驗檔上發生。
-            // Memory P2 Option C(C1):此 guard 只需 success/failure 判決,改用 validate-only 入口——
-            // 與 canonicalizeRawLines 等價的 fail-closed 決策,但不保留整份 Slice(消除 guard 階段最大
-            // 常駐結構;`== nil` ⟺ 原 `.success`,見 reviews/performance/memory-p2-optionc/)。
-            if let raw = try? Data(contentsOf: ledgerURL),
-               CanonicalLedgerV1.canonicalizeRawLinesValidate(raw) == nil {
-                // sol r3 MF3:raw 保存式 compact——只丟可解析且確定過期的行,其餘逐位元組保留
-                // (不經 typed round-trip,不改寫任何 provider 的 raw 表示)。
-                switch ledger.compactRawPreserving(retentionDays: settings.retentionDays, now: now, raw: raw) {
-                case .noop, .applied: break
-                case .failed, .poisoned, .skippedSuspectRaw: compactBlockedReason = "compact-failed"
-                }
-            } else {
-                compactBlockedReason = "raw-suspect"
-            }
-        } else if ledger.loadError != nil {
-            // 原 compact() no-op 快速路徑的唯一實效 = poisoned 回報。批次化後 else 分支可能
-            // 有(未達門檻的)過期行,不得再呼叫 compact() —— 它是 typed 全檔重寫,會在
-            // 每個未達門檻的 refresh 做 heavy 丟棄並消滅 raw-only 行。
-            compactBlockedReason = "compact-failed"
+        do {
+            try ledger.deleteExpired(retentionDays: settings.retentionDays, now: now)
+        } catch {
+            refreshQualityNotes.append("old usage could not be removed — will retry next refresh")
         }
-
-        if fullReindex {
-            let enabled = Set(adapters.filter { settings.enabledProviders.contains($0.providerId) }.map { $0.providerId })
-            let rescan = Set(adapters.filter {
-                settings.enabledProviders.contains($0.providerId) && $0.detectAvailability().available
-            }.map { $0.providerId })
-            // 契約 F:不再「先清空再 append」(會變無操作/刪歷史);改為迴圈中「從零重掃 → 完整才切片取代」。
-            fullReindexPreservedProviderIds = enabled.subtracting(rescan)   // 不可用者個別保留歷史
-            for pid in fullReindexPreservedProviderIds { providerOutcomes[pid] = .preservedUnavailable }   // #48 §7
+        func retained(_ events: [UsageEvent]) -> [UsageEvent] {
+            events.filter { !UsageLedger.isExpired($0.timestamp, retentionDays: settings.retentionDays, now: now) }
         }
         var transitions: [LimitTransition] = []
         var inserted = 0
-        var attemptedThisRound: Set<String> = []    // #83 W5:真正進行 adapter work 的 providers(notAttempted 填補的排除依據)
-        // #83 U2 + W1(clearing-2):poison pre-pass **先於 availability**——enabled ∧ poisoned 的
-        // provider 無論 adapter 是否暫時 unavailable 都必須整輪 fail-closed;之後所有
-        // sweep / estimated / marker / delivery 一律查同一個集合,不各自重算(owner contract)。
-        var poisonedThisRefresh: Set<String> = []
-        // #83 X2(final correction):poison 判定域 = **enabledProviders 全體**(非現存 adapters)——
-        // enabled ∧ poisoned persisted state ∧ adapter 缺席(設定殘留/版本偏差)仍必須整輪
-        // fail-closed(sweep / estimated / marker / delivery 全部禁止;W1 domain closure)。
-        for pid in settings.enabledProviders.sorted() {
-            if let why = poisonReason(pid) {
-                poisonedThisRefresh.insert(pid)
-                refreshErrors[pid] = why
-                refreshQualityNotes.append("\(pid): \(why)")
-            }
-        }
-
-        for adapter in adapters where settings.enabledProviders.contains(adapter.providerId) {
+        for adapter in adapters where settings.enabledProviders.contains(adapter.providerId)
+            && only?.contains(adapter.providerId) ?? true {
             guard adapter.detectAvailability().available else { continue }
             let pid = adapter.providerId
             providerLastAttemptAt[pid] = now                          // F17:per-provider 真實嘗試記錄
             providerAttemptCounts[pid] = (providerAttemptCounts[pid] ?? 0) + 1
-            if poisonedThisRefresh.contains(pid) {
-                continue   // row 5/8:loud fail-closed(pre-pass 已記 error/note)——skip 全部(lastOk 不記,#74 語義)
-            }
-            // #83 A′:restart 判定先於一切讀寫(PLAN-v2 §3.4;poison 已由 pre-pass 擋,此處必非 poison)。
-            let disposition = classifyProviderStart(pid, historyModel: adapter.historyModel)
-            // #83 X1(final correction):真正開始 attempt ⇒ 清除 preflight 以第一次 availability
-            // 探測 prefill 的 `.preservedUnavailable`(availability flap 下為 stale)。此後只有
-            // work 成功才寫 truthful outcome;失敗 = 無 success/preserved outcome + loud(W5 contract)。
-            providerOutcomes.removeValue(forKey: pid)
-            attemptedThisRound.insert(pid)
             do {
-                if (fullReindex || disposition == .resumeFull) && adapter.historyModel == .rebuildableHistory {
-                    // 契約 F:從零重掃 → 只有「完整」掃描才切片取代(set-replace);不完整則保留舊切片、
-                    // 舊 scanState、不刪歷史(契約 E / codex C8)。
-                    // 注意:僅 rebuildableHistory 走此路;cumulativeSnapshotOnly(OpenCode)落到 else 走增量、
-                    // 保留既有切片,絕不把累計總量塌成「現在的一筆」(codex MF2)。
-                    let (result, newState) = try adapter.refreshUsage(state: ScanState())
-                    switch result.completeness {
-                    case .complete:
-                        // #48 Option C gate(pivot §1/§3,owner 交易順序):
-                        // candidate 已於 final 判定區「外」由 adapter scan 建立(上一行);
-                        // 單一 retention cutoff——與 refresh 起點的 compact 用同一 `now`(C-MF6);
-                        // 以下為 final 判定區:重讀最新 raw baseline → 兩側 CanonicalLedgerV1 →
-                        // compareMonotonic → 同一 revision 邊界內 CAS replace;任何不通過/漂移/不可讀
-                        // ⇒ 全量 preserve(不 partial、不覆寫較新帳本)。UI 呈現一律在鎖外(回傳後)。
-                        // F17:scan 完整回讀 = 成功「觀測」(契約 §3 observation freshness)——
-                        // gate 稍後 preserve 與否是帳本側保護決策,不改變源觀測成功的事實
-                        //(源故障走 .incomplete / catch,該兩路不記 lastOk,維持 #74 語義)。
-                        providerLastOkAt[pid] = now
-                        let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86400)
-                        let freshKept = result.events.filter { $0.timestamp >= cutoff }
-                        if let reason = compactBlockedReason {
-                            // 契約 step 4(luna L2)/luna L1:compact 失敗或 raw 可疑 ⇒ 不得比較,全量 preserve。
-                            fullReindexPreservedProviderIds.insert(pid)
-                            recordReindexOutcome(pid, requested: fullReindex, reason == "compact-failed"
-                                ? .failedBeforeCommit
-                                : .preservedHistoryMismatch(retained: 0, missing: 0, changed: 0,
-                                                            duplicates: 0, canonicalizationErrors: 1))
-                            refreshQualityNotes.append("\(pid): reindex blocked — compaction unavailable; history preserved")
-                            continue
-                        }
-                        ledger.reloadIfChanged()
-                        if ledger.hasUnreconciledSnapshot {
-                            // gate-r2 luna L3b-殘餘:unstable snapshot ⇒ 記憶體不可信,fail closed preserve。
-                            fullReindexPreservedProviderIds.insert(pid)
-                            recordReindexOutcome(pid, requested: fullReindex, .preservedHistoryMismatch(
-                                retained: 0, missing: 0, changed: 0, duplicates: 0, canonicalizationErrors: 0))
-                            refreshQualityNotes.append("\(pid): reindex blocked — history mismatch (retained 0, missing 0, changed 0, duplicate 0, canonicalization 0)")
-                            continue
-                        }
-                        // luna L3(b):expected revision = 記憶體「載入時」指紋(loadedRevision),
-                        // 使「typed 記憶體 == revision」為不變量;reload 後任何他人落盤都會令 CAS 失敗。
-                        let revision = ledger.loadedRevision()
-                        let baselineRaw: Data
-                        if let d = try? Data(contentsOf: ledgerURL) {
-                            baselineRaw = d
-                        } else if AtomicJSON.pathIsGenuinelyMissing(ledgerURL.path) {
-                            baselineRaw = Data()   // 合法空 baseline(初始化情境,pivot §5)
-                        } else {
-                            // 檔存在但不可讀 ⇒ fail closed preserve(count-only)。
-                            fullReindexPreservedProviderIds.insert(pid)
-                            recordReindexOutcome(pid, requested: fullReindex, .preservedHistoryMismatch(
-                                retained: 0, missing: 0, changed: 0, duplicates: 0, canonicalizationErrors: 1))
-                            refreshQualityNotes.append("\(pid): reindex blocked — history mismatch (retained 0, missing 0, changed 0, duplicate 0, canonicalization 1)")
-                            continue
-                        }
-                        guard ledger.currentRevision().fp == revision.fp else {
-                            // 讀取與 stat 之間 baseline 已漂移 ⇒ 放棄並 preserve(owner §3:不覆寫,v1 不 retry)。
-                            fullReindexPreservedProviderIds.insert(pid)
-                            recordReindexOutcome(pid, requested: fullReindex, .preservedHistoryMismatch(
-                                retained: 0, missing: 0, changed: 0, duplicates: 0, canonicalizationErrors: 0))
-                            refreshQualityNotes.append("\(pid): reindex blocked — history mismatch (retained 0, missing 0, changed 0, duplicate 0, canonicalization 0)")
-                            continue
-                        }
-                        switch Self.monotonicGateDecision(baselineRaw: baselineRaw, providerId: pid, candidate: freshKept,
-                                                          retentionDays: settings.retentionDays, now: now) {
-                        case .pass:
-                            // C-MF2 安全排序:先把此 provider 的 watermark 持久化為空,再 replace,最後才提交 newState。
-                            // #83 R4:pre-clear 保留 acknowledged generation(寫入當下 gen——該 gen 已 durable
-                            // committed,R5 允許)並豎起顯式 durable full intent(R7 amended:唯一寫出點在此);
-                            // crash 後 restart 由 row 2(intent ∧ ack==gen)續跑,絕不落入 absence 歧義。
-                            scanStates[pid] = ScanState(files: [:], ackGeneration: limits.reconcileGeneration(for: pid),
-                                                        pendingFullReconcile: true)
-                            try persistScanState()   // checked;失敗即 throw → catch → 保留舊切片(不 replace)
-                            do {
-                                inserted += try ledger.replaceProviderSlice(pid, with: freshKept, expectedRevision: revision,
-                                                                            preservingRaw: baselineRaw)
-                                // #49 R2 commit chain:durable ledger(上一行)→ durable limits(ingest 內
-                                // saveDurably)→ 才 adopt watermark。invariant:provider scan watermark
-                                // may lag durable LimitEngine state, but must never lead it.
-                                // #83 W5(clearing-2,owner contract + twin):requested-full 失敗不得產生
-                                // 看似成功的 provider outcome——limits fold 失敗時 **omit** 該 provider 的
-                                // outcome(ledger durable truth 保留;failure 由 error/note 承載)。
-                                // rebuildable 的 `.replaced`-on-fail 是 cumulative `.appendedCumulative` 的
-                                // twin(同一 contract 條文),一併收斂。
-                                switch limits.ingest(readings: result.rateLimits, settings: settings, fullReindex: true, now: now, reconcilingProvider: pid) {
-                                case .unchanged:
-                                    adoptScanState(pid, newState)
-                                    refreshErrors[pid] = nil
-                                    if !fullReindex { refreshQualityNotes.append("\(pid): resumed full reconciliation completed (row 2)") }   // U1
-                                    recordReindexOutcome(pid, requested: fullReindex, .replaced)
-                                case .committed(let t):
-                                    adoptScanState(pid, newState)
-                                    transitions += t
-                                    refreshErrors[pid] = nil
-                                    if !fullReindex { refreshQualityNotes.append("\(pid): resumed full reconciliation completed (row 2)") }   // U1
-                                    recordReindexOutcome(pid, requested: fullReindex, .replaced)
-                                case .failed(let err):
-                                    // limits durable commit 未成立 ⇒ watermark 不推、outcome 缺席(W5)。
-                                    // durable intent 已在(pre-clear)⇒ 下輪 row 2 續跑 full。
-                                    refreshQualityNotes.append("\(pid): limits durable save failed — full reconciliation will resume next refresh (row 2)")
-                                    refreshErrors[pid] = String(describing: err)
-                                }
-                                parseErrorCounts[pid] = result.parseErrors
-                            } catch UsageLedger.CASError.revisionChanged {
-                                // compare 後、replace 前另一寫入落盤 ⇒ CAS 放棄,全量 preserve。
-                                fullReindexPreservedProviderIds.insert(pid)
-                                recordReindexOutcome(pid, requested: fullReindex, .preservedHistoryMismatch(
-                                    retained: 0, missing: 0, changed: 0, duplicates: 0, canonicalizationErrors: 0))
-                                refreshQualityNotes.append("\(pid): reindex blocked — history mismatch (retained 0, missing 0, changed 0, duplicate 0, canonicalization 0)")
-                            }
-                        case .preserve(let r, let m, let c, let d, let e):
-                            fullReindexPreservedProviderIds.insert(pid)   // 保留舊切片,不刪歷史
-                            recordReindexOutcome(pid, requested: fullReindex, .preservedHistoryMismatch(
-                                retained: r, missing: m, changed: c, duplicates: d, canonicalizationErrors: e))
-                            refreshQualityNotes.append("\(pid): reindex blocked — history mismatch (retained \(r), missing \(m), changed \(c), duplicate \(d), canonicalization \(e))")
-                            parseErrorCounts[pid] = result.parseErrors
-                            refreshErrors[pid] = nil
-                        }
-                    case .incomplete:
-                        fullReindexPreservedProviderIds.insert(pid)   // 保留舊切片,不刪歷史
-                        recordReindexOutcome(pid, requested: fullReindex, .preservedIncomplete)
-                        refreshQualityNotes.append("\(pid): reindex incomplete — history preserved")   // 誠實通知(非 error)
-                    }
-                } else if let ca = adapter as? CumulativeAnchorAdapter {
+                let state = try ledger.scanState(providerId: pid)
+                if let ca = adapter as? CumulativeAnchorAdapter {
                     // ── #50 P1 + P3 ────────────────────────────────────────────────
                     //  authority(入鎖後已重讀)→ recover pending → census(不受 cursor 過濾)
                     //  → durable prepare(accountedThrough 不動)→ durable ledger append
@@ -1068,8 +666,9 @@ public actor UsageCoordinator {
                         // 但仍是 full-physical-ledger evidence —— 一併納入,typed 集縮小不得使
                         // 證據提前於 physical compaction 消失(non-regression)。
                         let hasPriorEvidence = ledger.newestEvent(providerId: pid) != nil
-                            || ledger.hasRawOnlyEvidence(providerId: pid)
-                            || !(scanStates[pid]?.files.isEmpty ?? true)
+                            || ledger.hasUnreadableLines(providerId: pid)
+                            || !state.files.isEmpty
+                        if let error = ledger.loadError { throw error }   // a failed look is not "no evidence"
                         if hasPriorEvidence {
                             let msg = "cumulative accounting authority is absent while \(pid) accounting evidence exists — explicit re-baseline required"
                             refreshErrors[pid] = msg
@@ -1116,8 +715,7 @@ public actor UsageCoordinator {
                         }
                     }
                     if !recoveryEvents.isEmpty {
-                        inserted += ledger.append(recoveryEvents)
-                        if let we = ledger.writeError { throw we }
+                        inserted += try ledger.append(recoveryEvents)
                         let replayed = Set(recoveryEvents.map(\.id))
                         for (k, anchor) in anchors {
                             if let pend = anchor.pending, replayed.contains(pend.event.id) {
@@ -1130,7 +728,7 @@ public actor UsageCoordinator {
                     var boundaryMs: Int64? = nil
                     if case .loaded(let a) = authority { boundaryMs = a.lastCompleteCensusMs[pid] }
                     let derivation = try ca.censusCumulative(anchors: anchors,
-                                                             scanState: scanStates[pid] ?? ScanState(),
+                                                             scanState: state,
                                                              boundaryMs: boundaryMs,
                                                              establishAll: false)
                     // R1:歧義 incarnation ⇒ 整輪 fail closed,不得猜測。
@@ -1154,8 +752,7 @@ public actor UsageCoordinator {
                     }
                     try saveAnchors(staged, for: pid)
 
-                    inserted += ledger.append(derivation.events)
-                    if let we = ledger.writeError { throw we }
+                    inserted += try ledger.append(retained(derivation.events))
 
                     // durable finalize —— ACCOUNTING COMMIT COMPLETE
                     // X4(owner contract):任何無法納入 census 的列使本輪不具 complete-census
@@ -1170,67 +767,32 @@ public actor UsageCoordinator {
                     try saveAnchors(finalized, for: pid, completeCensusAt: censusComplete ? now : nil)
                     refreshErrors[pid] = nil
 
-                    // limits 是 ledger 的投影:失敗 loud,但不回撤已提交的帳(P1)。
-                    switch limits.ingest(readings: [], settings: settings, fullReindex: fullReindex,
-                                         now: now, reconcilingProvider: pid) {
-                    case .unchanged: break
-                    case .committed(let t): transitions += t
-                    case .failed(let err):
-                        refreshQualityNotes.append("\(pid): limits projection failed — accounting already committed; will catch up from the ledger next refresh")
-                        refreshErrors[pid] = String(describing: err)
-                    }
-
-                    adoptScanState(pid, derivation.scanState)
+                    try ledger.saveScanState(derivation.scanState, replacing: state, providerId: pid)
                     parseErrorCounts[pid] = derivation.parseErrors
                     providerLastOkAt[pid] = now
-                    if fullReindex {
-                        providerOutcomes[pid] = .appendedCumulative
-                        refreshQualityNotes.append("\(pid): reindex kept cumulative history — not rebuildable")
-                    }
                 } else {
-                    let state = scanStates[pid] ?? ScanState()
                     let (result, newState) = try adapter.refreshUsage(state: state)
-                    inserted += ledger.append(result.events)         // 交易式落盤(記憶體僅落盤成功才提交)
-                    if let we = ledger.writeError { throw we }        // 落盤失敗 → 不提交下面(契約 B/M5)
-                    // #49 R2 commit chain:durable ledger(append 已 barrier)→ durable limits →
-                    // 才 adopt watermark(invariant:watermark may lag durable limits, never lead)。
-                    // #83 A′:full-fold 語義三源——requested 同輪(此處 = cumulative 的 requested
-                    // full)、row-2 續跑(rebuildable,上方分支)、row-6 first contact(U4:first
-                    // authoritative construction 用 full fold;established provider 的重掃恆 ordinary)。
-                    // absence/pending 推導已廢(R6)。cumulative 的 requested full .failed 不自動重試
-                    //(owner D1 verdict:loud、explicit rerun required)。
-                    let effFull = fullReindex || disposition == .firstContact
-                    var limitsCommitted = true   // #83 W5
-                    // Codex Source B 不在此 union(見迴圈後的獨立 ingest)—— 刻意與 rollout adapter 分支解耦。
-                    switch limits.ingest(readings: result.rateLimits, settings: settings, fullReindex: effFull, now: now, reconcilingProvider: pid) {
+                    if pid == "antigravity", let quota = result.antigravityQuota {
+                        AntigravityQuotaStore.save(quota, dataDir: dataDir)
+                    }
+                    inserted += try ledger.append(retained(result.events))
+                    // Events first, then limits and scan marks together. A crash in between only means reading lines again;
+                    // stored ids make that harmless.
+                    let firstContact = state.files.isEmpty && !limits.hasState(providerId: pid)
+                    switch limits.ingest(readings: result.rateLimits, settings: settings, firstContact: firstContact,
+                                         isHistory: state.files.isEmpty && !newState.files.isEmpty, now: now,
+                                         also: { try ledger.saveScanState(newState, replacing: state, providerId: pid) }) {
                     case .unchanged:
-                        adoptScanState(pid, newState)
                         refreshErrors[pid] = nil
                     case .committed(let t):
-                        adoptScanState(pid, newState)
                         transitions += t
                         refreshErrors[pid] = nil
                     case .failed(let err):
-                        limitsCommitted = false
-                        if fullReindex {
-                            refreshQualityNotes.append("\(pid): limits durable save failed — requested full fold not committed; re-run reindex to reapply")
-                        } else {
-                            refreshQualityNotes.append("\(pid): limits durable save failed — watermark held, will re-ingest next refresh")
-                        }
+                        refreshQualityNotes.append("\(pid): limits could not be saved — the logs are read again at the next refresh")
                         refreshErrors[pid] = String(describing: err)
                     }
                     parseErrorCounts[pid] = result.parseErrors
                     providerLastOkAt[pid] = now   // F17:成功觀測
-                    if fullReindex {
-                        // 走到 else 且 fullReindex → 必為 cumulativeSnapshotOnly(OpenCode):保留累計歷史、僅增量(不重建)。
-                        // #83 W5(owner contract):ledger append 成功 ∧ limits fold 失敗 ⇒ **omit** 該
-                        // provider 的 outcome——不得以 .appendedCumulative 把 partial failure 表示成
-                        // 成功(failure 由 error/note 承載;attemptedThisRound 防 notAttempted 誤標)。
-                        if limitsCommitted {
-                            providerOutcomes[pid] = .appendedCumulative   // #48 §7:成功 append + fold 成立
-                            refreshQualityNotes.append("\(pid): reindex kept cumulative history — not rebuildable")
-                        }
-                    }
                 }
             } catch let u as AuthorityOutcomeUnknown {
                 // F2(grok-50-r2):R5 outcome-unknown 不是一般錯誤 —— pathname 可能已指向新
@@ -1240,108 +802,77 @@ public actor UsageCoordinator {
                 let msg = "authority write outcome unknown: \(u.detail) — accounting halted for this provider; reconciliation runs before the next accounting pass"
                 refreshErrors[pid] = msg
                 refreshQualityNotes.append("\(pid): \(msg)")
-                if fullReindex { providerOutcomes[pid] = .failedBeforeCommit }   // #48 §7:commit 前失敗如實
             } catch {
                 refreshErrors[pid] = String(describing: error)
-                if fullReindex { providerOutcomes[pid] = .failedBeforeCommit }   // #48 §7:commit 前失敗如實
-                // C-MF4:帳本落盤失敗 → 停止後續 provider 的 append,避免下一個成功寫入把指紋更新到「含半寫位元組」
-                // 的磁碟、遮蔽未採用的批次(load/append 已設 expectedFingerprint=nil 強制下輪對帳)。
-                if ledger.writeError != nil { break }
             }
         }
-        if fullReindex {
-            // #48 §7:mid-loop 中斷後未嘗試(或被 skip)的 requested provider 如實標 not-attempted。
-            // #83 W5:真正嘗試過(進行了 adapter work)但 limits fold 失敗而 omit outcome 的
-            // provider 不得被誤標 notAttempted——以 attemptedThisRound 排除。
-            let requested = Set(adapters.filter { settings.enabledProviders.contains($0.providerId) }.map(\.providerId))
-            for pid in requested where providerOutcomes[pid] == nil && !attemptedThisRound.contains(pid) {
-                providerOutcomes[pid] = .notAttempted
-            }
-        }
-
         // Codex Source B(app-server,owner 2026-10-09):把背景抓取的 fresh 官方讀值**獨立**餵入既有
         // LimitEngine.ingest —— **不耦合**於 rollout(Source A)adapter 分支的成敗/可用性(B 是 primary,
         // 即使 A 失敗/缺席也須浮現;xcheck r2 luna/sol)。observedAt=fetch 完成時刻,恆新於 turn-emission
         // 的 rollout,故由既有 observedAt 權威自然勝出;重入冪等(固定 observedAt committed 後 inert)。
-        // reconcilingProvider:nil —— 純 reading fold,非 ledger slice 對帳,不需世代 bump。
-        // poison fail-closed(與 sweep 同):codex 被 poison(scan 世代超前 limits,row 5/8)時本獨立
-        // ingest 亦須跳過 —— poison = 該 provider 整輪 no-ingest/no-delivery(xcheck r3 grok/luna);
-        // 注意 throw ≠ poison,故對「A adapter throw」的解耦不受影響。
-        // **fullReindex 刻意固定 false(ordinary)**:B 是一筆普通 fresh 讀值,僅憑 observedAt 權威勝出。
-        // 曾嘗試傳入 request 的 fullReindex 以保 reindex 後 B 不被降級,但 `reconcilingProvider:nil` 下該 flag
-        // 變成**整批重建豁免**,會讓 **stale B 無條件蓋過 reindex 後較新的 A 並繞過 decrease guard**
-        //(xcheck r5 grok MAJOR)——比它要解的問題更糟,故還原為 ordinary。代價(已知、可自癒殘留):
-        // 使用者手動 reindex 後,較新的 stashed B 會暫時讓位給重建的 A,直到下一次 B 抓取(≤ 安全網間隔)
-        // 重新以更新的 observedAt 奪回。詳見 reviews/codex-quota-source-b/xcheck/FINAL_VERDICT.md 殘留節。
-        if settings.enabledProviders.contains("codex"), !poisonedThisRefresh.contains("codex"),
+        if settings.enabledProviders.contains("codex"),
            !pendingCodexOfficialReadings.isEmpty {
             if case .committed(let t) = limits.ingest(readings: pendingCodexOfficialReadings,
-                                                      settings: settings, fullReindex: false,
-                                                      now: now, reconcilingProvider: nil) {
+                                                      settings: settings, now: now) {
                 transitions += t
             }
         }
-        transitions += limits.sweepExpiredWindows(now: now, excluding: poisonedThisRefresh)   // U2
+        transitions += limits.sweepExpiredWindows(now: now)
 
-        // Claude 估算區塊的重置偵測(U2:poisoned 亦排除)
-        if settings.enabledProviders.contains("claude-code"), !poisonedThisRefresh.contains("claude-code") {
-            let block = LimitEngine.fiveHourBlock(ledger: ledger, interval: .trailing(days: 8, now: now),
-                                                  providerId: "claude-code", now: now)   // RAM P0:免 12k 複本
-            transitions += limits.noteEstimatedBlock(providerId: "claude-code",
-                                                     blockEnd: block?.end,
-                                                     blockTokens: block?.tokens ?? 0,
-                                                     lastEventAt: ledger.newestRetainedEvent(providerId: "claude-code",
-                                                                                             retentionDays: settings.retentionDays,
-                                                                                             now: now)?.timestamp,   // v3.3 §1a
-                                                     now: now)
-        }
-        // 官方與估算同窗撞 reset → 留官方(估算不得蓋掉官方歸因)。
-        transitions = LimitEngine.preferOfficialResets(transitions)
-
-        // #49 R3:derived-state(sweep/estimatedBlock)持久化失敗 = loud-but-nonblocking——
+        // #49 R3:derived-state(sweep)持久化失敗 = loud-but-nonblocking——
         // 可自 durable ledger/limits 重算,下輪即補;絕不因此否定已 durable 的 ingest、不撤 watermark。
         if let derr = limits.derivedSaveError {
             refreshQualityNotes.append("limits derived-state save failed (recomputed next refresh): \(derr)")
         }
 
-        // RAM P0(2026-09-02):canonical == durable 才寫。相等判準 = 與「本輪持鎖後讀到的磁碟內容」
-        // 逐值相等(ScanState: Equatable)—— 不是「本行程沒動過」:跨行程寫入已在讀取段被 fingerprint
-        // 對磁碟現況收斂進 diskStates,故此處相等 ⇔ durable 已是 canonical,重寫只是每 tick ~1.9MB
-        // 的無效 churn(含 cumulative 標記:記憶體與磁碟不等 —— 例如磁碟遺失標記 —— 必然落入寫出分支,
-        // #50 durable-marks 再持久化不受影響)。不等(含 diskStates=nil 首建)→ 照舊 C-MF8 寫出。
-        if let disk = diskStates, disk == scanStates {
-            // no-op:磁碟未動,fingerprint 讀取快取仍有效。
-        } else {
-            do {
-                try AtomicJSON.write(scanStates, to: scanStateURL)   // C-MF8:寫失敗不再靜默
-                scanStateReadCache = nil   // 寫出後失效:下一輪對磁碟現況重建(不在 write 後補 stat,避免額外競態面)
-            } catch {
-                refreshQualityNotes.append("scan-state write failed — will re-scan next refresh")
-            }
-        }
         lastRefreshAt = now
-        return RefreshOutcome(transitions: transitions, dashboard: dashboard(now: now),
-                              insertedEvents: inserted, providerOutcomes: providerOutcomes)
+        return RefreshOutcome(transitions: transitions, dashboard: dashboard(now: now, todayChrome: todayChrome),
+                              insertedEvents: inserted)
     }
 
     // MARK: Dashboard 組裝
 
-    public func dashboard(now: Date = Date()) -> DashboardState {
+    /// `todayChrome: false` skips Today-tab-only aggregates (hourly chart, top projects, model table).
+    /// Limits, snapshots, today totals/cost, and burn rates stay accurate for menu bar / pet / widget.
+    public func dashboard(now: Date = Date(), todayChrome: Bool = true) -> DashboardState {
+        ledger.snapshot { buildDashboard(now: now, todayChrome: todayChrome) }
+    }
+
+    private func buildDashboard(now: Date, todayChrome: Bool) -> DashboardState {
+        limits.reload()   // another process may have stored newer ones, together with the usage read below
+        // Today tab, cost, burn and pet use the local day. The L0 surfaces (menu usage strip, widget today
+        // line, `aipet usage --json`) share UTC day bounds via `todayUTC`. Both intervals end at `now`, so one
+        // walk from the earlier start fills both.
         let today = DateInterval.today(now: now)
+        let utcToday = DateInterval.today(now: now, calendar: WidgetSnapshot.utcDayCalendar)
+        let walk = DateInterval(start: min(today.start, utcToday.start), end: now)
         // 單趟累加今日總量 / 成本 / 逐 provider 分量(原本 materialize 全日事件陣列後
         // 再逐 provider filter + 重複計價;成本逐筆累加 ≡ cost(of: [events]))。
         struct ProviderAcc { var tokens = TokenBreakdown.zero; var cost = CostResult.zero }
         var todayTotals = TokenBreakdown.zero
         var todayCost = CostResult.zero
         var todayByProviderAcc: [String: ProviderAcc] = [:]
-        ledger.forEachEvent(in: today) { e in
+        var utcTotals = TokenBreakdown.zero
+        var utcCost = CostResult.zero
+        var utcByProvider: [String: TokenBreakdown] = [:]
+        ledger.forEachEvent(in: walk) { e in
+            let inLocal = e.timestamp >= today.start
+            let inUTC = e.timestamp >= utcToday.start
+            guard inLocal || inUTC else { return }
             let c = self.pricing.cost(of: e)
-            todayTotals = todayTotals + e.tokens
-            todayCost = todayCost + c
-            var acc = todayByProviderAcc[e.providerId] ?? ProviderAcc()
-            acc.tokens = acc.tokens + e.tokens
-            acc.cost = acc.cost + c
-            todayByProviderAcc[e.providerId] = acc
+            if inLocal {
+                todayTotals = todayTotals + e.tokens
+                todayCost = todayCost + c
+                var acc = todayByProviderAcc[e.providerId] ?? ProviderAcc()
+                acc.tokens = acc.tokens + e.tokens
+                acc.cost = acc.cost + c
+                todayByProviderAcc[e.providerId] = acc
+            }
+            if inUTC {
+                utcTotals = utcTotals + e.tokens
+                utcCost = utcCost + c
+                utcByProvider[e.providerId] = (utcByProvider[e.providerId] ?? .zero) + e.tokens
+            }
         }
 
         var limitStates: [ProviderLimitState] = []
@@ -1358,18 +889,28 @@ public actor UsageCoordinator {
         for adapter in adapters where settings.enabledProviders.contains(adapter.providerId) {
             let pid = adapter.providerId
             let availability = adapter.detectAvailability()
-            let limit = limits.limitState(providerId: pid, ledger: ledger, settings: settings, now: now)
+            let acc = todayByProviderAcc[pid] ?? ProviderAcc()
+            let tokens = acc.tokens
+            var limit = limits.limitState(providerId: pid, ledger: ledger, settings: settings, now: now)
+            if let claude = adapter as? ClaudeCodeAdapter {
+                limit.modelScopedWeekly = ClaudeCodeAdapter.readModelScopedLimits(from: claude.statuslineFiles)
+            }
+            if TokenActivityRing.providersWithTokenOnlyMeters.contains(pid) {
+                let hasOfficialWeekly = pid == "grok-code"
+                    && limit.weekly.usedPercent != nil
+                    && limit.weekly.confidence == .high
+                if !hasOfficialWeekly {
+                    limit.todayActivityPercent = TokenActivityRing.percent(todayTokens: tokens.total)
+                } else {
+                    limit.todayActivityPercent = nil
+                }
+            }
             limitStates.append(limit)
-            // provider-reported 投影:capability 來自 adapter、official 來自 engine 新欄位、
-            // statuslinePresent 只有 claude-code 非 nil(其他 provider 永遠跳過 rule 4)。
+            // provider-reported 投影:capability 來自 adapter、official 來自 engine 新欄位
             reportedLimits.append(ProviderReportedLimits(
                 capability: adapter.reportedLimitCapability,
                 limit: limit,
-                statuslinePresent: (adapter as? ClaudeCodeAdapter)?.statuslineFilePresent,
                 sourceHealth: sourceHealthById[pid]))
-
-            let acc = todayByProviderAcc[pid] ?? ProviderAcc()
-            let tokens = acc.tokens
             byProvider.append(ProviderDaySummary(providerId: pid, displayName: adapter.displayName,
                                                  tokens: tokens, cost: acc.cost))
 
@@ -1418,7 +959,7 @@ public actor UsageCoordinator {
         var quality: [String] = []
         // C-MF8:狀態檔 poison 由 loadError 中央推導 → report/diag/status 重算 dashboard 時也看得到
         //(不只 refresh 當下的暫時 dash);兩個 sink 皆辨識為誠實、無路徑的固定模板。
-        if ledger.loadError != nil || limits.loadError != nil || scanStateLoadError != nil {
+        if ledger.loadError != nil || limits.loadError != nil {
             quality.append("state read failed — refresh skipped; data preserved")
         }
         for (pid, err) in refreshErrors {
@@ -1426,11 +967,6 @@ public actor UsageCoordinator {
         }
         for (pid, count) in parseErrorCounts where count > 0 {
             quality.append("\(pid): \(count) unparsable line(s) skipped on last scan")
-        }
-        for pid in fullReindexPreservedProviderIds.sorted()
-        where settings.enabledProviders.contains(pid)
-            && adapters.first(where: { $0.providerId == pid })?.detectAvailability().available == false {
-            quality.append("\(pid): history kept — provider unavailable during full reindex")
         }
         for limit in limitStates {
             // corrected 已在組裝層以 correctedAt 閘 24h(一次性事件,非永久狀態);
@@ -1446,11 +982,24 @@ public actor UsageCoordinator {
             }
         }
         if let claude = limitStates.first(where: { $0.providerId == "claude-code" }),
-           claude.fiveHour.usedPercent == nil, !claude.fiveHour.idle {
-            // idle(閒置)不是資料問題,不列入 data-quality 警告(cross-model round-2)。
-            quality.append("claude-code: percent unavailable — run `aipet install-hook` for official limits (or see the README), or set a token budget in Settings for an estimate")
+           claude.fiveHour.usedPercent == nil,
+           let last = claude.lastEventAt, now.timeIntervalSince(last) < 5 * 3600 {   // no recent use = nothing to warn about
+            quality.append("claude-code: percent unavailable — no current reading from `claude /usage`")
         }
-        quality.append(contentsOf: refreshQualityNotes)   // reindex 誠實通知(#44 step 8:兩個 sink 皆辨識)
+        quality.append(contentsOf: refreshQualityNotes)
+
+        let hourly: [HourBucket]
+        let topProjects: [ProjectSummary]
+        let models: [ModelUsageSummary]
+        if todayChrome {
+            hourly = ledger.hourlyBuckets(in: today)
+            topProjects = Array(ledger.projectSummaries(in: today, pricing: pricing).prefix(8))
+            models = ledger.modelSummaries(in: today, pricing: pricing)
+        } else {
+            hourly = []
+            topProjects = []
+            models = []
+        }
 
         return DashboardState(
             generatedAt: now,
@@ -1462,15 +1011,24 @@ public actor UsageCoordinator {
             todayByProvider: byProvider,
             burnRateTokensPerHour: ledger.burnRatePerHour(window: 3600, now: now),
             burnCostPerHour: burnCost,
-            hourly: ledger.hourlyBuckets(in: today),
-            topProjects: Array(ledger.projectSummaries(in: today, pricing: pricing).prefix(8)),
-            models: ledger.modelSummaries(in: today, pricing: pricing),
+            hourly: hourly,
+            topProjects: topProjects,
+            models: models,
             dataQuality: quality,
-            lastRefreshAt: lastRefreshAt
+            lastRefreshAt: lastRefreshAt,
+            // Only while `agy /usage` is actually being fetched: with the opt-in off, the file on disk is a
+            // frozen past reading and must not be presented as the live official quota.
+            antigravityQuota: antigravityOfficialQuotaEnabled ? AntigravityQuotaStore.load(dataDir: dataDir) : nil,
+            todayAnalyticsIncluded: todayChrome,
+            todayUTC: TodayUTCTotals(totals: utcTotals, cost: utcCost, tokensByProvider: utcByProvider)
         )
     }
 
     public func projectPage(range: DateInterval) -> ProjectPageData {
+        ledger.snapshot { buildProjectPage(range: range) }
+    }
+
+    private func buildProjectPage(range: DateInterval) -> ProjectPageData {
         projectPageLookupCount += 1   // §10 seam:計「lookup 本身」(含快取命中);互動時讀 page 值不經此(M-HOVERSCAN)
         // v3.3 §1:product 查詢區間 clamp 進 retained window(「All-time」= all retained
         // history;起點早於 cutoff 的請求收斂到 cutoff,end 不動)。
@@ -1482,7 +1040,7 @@ public actor UsageCoordinator {
         // 事件的暫態則保守重算,正確性優先)。
         let rev = ledger.revision
         let newest = ledger.newestEvent()?.timestamp
-        let oldest = ledger.events.first?.timestamp
+        let oldest = ledger.oldestTimestamp
         if let c = cachedProjectPage, c.revision == rev, c.pricingStamp == pricingStamp,
            c.start == range.start || (oldest.map { c.start <= $0 && range.start <= $0 } ?? true),
            c.end == range.end || (newest.map { c.end > $0 && range.end > $0 } ?? true) {
@@ -1516,6 +1074,10 @@ public actor UsageCoordinator {
     /// Usage-M3 B:Models 分頁投影 —— **恰一趟** walk(`modelSummaries`),自有快取槽(`cachedModelPage`)。
     /// `now` 只供 retained-window clamp 的時刻注入(預設 = 現在;測試用以固定 cutoff),不改語意。
     public func modelPage(range requested: DateInterval, now: Date = Date()) -> ModelPageData {
+        ledger.snapshot { buildModelPage(range: requested, now: now) }
+    }
+
+    private func buildModelPage(range requested: DateInterval, now: Date) -> ModelPageData {
         // 正規化**先於**快取鍵(owner B 契約 / xcheck a1b-r1 guard (a)):clamp 進 retained window 後的**有效**區間
         // 才是鍵與儲存的身分 —— 兩個原始起點皆早於 cutoff 的請求是同一個查詢,必須落同一鍵、回同一份投影;
         // 回傳的 `range` 亦為有效區間(UI/身分戳記看到的是實際聚合的區間)。
@@ -1523,7 +1085,7 @@ public actor UsageCoordinator {
         // 命中判定與 projectPage 逐字同義(起點等價 / 終點等價,見該處註解);只是槽不同。
         let rev = ledger.revision
         let newest = ledger.newestEvent()?.timestamp
-        let oldest = ledger.events.first?.timestamp
+        let oldest = ledger.oldestTimestamp
         if let c = cachedModelPage, c.revision == rev, c.pricingStamp == pricingStamp,
            c.start == range.start || (oldest.map { c.start <= $0 && range.start <= $0 } ?? true),
            c.end == range.end || (newest.map { c.end > $0 && range.end > $0 } ?? true) {
@@ -1547,6 +1109,10 @@ public actor UsageCoordinator {
 
     /// Trends 分頁資料:近 `days` 天的日聚合 + 使用連續天數 + 週對比。純本機、零新依賴。
     public func trendsData(days: Int, now: Date = Date()) -> TrendsData {
+        ledger.snapshot { buildTrends(days: days, now: now) }
+    }
+
+    private func buildTrends(days: Int, now: Date) -> TrendsData {
         let cal = Calendar.current
         let today = cal.startOfDay(for: now)
         // 快取:世代 + 天數 + 本地日未變 ⇒ 事件集與日界皆相同(end=now 前移但無新事件)。
@@ -1563,25 +1129,35 @@ public actor UsageCoordinator {
         //     ≤ 最舊事件 ⇒ 下界不切任何事件 ⇒ 事件集相同(穩態恆命中;有過期未壓縮事件的
         //     暫態保守重算,收斂時點不得由 compaction timing 決定)。
         let retained = UsageLedger.retainedInterval(retentionDays: settings.retentionDays, now: now)
-        let oldest = ledger.events.first?.timestamp
+        let lastWeekStart = cal.date(byAdding: .day, value: -13, to: today) ?? today
+        let lastWeekComplete = retained.start <= lastWeekStart
+        let oldest = ledger.oldestTimestamp
         if let c = cachedTrends, c.revision == ledger.revision, c.pricingStamp == pricingStamp,
            c.days == days, c.day == today,
            c.computedAt <= now,
            (ledger.newestEvent()?.timestamp ?? .distantPast) < c.computedAt,
            c.timeZoneID == TimeZone.current.identifier,
            (oldest.map { c.cutoff <= $0 && retained.start <= $0 } ?? true) {
-            return c.data
+            var data = c.data
+            data.lastWeekComplete = lastWeekComplete   // follows retentionDays, which the cache key does not cover
+            return data
         }
         trendsRecomputeCount += 1
         let start = cal.date(byAdding: .day, value: -(max(1, days) - 1), to: today) ?? today
-        let daily = ledger.dailyBuckets(in: DateInterval(start: start, end: now), pricing: pricing)
+        let dailyInterval = UsageLedger.clampToRetained(DateInterval(start: start, end: now),
+                                                        retentionDays: settings.retentionDays, now: now)
+        let daily = ledger.dailyBuckets(in: dailyInterval, pricing: pricing)
         let streak = ledger.usageStreak(in: retained, now: now)   // v3.3 §1:streak 綁 retained window
         let thisWeekStart = cal.date(byAdding: .day, value: -6, to: today) ?? today
-        let lastWeekStart = cal.date(byAdding: .day, value: -13, to: today) ?? today
-        let thisWeek = ledger.totals(in: DateInterval(start: thisWeekStart, end: now)).total
-        let lastWeek = ledger.totals(in: DateInterval(start: lastWeekStart, end: thisWeekStart)).total
+        let thisWeekInterval = UsageLedger.clampToRetained(DateInterval(start: thisWeekStart, end: now),
+                                                           retentionDays: settings.retentionDays, now: now)
+        let lastWeekInterval = UsageLedger.clampToRetained(DateInterval(start: lastWeekStart, end: thisWeekStart),
+                                                           retentionDays: settings.retentionDays, now: now)
+        let thisWeek = ledger.totals(in: thisWeekInterval).total
+        let lastWeek = ledger.totals(in: lastWeekInterval).total
         let data = TrendsData(rangeDays: days, startDay: start, endDay: today, daily: daily,
-                              streak: streak, thisWeekTokens: thisWeek, lastWeekTokens: lastWeek)
+                              streak: streak, thisWeekTokens: thisWeek, lastWeekTokens: lastWeek,
+                              lastWeekComplete: lastWeekComplete)
         cachedTrends = (ledger.revision, pricingStamp, days, today, now, TimeZone.current.identifier,
                         retained.start, data)
         return data
@@ -1589,7 +1165,11 @@ public actor UsageCoordinator {
 
     // MARK: 報告
 
-    public func reportData(kind: ReportKind, now: Date = Date(), petSummary: String? = nil) -> ReportData {
+    public func reportData(kind: ReportKind, now: Date = Date()) -> ReportData {
+        ledger.snapshot { buildReport(kind: kind, now: now) }
+    }
+
+    private func buildReport(kind: ReportKind, now: Date) -> ReportData {
         let period: DateInterval
         let title: String
         switch kind {
@@ -1672,31 +1252,19 @@ public actor UsageCoordinator {
             pricingRows: pricingRows,
             unknownModels: unknown,
             dataQuality: dash.dataQuality,
-            petSummary: petSummary,
             streak: ledger.usageStreak(in: UsageLedger.retainedInterval(retentionDays: settings.retentionDays, now: now),
                                        now: now),   // v3.3 §1:streak 綁 retained window
             dailyHeat: ledger.dailyBuckets(in: period)
         )
     }
 
-    public func exportReport(kind: ReportKind, to url: URL, petSummary: String? = nil) throws {
-        let data = reportData(kind: kind, petSummary: petSummary)
+    public func exportReport(kind: ReportKind, to url: URL) throws {
+        let data = reportData(kind: kind)
         let html = ReportGenerator.generateHTML(data)
         try html.data(using: .utf8)!.write(to: url, options: .atomic)
     }
 
-    /// 今日有 AI 活動的分鐘數(以 5 分鐘桶粗估),供互動引擎計算點心券。
-    public func activeMinutesToday(now: Date = Date()) -> Double {
-        var buckets = Set<Int>()
-        ledger.forEachEvent(in: .today(now: now)) {
-            buckets.insert(Int($0.timestamp.timeIntervalSince1970 / 300))
-        }
-        return Double(buckets.count) * 5
-    }
-
     // MARK: 計價
-
-    public func pricingEntries() -> [ModelPrice] { pricing.entries }
 
     public func modelsSeenWithPricing(days: Int = 30, now: Date = Date()) -> [(model: ModelUsageSummary, price: ModelPrice?)] {
         // §5/D1:pricing-override 面板列出「可定價的模型」。`.unattributed` 是無模型可定價的桶

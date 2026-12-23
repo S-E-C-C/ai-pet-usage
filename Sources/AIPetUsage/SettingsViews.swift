@@ -1,12 +1,10 @@
 import SwiftUI
 import UsageCore
-import PetCore
 
 struct SettingsRoot: View {
     var body: some View {
         TabView {
             GeneralSettings().tabItem { Label("General", systemImage: "gear") }
-            PetSettings().tabItem { Label("Pet", systemImage: "pawprint") }
             ProviderSettings().tabItem { Label("Providers", systemImage: "puzzlepiece.extension") }
             DataHealthSettings().tabItem { Label("Data Health", systemImage: "waveform.path.ecg") }
             LimitsPricingSettings().tabItem { Label("Limits & Pricing", systemImage: "dollarsign.gauge.chart.lefthalf.righthalf") }
@@ -16,7 +14,7 @@ struct SettingsRoot: View {
     }
 }
 
-// MARK: - General(含 App Mode / 低 RAM 模式)
+// MARK: - General
 
 struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
@@ -25,20 +23,15 @@ struct GeneralSettings: View {
     var body: some View {
         Form {
             Section {
-                Picker("App mode", selection: Binding(
-                    get: { model.settings.appMode },
-                    set: { mode in model.updateSettings { $0.appMode = mode } }
-                )) {
-                    ForEach(AppMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
+                HStack(spacing: 12) {
+                    AppMarkSwiftUIView(fallbackEmoji: "🐾", pointSize: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AI Pet Usage").font(.headline)
+                        Text("Local-first usage monitor").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .pickerStyle(.radioGroup)
-                Text("Monitor only skips the floating pet window, animations, and the feeding/XP engine entirely — useful when RAM is tight. Usage tracking, the menu bar, all three pages, notifications, and HTML export keep working.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .padding(.vertical, 4)
             }
-
             // Appearance V1:app 層級 System / Light / Dark(整 app 一體;選單列徽章例外,跟系統)。
             // caption 決定尚未定案 —— 此候選刻意不加說明行。
             Section {
@@ -51,6 +44,54 @@ struct GeneralSettings: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                Picker("Font style", selection: Binding(
+                    get: { model.settings.fontDesign },
+                    set: { v in model.updateSettings { $0.fontDesign = v } }
+                )) {
+                    ForEach(FontDesignPreference.allCases, id: \.self) { style in
+                        Text(style.displayName).tag(style)
+                    }
+                }
+                Picker("Text size", selection: Binding(
+                    get: { model.settings.fontSize },
+                    set: { v in model.updateSettings { $0.fontSize = v } }
+                )) {
+                    ForEach(FontSizePreference.allCases, id: \.self) { size in
+                        Text(size.displayName).tag(size)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Picker("Dashboard text color", selection: Binding(
+                    get: { model.settings.dashboardTextColor },
+                    set: { v in
+                        model.updateSettings { s in
+                            if v == .custom {
+                                if s.dashboardTextPrimaryHex == nil {
+                                    s.dashboardTextPrimaryHex = ColorHexCodec.hex(from: Theme.textPrimary)
+                                }
+                                if s.dashboardTextSecondaryHex == nil {
+                                    s.dashboardTextSecondaryHex = ColorHexCodec.hex(from: Theme.textSecondary)
+                                }
+                            }
+                            s.dashboardTextColor = v
+                        }
+                    }
+                )) {
+                    ForEach(DashboardTextColorPreference.allCases, id: \.self) { pref in
+                        Text(pref.displayName).tag(pref)
+                    }
+                }
+                if model.settings.dashboardTextColor == .custom {
+                    ColorPicker("Main text", selection: hexColorBinding(
+                        get: { model.settings.dashboardTextPrimaryHex },
+                        set: { v in model.updateSettings { $0.dashboardTextPrimaryHex = v } }))
+                    ColorPicker("Secondary text", selection: hexColorBinding(
+                        get: { model.settings.dashboardTextSecondaryHex },
+                        set: { v in model.updateSettings { $0.dashboardTextSecondaryHex = v } }))
+                }
+                Text("Font and colors apply to the dashboard, limits, and trends. Menu bar badge options are below.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -62,8 +103,79 @@ struct GeneralSettings: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
-                Text("Full lists every detected provider (● CC 91%). Compact keeps only providers at or above the warning threshold. Percent colors: orange ≥ warn, red ≥ alert threshold.")
+                Picker("Badge label", selection: Binding(
+                    get: { model.settings.menuBarBadgeLabelStyle },
+                    set: { v in model.updateSettings { $0.menuBarBadgeLabelStyle = v } }
+                )) {
+                    ForEach(MenuBarBadgeLabelStyle.allCases, id: \.self) { style in
+                        Text(style.displayName).tag(style)
+                    }
+                }
+                Picker("Badge text color", selection: Binding(
+                    get: { model.settings.menuBarBadgeInk },
+                    set: { v in
+                        model.updateSettings { s in
+                            s.menuBarBadgeInk = v
+                            if v == .custom, s.menuBarBadgeInkHex == nil {
+                                s.menuBarBadgeInkHex = model.systemIsDark ? 0xF2F4F6 : 0x1A1A1A
+                            }
+                        }
+                    }
+                )) {
+                    ForEach(MenuBarBadgeInkPreference.allCases, id: \.self) { ink in
+                        Text(ink.displayName).tag(ink)
+                    }
+                }
+                if model.settings.menuBarBadgeInk == .custom {
+                    ColorPicker("Badge ink", selection: hexColorBinding(
+                        get: { model.settings.menuBarBadgeInkHex },
+                        set: { v in model.updateSettings { $0.menuBarBadgeInkHex = v } }))
+                }
+                Text("Full lists every detected provider. Override badge labels per provider in the section below. Percent colors: orange ≥ warn, red ≥ alert.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                Text("Limits shown in the menu bar and menu dropdown (the Today page always lists enabled providers).")
+                    .font(.caption).foregroundStyle(.secondary)
+                if model.chromeLimitStateOptions.isEmpty {
+                    Text("Enable providers on the Providers tab, then refresh.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    let split = ChromeMenuGrouping.partition(model.chromeLimitStateOptions)
+                    ForEach(split.others, id: \.providerId) { st in
+                        chromeLimitRow(st)
+                    }
+                    if !split.antigravity.isEmpty {
+                        Text(AntigravityQuotaDisplay.categoryName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                        ForEach(split.antigravity, id: \.providerId) { st in
+                            chromeLimitRow(st, indented: true)
+                        }
+                    }
+                    if !split.claude.isEmpty {
+                        Text("Claude Code")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                        ForEach(split.claude, id: \.providerId) { st in
+                            chromeLimitRow(st, indented: true)
+                        }
+                    }
+                    if !split.cursor.isEmpty {
+                        Text(CursorQuotaDisplay.categoryName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                        ForEach(split.cursor, id: \.providerId) { st in
+                            chromeLimitRow(st, indented: true)
+                        }
+                    }
+                    Button("Show all") { model.resetChromeProviderSelection() }
+                        .disabled(model.settings.chromeProviderSelection == nil)
+                }
             }
 
             Section {
@@ -92,7 +204,7 @@ struct GeneralSettings: View {
                     Text("Launch at login needs the bundled app (Scripts/build-app.sh).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Toggle("Quiet mode (freeze animations, silence notifications)", isOn: Binding(
+                Toggle("Quiet mode (silence notifications)", isOn: Binding(
                     get: { model.settings.quietMode },
                     set: { v in model.updateSettings { $0.quietMode = v } }
                 ))
@@ -106,118 +218,62 @@ struct GeneralSettings: View {
         }
         .formStyle(.grouped)
     }
-}
 
-// MARK: - Pet
-
-struct PetSettings: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Form {
-            if model.settings.appMode == .monitorOnly {
-                Section {
-                    Label("Pet is disabled in Monitor-only mode. Switch back in General to re-enable.",
-                          systemImage: "moon.zzz")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Section {
-                // 物種:pack id 為統一選擇語意(A1/B5)。dog/cat 走 enum;Bird 走
-                // speciesPackIdOverride(無 enum case,V2 demo 通道,G1)。
-                Picker("Pet", selection: Binding(
-                    get: { model.settings.speciesPackId },
-                    set: { id in
-                        model.updateSettings {
-                            if let species = PetSpecies(packId: id) {
-                                $0.species = species
-                                $0.speciesPackIdOverride = nil
-                            } else {
-                                $0.speciesPackIdOverride = id
-                            }
-                        }
-                    }
-                )) {
-                    ForEach(PetSpecies.allCases, id: \.self) { s in
-                        Text(s.displayName).tag(s.packId)
-                    }
-                    if model.settings.petEngineV2Enabled {
-                        Text("Bird (V2 demo)").tag("bird")
-                    }
-                }
-                Toggle("Pet movement (wander when idle)", isOn: Binding(
-                    get: { model.settings.petWanderEnabled },
-                    set: { v in model.updateSettings { $0.petWanderEnabled = v } }
-                ))
-                Slider(value: Binding(
-                    get: { model.settings.petWanderRangePercent },
-                    set: { v in model.updateSettings { $0.petWanderRangePercent = v } }
-                ), in: 10...100, step: 5) {
-                    Text("Movement range (\(Int(model.settings.petWanderRangePercent))% of screen)")
-                }
-                .disabled(!model.settings.petWanderEnabled)
-                Text("The pet stays near where you last placed it — walking pets roam a horizontal band; the flying bird treats the range as a home box (smaller range = smaller area and lower flight). Movement pauses during warnings, quiet mode, and when Reduce Motion is enabled.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("Speech bubbles on mood changes", isOn: Binding(
-                    get: { model.settings.petSpeechEnabled },
-                    set: { v in model.updateSettings { $0.petSpeechEnabled = v } }
-                ))
-                Toggle("Show pet", isOn: Binding(
-                    get: { model.settings.petVisible },
-                    set: { v in model.updateSettings { $0.petVisible = v } }
-                ))
-                Slider(value: Binding(
-                    get: { model.settings.petSize },
-                    set: { v in model.updateSettings { $0.petSize = v } }
-                ), in: 64...160, step: 8) {
-                    Text("Size (\(Int(model.settings.petSize))pt)")
-                }
-                Slider(value: Binding(
-                    get: { model.settings.petOpacity },
-                    set: { v in model.updateSettings { $0.petOpacity = v } }
-                ), in: 0.35...1.0) {
-                    Text("Opacity")
-                }
-                Toggle("Click-through (pet ignores the mouse)", isOn: Binding(
-                    get: { model.settings.clickThrough },
-                    set: { v in model.updateSettings { $0.clickThrough = v } }
-                ))
-                Text("Drag the pet anywhere; its position is remembered. Click it for a status bubble; right-click to feed.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(model.settings.appMode == .monitorOnly)
-
-            Section("Experimental") {
-                Toggle("Pet Engine V2 (physics + behavior engine)", isOn: Binding(
-                    get: { model.settings.petEngineV2Enabled },
-                    set: { v in
-                        model.updateSettings {
-                            $0.petEngineV2Enabled = v
-                            // 關閉時若停在 Bird(V2 專屬),退回 dog(避免 dog 皮孤兒狀態)。
-                            if !v, $0.speciesPackIdOverride == "bird" {
-                                $0.speciesPackIdOverride = nil
-                                $0.species = .dog
-                            }
-                        }
-                    }
-                ))
-                Text("Experimental. Enables the new locomotion engine and the Bird species (flies, hovers, lands). Known limits until E3: dragging the pet while enabled snaps back to the engine's position; Bird uses the dog food menu.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .disabled(model.settings.appMode == .monitorOnly)
-
-            if model.settings.appMode == .full {
-                Section("Care") {
-                    LabeledContent("Level", value: "\(model.petState.level)  (\(Int(model.petState.xp)) XP)")
-                    LabeledContent("Fullness", value: "\(Int(model.petState.hunger))%")
-                    LabeledContent("Treats available", value: "\(model.treatsAvailable)")
-                    LabeledContent("Total feeds", value: "\(model.petState.totalFeeds)")
-                    Text("Treats are earned by real work time (1 per 25 active minutes, max 6/day). Token XP caps at 200/day; finishing a day without warnings grants +50 XP. Burning tokens for its own sake earns nothing extra.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+    @ViewBuilder
+    private func chromeLimitRow(_ st: ProviderLimitState, indented: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            chromeVisibilityToggle(st, indented: indented)
+            chromeBadgeLabelField(st.providerId, indented: indented)
         }
-        .formStyle(.grouped)
+    }
+
+    private func chromeBadgeLabelField(_ providerId: String, indented: Bool) -> some View {
+        TextField("Badge label (optional)", text: badgeLabelBinding(providerId))
+        .textFieldStyle(.roundedBorder)
+        .font(.caption)
+        .padding(.leading, indented ? 28 : 0)
+    }
+
+    private func badgeLabelBinding(_ providerId: String) -> Binding<String> {
+        Binding(
+            get: { model.settings.chromeBadgeLabelOverrides?[providerId] ?? "" },
+            set: { newValue in
+                model.updateSettings { settings in
+                    var overrides = settings.chromeBadgeLabelOverrides ?? [:]
+                    // 存原字串(打字中的空白要保留);顯示時由 MenuBadgeLabel.resolve 清理。
+                    if !newValue.isEmpty {
+                        overrides[providerId] = newValue
+                    } else {
+                        overrides.removeValue(forKey: providerId)
+                    }
+                    settings.chromeBadgeLabelOverrides = overrides.isEmpty ? nil : overrides
+                }
+            })
+    }
+
+    private func hexColorBinding(get: @escaping () -> UInt32?, set: @escaping (UInt32?) -> Void) -> Binding<Color> {
+        Binding(
+            get: { ColorHexCodec.color(from: get()) ?? Color.primary },
+            set: { set(ColorHexCodec.hex(from: $0)) })
+    }
+
+    @ViewBuilder
+    private func chromeVisibilityToggle(_ st: ProviderLimitState, indented: Bool = false) -> some View {
+        let label: String = {
+            if st.providerId == "claude-code" { return "Account" }
+            return AntigravityQuotaDisplay.meterLabel(forGroupId: st.providerId)
+                ?? ClaudeScopedDisplay.meterLabel(forChromeId: st.providerId)
+                ?? CursorQuotaDisplay.meterLabel(forChromeId: st.providerId)
+                ?? model.providerName(st.providerId)
+        }()
+        let code = ProviderBrands.brand(for: st.providerId).code
+        Toggle(isOn: Binding(
+            get: { model.isChromeProviderVisible(st.providerId) },
+            set: { on in model.setChromeProviderVisible(st.providerId, on) }
+        )) {
+            Text("\(label) (\(code))")
+                .padding(.leading, indented ? 12 : 0)
+        }
     }
 }
 
@@ -243,7 +299,13 @@ struct DataHealthSettings: View {
             } header: {
                 Text("Where every number comes from")
             } footer: {
-                Text("Each dashboard number is traceable to one of these sources. Local logs are read on this Mac only. Network sources are the opt-in OpenRouter credits and Grok quota checks (Providers tab, both off by default). A degraded source never blanks the rest of the dashboard.")
+                Text("""
+                Each dashboard number is traceable to one of these sources. Local logs are read on this Mac only. \
+                Cursor local logs use the provider toggle (on by default); official Cursor plan % is opt-in under Providers → Cursor (toggle + Allow). \
+                Other opt-in sources under Providers: OpenRouter and Grok credit % (network checks), Colab and Antigravity plan % (via their CLIs). \
+                Codex official limits come from the Codex CLI's local helper when Codex is enabled and the Codex CLI is installed. \
+                A degraded source never blanks the rest of the dashboard.
+                """)
                     .font(Theme.FontScale.note)
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -373,9 +435,48 @@ private struct SourceHealthRow: View {
 struct ProviderSettings: View {
     @Environment(AppModel.self) private var model
     @State private var infos: [(providerId: String, displayName: String, availability: ProviderAvailability, dataSources: String, permissions: String)] = []
+    @State private var showCursorPlanConsent = false
+
+    /// Consent copy only inspects bearer *files* — no env, state DB, or network until the user allows.
+    private var cursorPlanConsentMessage: String {
+        let paths = CursorBearerFile.discoverReadableFilePaths(
+            explicitPath: model.settings.cursorQuotaBearerFilePath)
+        let defaultPath = CursorBearerFile.defaultBearerFilePath()
+        let detect = paths.isEmpty
+            ? "No bearer file found yet. After you allow, the app can also use CURSOR_ACCESS_TOKEN or read-only Cursor state (never Keychain). Paste a JWT into:\n\(defaultPath)"
+            : "Found bearer file:\n\(paths[0])\nPlan usage loads immediately after you allow."
+        return """
+        Uses https://api2.cursor.sh for official Cursor models and Other models percentages. \
+        Nothing is sent until you tap Allow. \(detect)
+        """
+    }
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Show Colab compute-unit balance (colab CLI)", isOn: Binding(
+                    get: { model.settings.colabCreditsEnabled },
+                    set: { v in model.updateSettings { $0.colabCreditsEnabled = v } }
+                ))
+            } header: {
+                Text("Colab credits")
+            } footer: {
+                Text("Runs `colab usage` about every 15 minutes. Also appears on Today, menu bar, and Data Health when enabled.")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+
+            Section("OpenRouter credits") {
+                Toggle("Show OpenRouter credit balance (opencode)", isOn: Binding(
+                    get: { model.settings.openRouterCreditsEnabled },
+                    set: { v in model.updateSettings { $0.openRouterCreditsEnabled = v } }
+                ))
+                Text("""
+                Off by default. Reads opencode's OpenRouter API key and asks openrouter.ai for prepaid \
+                credit totals — about every 15 minutes and on manual Refresh.
+                """)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             ForEach(infos, id: \.providerId) { info in
                 Section(info.displayName) {
                     Toggle("Enabled", isOn: Binding(
@@ -383,57 +484,118 @@ struct ProviderSettings: View {
                         set: { on in
                             model.updateSettings {
                                 if on { $0.core.enabledProviders.insert(info.providerId) }
-                                else { $0.core.enabledProviders.remove(info.providerId) }
+                                else {
+                                    $0.core.enabledProviders.remove(info.providerId)
+                                    if info.providerId == "cursor-ide" {
+                                        $0.cursorQuotaEnabled = false
+                                    }
+                                    if info.providerId == "antigravity" {
+                                        $0.antigravityQuotaEnabled = false
+                                    }
+                                    if info.providerId == "grok-code" {
+                                        $0.grokQuotaEnabled = false
+                                    }
+                                }
                             }
                             Task { await model.refreshNow() }
                         }
                     ))
+                    if info.providerId == "cursor-ide" {
+                        Group {
+                            Toggle("Show plan usage % (Cursor dashboard)", isOn: Binding(
+                                get: { model.settings.cursorQuotaEnabled },
+                                set: { v in
+                                    if v {
+                                        if model.settings.cursorPlanQuotaNetworkConsentGiven {
+                                            model.setCursorPlanQuotaEnabled(true, networkConsentGiven: false)
+                                        } else {
+                                            showCursorPlanConsent = true
+                                        }
+                                    } else {
+                                        model.setCursorPlanQuotaEnabled(false, networkConsentGiven: false)
+                                    }
+                                }
+                            ))
+                            .disabled(!model.settings.core.enabledProviders.contains("cursor-ide"))
+                            if model.settings.cursorQuotaEnabled,
+                               !model.settings.cursorPlanQuotaNetworkConsentGiven {
+                                Label("Allow api2.cursor.sh to load plan %", systemImage: "exclamationmark.circle")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.orange)
+                                Button("Allow network access…") { showCursorPlanConsent = true }
+                                    .font(.caption)
+                            } else if model.cursorPlanQuotaActive {
+                                Label("Official plan % from Cursor — live from api2.cursor.sh (about every 15 minutes and on Refresh).", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if model.settings.core.enabledProviders.contains("cursor-ide") {
+                                Label("Plan usage % is off — menu bar and Today may show local token activity only, not your Cursor subscription %. Those numbers can look misleading (often high or unlike the dashboard). Turn on plan % and Allow for real plan meters.", systemImage: "exclamationmark.triangle")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .alert("Enable Cursor plan usage?", isPresented: $showCursorPlanConsent) {
+                            Button("Allow (api2.cursor.sh)") {
+                                model.setCursorPlanQuotaEnabled(true, networkConsentGiven: true)
+                            }
+                            Button("Not Now", role: .cancel) {}
+                        } message: {
+                            Text(cursorPlanConsentMessage)
+                        }
+                        TextField("Bearer file (optional)", text: Binding(
+                            get: { model.settings.cursorQuotaBearerFilePath ?? "" },
+                            set: { v in
+                                model.updateSettings {
+                                    let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    $0.cursorQuotaBearerFilePath = t.isEmpty ? nil : t
+                                }
+                            }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(!model.settings.core.enabledProviders.contains("cursor-ide"))
+                        Text("""
+                        Local token totals come from Cursor structured logs (no network). Official plan % needs \
+                        the toggle above, a one-time Allow (api2.cursor.sh) — saved across reboots — and a \
+                        dashboard JWT (bearer file, CURSOR_ACCESS_TOKEN, or read-only Cursor state; never \
+                        Keychain in this app). Default bearer file: \
+                        ~/Library/Application Support/AIPetUsage/cursor-dashboard-bearer.txt. After Allow, \
+                        the app fetches immediately, then about every 15 minutes. Meters: Cursor models and \
+                        Other models.
+                        """)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if info.providerId == "antigravity" {
+                        Toggle("Show plan usage % (agy /usage)", isOn: Binding(
+                            get: { model.settings.antigravityQuotaEnabled },
+                            set: { v in model.updateSettings { $0.antigravityQuotaEnabled = v } }
+                        ))
+                        .disabled(!model.settings.core.enabledProviders.contains("antigravity"))
+                        Text("""
+                        Off by default. Local token totals still come from agy brain transcripts with no network. \
+                        When on, refresh runs `agy -p "/usage"` for official buckets (Gemini / Claude+GPT; Argon shares Gemini). \
+                        Unsigned-in agy may open browser OAuth — run `agy -p "/usage"` once in Terminal if you prefer. \
+                        Only the agy subprocess talks to Antigravity; transcripts are not uploaded by this toggle.
+                        """)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if info.providerId == "grok-code" {
+                        Toggle("Show credit usage % (grok CLI)", isOn: Binding(
+                            get: { model.settings.grokQuotaEnabled },
+                            set: { v in model.updateSettings { $0.grokQuotaEnabled = v } }
+                        ))
+                        .disabled(!model.settings.core.enabledProviders.contains("grok-code"))
+                        Text("""
+                        Off by default. Uses the session token your grok CLI saved in `auth.json` (active account only) \
+                        and asks cli-chat-proxy.grok.com for your billing-period credit usage % — about every 15 minutes and on \
+                        Refresh. Token is sent only there over HTTPS; not stored by this app. On 401, run \
+                        `grok` once to re-log in. Appears on the Grok weekly meter (as an estimate) and in Data Health.
+                        """)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     LabeledContent("Detected", value: info.availability.available ? "yes — \(info.availability.detail)" : "no")
                     Text(info.dataSources).font(.caption).foregroundStyle(.secondary)
                     Text(info.permissions).font(.caption2).foregroundStyle(.tertiary)
                 }
-            }
-
-            // Grok 官方額度(F3;opt-in;boundary #73 —— 揭露文案說清楚讀什麼、送哪裡)。
-            Section("Grok quota (official)") {
-                Toggle("Show Grok credit usage (grok CLI)", isOn: Binding(
-                    get: { model.settings.grokQuotaEnabled },
-                    set: { v in model.updateSettings { $0.grokQuotaEnabled = v } }
-                ))
-                Text("""
-                Off by default. When on, the app reads the session token the grok CLI saved in \
-                ~/.grok/auth.json (or $GROK_HOME/auth.json; an issuer→account store read as bytes, from \
-                which only the nested "key" field — plus its expiry, to pick the active account — is \
-                decoded, never the refresh token or profile fields) and asks \
-                https://cli-chat-proxy.grok.com for your credit usage and reset time — about every \
-                15 minutes and on manual Refresh. The token is sent only to that host as auth \
-                headers over HTTPS (system TLS, redirects refused) and is never stored, logged, \
-                exported, displayed, or refreshed — if it expires (401), the app only shows a \
-                "run grok once to re-log in" hint and stops calling until the credential file \
-                changes or you press Refresh. Quota responses stay in memory (only this toggle and a \
-                format-protection marker are saved in settings — never the token or quota). Source health appears under Data Health as its \
-                own row, separate from Grok local logs.
-                """)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            // OpenRouter credits(opt-in;boundary 變更 —— 揭露文案必須說清楚讀什麼、送哪裡)。
-            Section("OpenRouter credits") {
-                Toggle("Show OpenRouter credit balance (opencode)", isOn: Binding(
-                    get: { model.settings.openRouterCreditsEnabled },
-                    set: { v in model.updateSettings { $0.openRouterCreditsEnabled = v } }
-                ))
-                Text("""
-                Off by default. When on, the app reads the OpenRouter API key that opencode saved in \
-                ~/.local/share/opencode/auth.json (or $XDG_DATA_HOME/opencode/auth.json when set; the \
-                file is read as bytes and only the "openrouter" entry is decoded) and asks \
-                https://openrouter.ai for your prepaid credit totals — about every 15 minutes and on \
-                manual Refresh. The key is sent only to openrouter.ai as the \
-                Authorization header over HTTPS (system TLS, redirects refused) and is never stored, \
-                logged, exported, or displayed. The balance appears in the menu-bar dropdown and the \
-                pet's bubble; nothing about it is written to disk. No other account data is fetched.
-                """)
-                    .font(.caption).foregroundStyle(.secondary)
             }
 
             // 選單列/量表短代號圖例(UIUX spec P2):dot = 身分色,恆定不變
@@ -448,7 +610,11 @@ struct ProviderSettings: View {
                         Spacer()
                     }
                 }
-                Text("The dot color identifies the provider and never changes; the percent text turns orange/red with usage severity. Antigravity and Grok Code appear automatically once their adapters ship.")
+                Text("""
+                Dot color = provider identity (fixed). Percent text uses orange/red for severity. Cursor: without \
+                plan % + Allow, badge % is local token activity, not subscription %. Antigravity: no local quota \
+                rings — turn on plan % under Providers → Antigravity for official buckets.
+                """)
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
@@ -482,19 +648,6 @@ struct LimitsPricingSettings: View {
                 ), in: 80...100, step: 5) {
                     Text("Alert again at \(Int(model.settings.core.dangerThresholdPercent))%")
                 }
-            }
-
-            Section("Claude Code estimated budgets (fallback)") {
-                Text("Statusline official values take priority; token budgets are fallback estimates. Claude Code's own statusline payload carries official 5h/weekly percentages — run `aipet install-hook` once (bundled CLI; if your statusLine already points at a script, it wraps that script untouched) and they appear on their own. Budgets only kick in when no fresh statusline data exists. Codex never needs budgets.")
-                    .font(.caption).foregroundStyle(.secondary)
-                BudgetField(label: "5-hour budget (tokens)", value: Binding(
-                    get: { model.settings.core.claudeFiveHourTokenBudget },
-                    set: { v in model.updateSettings { $0.core.claudeFiveHourTokenBudget = v } }
-                ))
-                BudgetField(label: "Weekly budget (tokens)", value: Binding(
-                    get: { model.settings.core.claudeWeeklyTokenBudget },
-                    set: { v in model.updateSettings { $0.core.claudeWeeklyTokenBudget = v } }
-                ))
             }
 
             Section("Model pricing (last 30 days of models seen)") {
@@ -550,35 +703,21 @@ struct LimitsPricingSettings: View {
         // .unattributed(nil modelId)無模型可定價 —— D1 已將其自清單過濾,此 guard 為防禦性兜底。
         guard let modelId = m.modelId else { return }
         guard let input = Double(inputPrice), let output = Double(outputPrice) else { return }
-        let price = ModelPrice(
-            providerId: m.providerId, modelId: modelId, displayName: modelId,
-            inputPerMillion: input, outputPerMillion: output,
-            cacheReadPerMillion: Double(cachePrice),
-            effectiveFrom: PetStateData.dayKey(for: Date()),
-            source: "user override", userOverride: true
+        let existing = seenModels.first { $0.model.id == m.id }?.price
+        let price = ModelPrice.userOverride(
+            basedOn: existing,
+            providerId: m.providerId,
+            modelId: modelId,
+            input: input,
+            output: output,
+            cacheRead: Double(cachePrice),
+            effectiveFrom: PricingRegistry.dayKey(for: Date())
         )
         editingModel = nil
         Task {
             await model.coordinator.addPricingOverride(price)
             seenModels = await model.coordinator.modelsSeenWithPricing()
             await model.refreshNow()
-        }
-    }
-}
-
-struct BudgetField: View {
-    let label: String
-    @Binding var value: Int?
-    @State private var text = ""
-
-    var body: some View {
-        HStack {
-            TextField(label, text: $text, prompt: Text("empty = percent off"))
-                .textFieldStyle(.roundedBorder)
-                .onAppear { text = value.map(String.init) ?? "" }
-                .onSubmit { value = Int(text.replacingOccurrences(of: ",", with: "")) }
-            Button("Apply") { value = Int(text.replacingOccurrences(of: ",", with: "")) }
-                .controlSize(.small)
         }
     }
 }
@@ -596,13 +735,7 @@ struct DataPrivacySettings: View {
                     Button("Open Data Folder") {
                         NSWorkspace.shared.open(AppPaths.dataDirectory())
                     }
-                    Button(model.reindexing ? "Reindexing…" : "Full Reindex") {
-                        Task { await model.fullReindex() }
-                    }
-                    .disabled(model.reindexing)
                 }
-                Text("Full reindex rebuilds the local ledger from provider logs. It is the only operation allowed to lower a usage percent inside an active window; any such correction is labelled in the UI and reports.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Scheduled export") {
                 Toggle("Daily auto-export (HTML report)", isOn: Binding(
@@ -657,8 +790,8 @@ struct DataPrivacySettings: View {
             }
             Section("Privacy") {
                 Text("""
-                • Usage data is parsed and stored only on this Mac and is never uploaded — no telemetry, no account login. Up to four optional network integrations exist, each opt-in and off by default: a GitHub version check for updates (Settings → General), an OpenRouter credit-balance check and a Grok quota check (Settings → Providers), and an upcoming Codex usage check. None of them sends usage data.
-                • Only token counts, model IDs, project paths, timestamps, and rate-limit numbers are read — never prompts or message contents. Each enabled monitor additionally reads one credential narrowly — the OpenRouter key from opencode's auth.json, or the Grok session token from ~/.grok/auth.json — used only as its request's auth headers and never stored or shown.
+                • Usage data is parsed and stored only on this Mac and is never uploaded — no telemetry, no account login. The app itself makes four kinds of optional network check: a GitHub version check for updates (automatic checking is off by default; you can also check manually — Settings → General), and an OpenRouter credit-balance check, a Grok quota check and a Cursor plan-usage check (opt-in, off by default — Settings → Providers). None of them sends usage data. When Codex is enabled (the default) and the Codex CLI is installed, the app also starts the Codex CLI's local helper to read your Codex limits; the helper is part of the Codex CLI, and this list does not describe its own behavior. The opt-in Colab and Antigravity checks run the colab and agy command-line tools, which use their own logins.
+                • Only usage metadata is read — token counts, model IDs, project paths, timestamps, rate-limit numbers, plan/tier labels, and costs a tool records itself — never prompts or message contents. Each enabled monitor additionally reads one credential narrowly — the OpenRouter key from opencode's auth.json, the Grok session token from ~/.grok/auth.json, or the Cursor token from a bearer file, the CURSOR_ACCESS_TOKEN environment variable, or Cursor's state.vscdb (never the Keychain) — used only as its request's auth headers and never stored or shown (a locked Cursor database is briefly copied to a temporary folder for the read, then deleted).
                 • HTML reports are local files and redact full project paths by default.
                 """)
                 .font(.caption)

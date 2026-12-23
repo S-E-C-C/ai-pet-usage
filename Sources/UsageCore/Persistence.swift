@@ -257,11 +257,27 @@ public enum ISO8601 {
         return base.addingTimeInterval(fraction - Double(tzOffset))
     }
 
-    public static func format(_ date: Date) -> String {
+    /// Whole-second UTC ("2026-06-29T16:33:32Z"). ISO8601DateFormatter is thread-safe; the
+    /// instances below are configured once and never mutated after.
+    public static func format(_ date: Date) -> String { whole.string(from: date) }
+
+    /// ISO8601DateFormatter parse that accepts fractional seconds or none (Grok auth expiry,
+    /// Cursor agent-host log). Unlike `parse(_:)`, it rejects strings without a time zone.
+    public static func parseInternetDateTime(_ s: String) -> Date? {
+        fractional.date(from: s) ?? whole.date(from: s)
+    }
+
+    private static let whole: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
-        return f.string(from: date)
-    }
+        return f
+    }()
+
+    private static let fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 }
 
 // MARK: - 寬鬆 JSON 物件存取(來源格式會演進,解析必須容錯)

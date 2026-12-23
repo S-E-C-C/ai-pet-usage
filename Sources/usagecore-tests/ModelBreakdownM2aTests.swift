@@ -23,7 +23,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // Exact model identity — fable-5 vs fable-5-1 distinct; + normalization twin (M8).
     func testM2a_ExactModelIds_Fable5NotMergedWithFable51() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             m2aEv("f1", "claude-code", "claude-fable-5", 100),
             m2aEv("f2", "claude-code", "claude-fable-5-1", 200),
         ])
@@ -32,7 +32,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.modelId == "claude-fable-5-1" }?.tokens.total, 200)
         // normalization twin (M8): case + trailing space + date suffix stay THREE distinct rows.
         let l2 = UsageLedger(fileURL: nil)
-        _ = l2.append([
+        _ = l2.add([
             m2aEv("n1", "claude-code", "claude-fable-5", 10),
             m2aEv("n2", "claude-code", "Claude-Fable-5 ", 20),
             m2aEv("n3", "claude-code", "claude-fable-5-2026-01-01", 30),
@@ -49,7 +49,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
         let b = ModelUsageSummary(providerId: "opencode/moonshotai", attribution: .model(id: "kimi-k3"), tokens: .zero, cost: .zero)
         XCTAssertTrue(a.id != b.id)
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([m2aEv("k", "opencode", "moonshotai/kimi-k3", 500)])
+        _ = ledger.add([m2aEv("k", "opencode", "moonshotai/kimi-k3", 500)])
         let rows = ledger.modelSummaries(in: m0Interval, pricing: emptyPricing)
         XCTAssertEqual(rows.first { $0.providerId == "opencode" }?.modelId, "moonshotai/kimi-k3")
     }
@@ -57,15 +57,15 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // M10 — the pricing-settings feed never manufactures a pseudo-model "unknown" for nil-model events.
     func testM2a_UnattributedNotListedAsPseudoModelInPricingSettings() {
         let dir = m2aTempDir()
-        let ledgerURL = dir.appendingPathComponent("ledger.jsonl")
-        _ = UsageLedger(fileURL: ledgerURL).append([
+        let ledgerURL = dir.appendingPathComponent("usage.sqlite")
+        _ = UsageLedger(fileURL: ledgerURL).add([
             UsageEvent(id: "u", providerId: "codex", modelId: nil, timestamp: date("2026-07-25T02:00:00Z"),
                        tokens: TokenBreakdown(input: 100), sourceKind: "codex-rollout"),
             UsageEvent(id: "a", providerId: "codex", modelId: "gpt-5.6-sol", timestamp: date("2026-07-25T02:01:00Z"),
                        tokens: TokenBreakdown(input: 50), sourceKind: "codex-rollout"),
         ])
         let coord = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                     adapters: [], readOnly: true)
+                                     adapters: [])
         // UsageCoordinator is an actor — bridge the isolated call synchronously (same pattern as runRefresh).
         let sem = DispatchSemaphore(value: 0)
         var seen: [(model: ModelUsageSummary, price: ModelPrice?)] = []
@@ -95,8 +95,8 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // Deterministic total order — stable across runs and shuffled append order.
     func testM2a_DeterministicOrdering_TotalOrderStableAcrossRuns() {
         let events = m0FixtureEvents()
-        let l1 = UsageLedger(fileURL: nil); _ = l1.append(events)
-        let l2 = UsageLedger(fileURL: nil); _ = l2.append(events.reversed())
+        let l1 = UsageLedger(fileURL: nil); _ = l1.add(events)
+        let l2 = UsageLedger(fileURL: nil); _ = l2.add(events.reversed())
         let o1 = l1.modelSummaries(in: m0Interval, pricing: m0Pricing()).map { $0.id }
         let o2 = l2.modelSummaries(in: m0Interval, pricing: m0Pricing()).map { $0.id }
         XCTAssertEqual(o1, o2)
@@ -117,7 +117,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
         let ledger = UsageLedger(fileURL: nil)
         let tk = TokenBreakdown(input: 111, output: 222, cacheRead: 333,
                                 cacheWrite5m: 444, cacheWrite1h: 555, cacheWriteUnknown: 666)
-        _ = ledger.append([UsageEvent(id: "c", providerId: "codex", modelId: "gpt-5.6-sol",
+        _ = ledger.add([UsageEvent(id: "c", providerId: "codex", modelId: "gpt-5.6-sol",
                                       timestamp: date("2026-07-25T02:00:00Z"), tokens: tk, sourceKind: "codex-rollout")])
         let row = ledger.modelSummaries(in: m0Interval, pricing: emptyPricing).first { $0.providerId == "codex" }
         XCTAssertNotNil(row)
@@ -135,7 +135,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
         let pricing = m0Pricing()
         // partial: one priced (gpt-5.6-sol, large so knownUSD ≥ $0.005) + one unpriced attributed model.
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             UsageEvent(id: "p", providerId: "codex", modelId: "gpt-5.6-sol", timestamp: date("2026-07-25T02:00:00Z"),
                        tokens: TokenBreakdown(input: 1_000_000), sourceKind: "codex-rollout"),
             UsageEvent(id: "u", providerId: "codex", modelId: "totally-unpriced-model-xyz",
@@ -148,7 +148,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
         XCTAssertEqual(ReportGenerator.costDisplay(groupCost).value, ReportGenerator.fmtUSD(groupCost.knownUSD) + "+")
         // all-unpriced grok-code group → "Pricing unavailable" (never $0).
         let grokLedger = UsageLedger(fileURL: nil)
-        _ = grokLedger.append([UsageEvent(id: "g", providerId: "grok-code", modelId: "grok-code-fast",
+        _ = grokLedger.add([UsageEvent(id: "g", providerId: "grok-code", modelId: "grok-code-fast",
                                           timestamp: date("2026-07-25T02:00:00Z"),
                                           tokens: TokenBreakdown(input: 1000), sourceKind: "grok-code")])
         let grokCost = grokLedger.modelSummaries(in: m0Interval, pricing: pricing).reduce(CostResult.zero) { $0 + $1.cost }
@@ -159,7 +159,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // r4-A — an unattributed row carrying providerCostUSD is priced + provenanced (not "cost unavailable").
     func testM2a_UnattributedWithProviderCostIsPriced() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             UsageEvent(id: "oc", providerId: "opencode", modelId: nil, timestamp: date("2026-07-25T02:00:00Z"),
                        tokens: TokenBreakdown(input: 1000), sourceKind: "opencode", providerCostUSD: 0.42),
             UsageEvent(id: "cx", providerId: "codex", modelId: nil, timestamp: date("2026-07-25T02:01:00Z"),
@@ -213,7 +213,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // §8 — grok rows are session-level; input excludes cache (the F5 double-count trap).
     func testM2a_GrokRowsAreSessionLevel_InputExcludesCache() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([UsageEvent(id: "gk", providerId: "grok-code", modelId: "grok-code-fast",
+        _ = ledger.add([UsageEvent(id: "gk", providerId: "grok-code", modelId: "grok-code-fast",
                                       timestamp: date("2026-07-25T02:00:00Z"),
                                       tokens: TokenBreakdown(input: 1000, cacheRead: 500), sourceKind: "grok-code")])
         let row = ledger.modelSummaries(in: m0Interval, pricing: emptyPricing).first { $0.providerId == "grok-code" }
@@ -236,7 +236,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // must all be exercised. Equal provider totals AND equal within-provider row totals.
     func testM2a_DeterministicOrdering_TieBreaks() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             m2aEv("b1", "bbb", "bbb-model", 150),                        // provider bbb total 150
             m2aEv("a1", "aaa", "m-b", 50),                               // aaa: m-b 50
             m2aEv("a2", "aaa", "m-a", 50),                               // aaa: m-a 50 (equal total → modelId asc)
@@ -252,7 +252,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // r1-D — slash + empty-id collision-freedom at AGGREGATION (accumulator key), not just constructed ids.
     func testM2a_SlashAndEmptyIdAggregationCollisionFree() {
         let ledger = UsageLedger(fileURL: nil)
-        _ = ledger.append([
+        _ = ledger.add([
             m2aEv("s1", "opencode", "moonshotai/kimi-k3", 100),
             m2aEv("s2", "opencode/moonshotai", "kimi-k3", 200),          // must NOT merge with s1
             m2aEv("e1", "codex", "", 30),                               // .model(id: "") — a distinct attributed row

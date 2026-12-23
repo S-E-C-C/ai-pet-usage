@@ -210,14 +210,32 @@ sign_app_bundle() {
         adhoc)
             # adhoc —— 與歷來逐字相同(原 build-app.sh 的簽名區塊),僅把隱式 set -e 失敗改為顯式 `|| return`,
             # 行為等價(嚴格路徑失敗即非零退出;非嚴格路徑 best-effort 吞掉失敗)。
-            # 先簽巢狀的 aipet,再簽外層 app(外層密封含已簽的 helper)。
-            # STRICT_SIGN=1(release workflow):簽章失敗即 fail 並 --verify --strict 驗證 —
-            # CI 產出未簽 bundle 下載後是「已損壞」,比 quarantine 更難排;不用 --deep 簽(會掩蓋漏簽)。
+            # inside-out: widget appex → aipet → outer app(密封含 PlugIns)。
+            local widget_appex="$app/Contents/PlugIns/AIPetUsageWidgetExtension.appex"
+            local ent_adhoc="$ROOT/Extensions/AIPetUsageWidget/AIPetUsageWidget.adhoc.entitlements"
+            local ent_prod="$ROOT/Extensions/AIPetUsageWidget/AIPetUsageWidget.entitlements"
+            local ent_widget=""
+            if [ -n "${DEVELOPMENT_TEAM:-}" ] && [ -f "$ent_prod" ]; then ent_widget="$ent_prod"
+            elif [ -f "$ent_adhoc" ]; then ent_widget="$ent_adhoc"; fi
             if [[ "${STRICT_SIGN:-0}" == "1" ]]; then
+                if [ -d "$widget_appex" ]; then
+                    if [ -n "$ent_widget" ]; then
+                        codesign --force --sign - --entitlements "$ent_widget" "$widget_appex" || return 1
+                    else
+                        codesign --force --sign - "$widget_appex" || return 1
+                    fi
+                fi
                 codesign --force --sign - "$app/Contents/MacOS/aipet" || return 1
                 codesign --force --sign - "$app" || return 1
                 codesign --verify --deep --strict "$app" || return 1
             else
+                if [ -d "$widget_appex" ]; then
+                    if [ -n "$ent_widget" ]; then
+                        codesign --force --sign - --entitlements "$ent_widget" "$widget_appex" 2>/dev/null || true
+                    else
+                        codesign --force --sign - "$widget_appex" 2>/dev/null || true
+                    fi
+                fi
                 codesign --force --sign - "$app/Contents/MacOS/aipet" 2>/dev/null || true
                 codesign --force --sign - "$app" 2>/dev/null || true
             fi
@@ -337,6 +355,33 @@ verify_signature() {
     return 0
 }
 
+# Launchpad / Spotlight 依賴 asset catalog 編出的 Assets.car(僅 .icns + CFBundleIconFile 常顯示通用白板圖示)。
+# 有 Xcode actool 時編譯 macOS/AppIcon/Assets.xcassets;否則只留 .icns(Finder 仍可顯示,啟動台可能仍是預設圖)。
+_compile_app_icon_assets() {
+    local dest="$1"
+    local xcassets="$ROOT/macOS/AppIcon/Assets.xcassets"
+  [ -d "$xcassets/AppIcon.appiconset" ] || return 0
+    if ! xcrun --find actool >/dev/null 2>&1; then
+        echo "build-app: actool 不可用 — 僅使用 AppIcon.icns(建議安裝 Xcode 以正確顯示啟動台圖示)" >&2
+        return 0
+    fi
+    local partial
+    partial="$(mktemp "${TMPDIR:-/tmp}/aipet-actool.XXXXXXXX.plist")" \
+        || { echo "build-app: 無法建立 actool partial plist 暫存" >&2; return 1; }
+    if ! xcrun actool "$xcassets" \
+        --compile "$dest/Contents/Resources" \
+        --platform macosx \
+        --minimum-deployment-target 14.0 \
+        --app-icon AppIcon \
+        --output-partial-info-plist "$partial" >/dev/null 2>&1; then
+        rm -f "$partial"
+        echo "build-app: actool 編譯 AppIcon 失敗 — 僅使用 AppIcon.icns" >&2
+        return 0
+    fi
+    rm -f "$partial"
+    return 0
+}
+
 # 組裝 bundle 到 <dest>:清空、mkdir、cp 三個產物、寫 Info.plist、PkgInfo。任一步失敗即非零(每步顯式 return,
 # 含 `rm -rf` —— 不倚賴 set -e,因在 `if main` 等語境 set -e 會被停用)。本函式只組裝,不簽、不清理(清理由呼叫端
 # 依模式決定:developer-id 用 staging + 失敗清 staging;adhoc 維持歷來「直接組裝於最終路徑」行為)。
@@ -352,6 +397,10 @@ _assemble_bundle() {
     # app 主程式與獨立執行的 aipet(launchd 排程)都解析到此,不依賴會在資源遺失時 fatalError 的
     # Bundle.module,也不需在 .app 根放非標準檔。
     cp -R "$ROOT/.build/release/AIPetUsage_UsageCore.bundle" "$dest/Contents/Resources/" || return 1
+    "$ROOT/Scripts/generate-app-icon.sh" || return 1
+    _compile_app_icon_assets "$dest" || return 1
+    cp "$ROOT/macOS/AppIcon/AppIcon.icns" "$dest/Contents/Resources/" || return 1
+    cp "$ROOT/macOS/AppIcon/AppMark-22.png" "$ROOT/macOS/AppIcon/AppMark-32.png" "$dest/Contents/Resources/" || return 1
     VERSION="$VERSION" BUILD_CHANNEL="$BUILD_CHANNEL" RELEASE_TAG="$RELEASE_TAG" BUNDLE_ID="$BUNDLE_ID" \
         "$ROOT/Scripts/write-info-plist.sh" "$dest/Contents/Info.plist" || return 1
     printf 'APPL????' > "$dest/Contents/PkgInfo" || return 1
@@ -367,12 +416,27 @@ main() {
     "$ROOT/Scripts/swiftpm.sh" build -c release --product AIPetUsage || return 1
     "$ROOT/Scripts/swiftpm.sh" build -c release --product aipet || return 1
 
+    embed_widget() {
+        local target_app="${1:-$APP}"
+        [ "${SKIP_WIDGET:-0}" = "1" ] && return 0
+        [ -d "$ROOT/macOS/AIPetUsageWidget.xcodeproj" ] || return 0
+        AIPET_APP_BUNDLE="$target_app" "$ROOT/Scripts/build-widget-extension.sh" || return 1
+    }
+
+    register_widget_if_present() {
+        local target_app="${1:-$APP}"
+        [ "${SKIP_WIDGET:-0}" = "1" ] && return 0
+        [ -x "$ROOT/Scripts/register-widget.sh" ] || return 0
+        "$ROOT/Scripts/register-widget.sh" "$target_app" || return 0
+    }
+
     if [ "$SIGN_MODE" = developer-id ]; then
         # 交易式:組裝→簽→驗 全在 staging 路徑;任一失敗即清 staging(最終 dist 路徑「絕不」留下半簽/錯簽/半組裝
         # 的產物,也不會因失敗而破壞先前成功的產物);三者皆通過才原子換到最終路徑。
         local work="$ROOT/dist/.staging-AIPetUsage.app"
         local prev="$ROOT/dist/.prev-AIPetUsage.app"
         _assemble_bundle "$work"  || { rm -rf "$work"; return 1; }
+        embed_widget "$work"      || { rm -rf "$work"; return 1; }
         sign_app_bundle "$work"   || { rm -rf "$work"; return 1; }
         verify_signature "$work"  || { rm -rf "$work"; return 1; }
         # 交易式換置(崩潰安全的 .prev-dance,round-4 三家族 reviewer 共識):絕不同時失去新舊兩者,且能從「上一輪在
@@ -400,11 +464,16 @@ main() {
     else
         # adhoc —— 與歷來相同:直接組裝於最終路徑;組裝失敗即非零退出(不特別清理,與原 set -e 行為一致)。
         _assemble_bundle "$APP" || return 1
-        sign_app_bundle "$APP"  || return 1
+        embed_widget "$APP"      || return 1
+        sign_app_bundle "$APP"   || return 1
+        register_widget_if_present "$APP"
     fi
 
     echo "Built: $APP"
     echo "Run:   open \"$APP\""
+    if [ "${SKIP_WIDGET:-0}" != "1" ] && [ -d "$APP/Contents/PlugIns/AIPetUsageWidgetExtension.appex" ]; then
+        echo "Widget: Scripts/install-local-app.sh  (copy to /Applications + register), then Notification Center → Edit Widgets"
+    fi
 }
 
 # source-guard:被 `source` 時只定義函式(harness 用);直接執行時跑完整建置。

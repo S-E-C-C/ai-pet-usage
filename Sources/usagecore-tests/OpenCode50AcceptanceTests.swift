@@ -59,14 +59,11 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     }
 
     private func coord(_ dir: URL, _ dbURL: URL,
-                       anchor: DurabilityOps? = nil,
-                       ledgerOps: DurabilityOps? = nil,
-                       limitsOps: DurabilityOps = .production) -> UsageCoordinator {
+                       anchor: DurabilityOps = .production) -> UsageCoordinator {
         var s = CoreSettings()
         s.enabledProviders = ["opencode"]
         return UsageCoordinator(dataDir: dir, settings: s, adapters: [OpenCodeAdapter(dbURL: dbURL)],
-                                limitsDurabilityOps: limitsOps,
-                                anchorDurabilityOps: anchor, ledgerDurabilityOps: ledgerOps)
+                                anchorDurabilityOps: anchor)
     }
 
     @discardableResult
@@ -79,14 +76,14 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     }
 
     private func ledger(_ dir: URL) -> UsageLedger {
-        UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
+        UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
     }
 
     private func inputTotal(_ dir: URL) -> Int {
-        ledger(dir).events.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
+        ledger(dir).allEvents.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
 
-    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("cumulative-anchors.json") }
+    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("opencode-anchors.json") }
 
     private func anchors(_ dir: URL) -> [String: CumulativeAnchor] {
         guard let a = AtomicJSON.read(CumulativeAuthority.self, from: authorityURL(dir)) else { return [:] }
@@ -109,6 +106,42 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     private func establish(_ dir: URL, _ dbURL: URL) {
         runRefresh(coord(dir, dbURL))
         XCTAssertEqual(inputTotal(dir), 0, "establishment 不得產生事件")
+    }
+
+    /// An older version keeps its own ledger and totals. What it counts, before or after the update, must not be missing
+    /// here or counted twice.
+    func testUsageCountedByAnOlderVersionIsNeitherLostNorDoubled() throws {
+        let dir = makeTempDir()
+        let dbURL = dir.appendingPathComponent("opencode.db")
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        func grow(to input: Int) { update(dbURL, Row(id: "s1", ti: input, tu: now)) }
+        makeDb(at: dbURL, [Row(id: "s1", ti: 1_000, tu: now - Self.msPerDay)])
+        establish(dir, dbURL)
+        grow(to: 1_100)
+        runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(inputTotal(dir), 100)
+
+        // Turn the folder into what the older version leaves behind, then update.
+        let fm = FileManager.default
+        let oldLedger = dir.appendingPathComponent("ledger.jsonl"), oldAnchors = dir.appendingPathComponent("cumulative-anchors.json")
+        try legacyLedger(ledger(dir).allEvents).write(to: oldLedger)
+        try fm.moveItem(at: authorityURL(dir), to: oldAnchors)
+        for side in ["", "-wal", "-shm"] { try? fm.removeItem(at: dir.appendingPathComponent("usage.sqlite" + side)) }
+        let before = try Data(contentsOf: oldAnchors)
+        grow(to: 1_250)
+        runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(inputTotal(dir), 250, "imported and newly counted")
+        XCTAssertEqual(try Data(contentsOf: oldAnchors), before, "the older version's file is left alone")
+
+        // The older version runs again and counts up to 1,400 in its own files.
+        let store = CumulativeAnchorStore(fileURL: oldAnchors, durabilityOps: .production)
+        try store.saveDurably(CumulativeAuthority(providers: ["opencode": [
+            key("s1", Self.tc): CumulativeAnchor(epoch: 0, accountedThrough: AnchorCounters(input: 1_400))]]))
+        grow(to: 1_500)
+        runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(inputTotal(dir), 500)
+        runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(inputTotal(dir), 500)
     }
 
     // MARK: - first-contact 產品 contract regression
@@ -144,9 +177,9 @@ final class OpenCode50AcceptanceTests: XCTestCase {
 
         // 成長後令 ledger 寫入失敗 ⇒ pending durable、帳本無該事件。
         update(dbURL, Row(id: "s1", ti: 160, tu: now - Self.msPerDay))
-        let rec = DurabilityOpsRecorder()
-        rec.failSyncFile = true
-        runRefresh(coord(dir, dbURL, ledgerOps: rec.ops))
+        try rawDatabase(dir).failEventInserts()
+        runRefresh(coord(dir, dbURL))
+        try rawDatabase(dir).allowEventInserts()
         XCTAssertEqual(inputTotal(dir), 0, "A3 前置:帳本未寫入")
         guard let pend = anchors(dir)[key("s1", Self.tc)]?.pending else {
             XCTAssertTrue(false, "A3 前置:pending 必須 durable 留存")
@@ -159,9 +192,11 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         deleteSession(dbURL, "s1")
         runRefresh(coord(dir, dbURL))
 
-        let appended = ledger(dir).events.filter { $0.providerId == "opencode" }
+        let appended = ledger(dir).allEvents.filter { $0.providerId == "opencode" }
         XCTAssertEqual(appended.count, 1, "A1:來源消失後仍必須完成該筆記帳")
-        XCTAssertTrue(appended.first == pend.event,
+        var expected = pend.event
+        expected.sourcePath = nil          // stored, but not loaded back
+        XCTAssertTrue(appended.first == expected,
                       "A1:重播的 event 必須與當初準備的 event canonical 相等(非僅 token 總量)")
         XCTAssertEqual(anchors(dir)[key("s1", Self.tc)]?.accountedThrough.input, 160,
                        "A3:重播成功後 finalize")
@@ -185,7 +220,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         XCTAssertNotNil(anchors(dir)[key("s1", Self.tc)]?.pending, "A2 前置:pending 留存")
 
         runRefresh(coord(dir, dbURL))
-        XCTAssertEqual(ledger(dir).events.filter { $0.providerId == "opencode" }.count, 1,
+        XCTAssertEqual(ledger(dir).allEvents.filter { $0.providerId == "opencode" }.count, 1,
                        "A2:不得重複 append")
         XCTAssertEqual(inputTotal(dir), 60, "A2:總量不變")
         XCTAssertNil(anchors(dir)[key("s1", Self.tc)]?.pending, "A2:pending 已清除")
@@ -223,7 +258,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     // MARK: - R-retention:cutoff 三個邊界必須與 compaction 完全一致
     //
     // 不在測試內複製 `<` / `<=`;直接以共用 helper 的語義為準,兩邊只有一份實作。
-    func testRetentionCutoffBoundariesMatchCompaction() {
+    func testRetentionCutoffBoundariesMatchCompaction() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let cutoff = UsageLedger.retentionCutoff(retentionDays: 92, now: now)
 
@@ -236,17 +271,16 @@ final class OpenCode50AcceptanceTests: XCTestCase {
 
         // 與 compaction 的實際行為對照:恰在 cutoff 的事件必須被保留。
         let dir = makeTempDir()
-        let file = dir.appendingPathComponent("ledger.jsonl")
-        let l = UsageLedger(fileURL: file)
-        _ = l.append([
+        let l = openLedger(dir)
+        l.add([
             UsageEvent(id: "at-cutoff", providerId: "opencode", timestamp: cutoff,
                        tokens: TokenBreakdown(input: 1), sourceKind: "t"),
             UsageEvent(id: "before-cutoff", providerId: "opencode",
                        timestamp: cutoff.addingTimeInterval(-1),
                        tokens: TokenBreakdown(input: 1), sourceKind: "t"),
         ])
-        _ = l.compact(retentionDays: 92, now: now)
-        XCTAssertEqual(l.events.map(\.id), ["at-cutoff"],
+        try l.deleteExpired(retentionDays: 92, now: now)
+        XCTAssertEqual(l.allEvents.map(\.id), ["at-cutoff"],
                        "compaction 必須丟棄 cutoff 之前、保留恰在 cutoff 者 —— 與 isExpired 同義")
     }
 
@@ -300,68 +334,14 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         XCTAssertTrue(out.dashboard.dataQuality.contains { $0.contains("re-baseline") },
                       "B2c:必須 loud 並要求顯式 re-baseline")
     }
-
-    // MARK: - E1:limits 連續失敗不得回撤已提交的帳,亦不得重複計入
-    func testE1LimitsRepeatedFailureKeepsAccountingExactlyOnce() throws {
-        let dir = makeTempDir()
-        let dbURL = dir.appendingPathComponent("opencode.db")
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        makeDb(at: dbURL, [Row(id: "s1", ti: 100, tu: now - 5 * Self.msPerDay)])
-        establish(dir, dbURL)
-
-        let rec = DurabilityOpsRecorder()
-        rec.failSyncFile = true          // limits barrier 一律失敗
-        update(dbURL, Row(id: "s1", ti: 160, tu: now - 4 * Self.msPerDay))
-        runRefresh(coord(dir, dbURL, anchor: .production, limitsOps: rec.ops))
-        XCTAssertEqual(inputTotal(dir), 60, "E1:ledger durable 成功 ⇒ 帳已提交")
-        XCTAssertEqual(anchors(dir)[key("s1", Self.tc)]?.accountedThrough.input, 160,
-                       "E1:limits 失敗不得阻止 anchor finalize(P1)")
-
-        // limits 再失敗兩輪,期間來源不變 ⇒ 不得重複計入、不得回撤。
-        for _ in 0..<2 {
-            runRefresh(coord(dir, dbURL, anchor: .production, limitsOps: rec.ops))
-        }
-        XCTAssertEqual(inputTotal(dir), 60, "E1:連續失敗不得重複計入或回撤")
-        XCTAssertEqual(anchors(dir)[key("s1", Self.tc)]?.accountedThrough.input, 160,
-                       "E1:anchor 不得 rollback")
-    }
-
-    // MARK: - E2:limits 恢復後必須自 durable ledger 補齊 projection
-    func testE2LimitsRecoversProjectionFromDurableLedger() throws {
-        let dir = makeTempDir()
-        let dbURL = dir.appendingPathComponent("opencode.db")
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        makeDb(at: dbURL, [Row(id: "s1", ti: 100, tu: now - 5 * Self.msPerDay)])
-        establish(dir, dbURL)
-
-        let rec = DurabilityOpsRecorder()
-        rec.failSyncFile = true
-        update(dbURL, Row(id: "s1", ti: 160, tu: now - 4 * Self.msPerDay))
-        runRefresh(coord(dir, dbURL, anchor: .production, limitsOps: rec.ops))
-        XCTAssertEqual(inputTotal(dir), 60, "E2 前置:帳已提交而 limits 失敗")
-
-        // limits 恢復:同一 provider 的 reconciliation identity 必須被補建,且不得重複計帳。
-        let out = runRefresh(coord(dir, dbURL))
-        XCTAssertEqual(inputTotal(dir), 60, "E2:補投不得重複計入")
-        XCTAssertNil(out.dashboard.dataQuality.first { $0.contains("limits projection failed") },
-                     "E2:恢復後不應再報 limits 失敗")
-
-        let limitsState = AtomicJSON.read([String: [String: AnyCodableProbe]].self,
-                                          from: dir.appendingPathComponent("limits-state.json"))
-        XCTAssertNotNil(limitsState, "E2:limits state 必須已 durable 落盤(自 ledger 補投)")
-    }
     // MARK: - legacy `refreshUsage` 必須是 production-unreachable
     //
-    // coordinator 的兩個 legacy 呼叫點各自被靜態守住:一個要求 `.rebuildableHistory`,
-    // 另一個的 else 只在 `adapter as? CumulativeAnchorAdapter` 失敗時進入。兩者都建立在
-    // 下面兩個前提上;若未來有人拿掉 conformance 或改 historyModel,legacy(pre-#50 語義)
-    // 路徑會被默默打開而不會有其他測試變紅。
+    // coordinator 只在 `adapter as? CumulativeAnchorAdapter` 失敗時呼叫 legacy `refreshUsage`;若未來有人拿掉
+    // conformance,legacy(pre-#50 語義)路徑會被默默打開而不會有其他測試變紅。
     func testLegacyRefreshUsageRemainsProductionUnreachable() {
         let a = OpenCodeAdapter()
-        XCTAssertEqual(a.historyModel, .cumulativeSnapshotOnly,
-                       "前提 1:非 rebuildable ⇒ 不進入呼叫 legacy refreshUsage 的 full-rescan 分支")
         XCTAssertTrue(a is CumulativeAnchorAdapter,
-                      "前提 2:conform CumulativeAnchorAdapter ⇒ 恆走 anchored 分支")
+                      "conform CumulativeAnchorAdapter ⇒ 恆走 anchored 分支")
     }
     // MARK: - #50 explicit re-baseline recovery
 
@@ -382,11 +362,11 @@ final class OpenCode50AcceptanceTests: XCTestCase {
                             timestamp: Date(timeIntervalSince1970: Double(now) / 1000 - 86400),
                             tokens: TokenBreakdown(input: legacyBaseline),
                             sourceKind: "opencode-session", sourcePath: dbURL.path, providerCostUSD: nil)
-        _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append([ev])
+        _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add([ev])
         var ss = ScanState()
         ss.files[dbURL.path] = FileScanMark(offset: now, size: 0,
             context: ["schema": "1", "s:s1": "1,\(legacyBaseline),0,0,0,0.000000"])
-        try AtomicJSON.write(["opencode": ss], to: dir.appendingPathComponent("scan-state.json"))
+        try openLedger(dir).saveScanState(ss, replacing: ScanState(), providerId: "opencode")
     }
 
     // 1) legacy 證據 + 無 authority ⇒ 正常 refresh fail closed,且診斷指向 re-baseline recovery
@@ -402,6 +382,30 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         XCTAssertTrue(anchors(dir).isEmpty, "R1:不得建立任何 authority")
     }
 
+    // A re-baseline before the old ledger is imported would be overwritten by that import.
+    func testRebaselineNeedsAnImportedLedger() throws {
+        let dir = makeTempDir(), dbURL = dir.appendingPathComponent("opencode.db"), old = dir.appendingPathComponent("ledger.jsonl")
+        makeDb(at: dbURL, [Row(id: "s1", ti: 500, tu: Int64(Date().timeIntervalSince1970 * 1000))])
+        try Data("not json\n".utf8).write(to: old)
+        let coordinator = coord(dir, dbURL)
+        guard case .failed = rebaseline(coordinator) else { return XCTAssertTrue(false, "accepted without a ledger") }
+        XCTAssertTrue(anchors(dir).isEmpty)
+        try legacyLedger([UsageEvent(id: "a", providerId: "codex", timestamp: Date(), tokens: TokenBreakdown(input: 1),
+                                     sourceKind: "test")]).write(to: old)
+        XCTAssertEqual(rebaseline(coordinator), .ok(sessions: 1))
+        XCTAssertEqual(ledger(dir).allEvents.map(\.id), ["a"], "imported by the same step")
+    }
+
+    // "Could not look" is not "there was no use before".
+    func testFailedReadIsNotTakenAsNoEarlierUse() throws {
+        let dir = makeTempDir(), dbURL = dir.appendingPathComponent("opencode.db")
+        makeDb(at: dbURL, [Row(id: "s1", ti: 500, tu: Int64(Date().timeIntervalSince1970 * 1000))])
+        let coordinator = coord(dir, dbURL)
+        try rawDatabase(dir).execute("DROP TABLE unreadable")
+        runRefresh(coordinator)
+        XCTAssertTrue(anchors(dir).isEmpty)
+    }
+
     // v3.3 §7 O4 raw-only 案(RAM_P0B_RETENTION §1b arm;xcheck r5 gate):provider 僅存
     // classifier-rejected(raw-only)ledger 行 + authority absent ⇒ 仍 require re-baseline
     //(不得 zero-delta)。classifier unification 使該行離開 typed events(newestEvent 看不到),
@@ -413,10 +417,10 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         makeDb(at: dbURL, [Row(id: "s1", ti: 500, tu: now - Self.msPerDay)])
         let ledgerURL = dir.appendingPathComponent("ledger.jsonl")
-        _ = UsageLedger(fileURL: ledgerURL).append([
+        try legacyLedger([
             UsageEvent(id: "cc:1", providerId: "claude-code", timestamp: Date(),
                        tokens: TokenBreakdown(input: 1), sourceKind: "test"),
-        ])
+        ]).write(to: ledgerURL)
         let rawLine = #"{"id":"oc:ghost:1","providerId":"opencode","timestamp":"2000-01-01T00:00:00+15:00","tokens":{"input":1,"output":0,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0,"cacheWriteUnknown":0},"sourceKind":"opencode-session"}"# + "\n"
         let fh = try FileHandle(forWritingTo: ledgerURL)
         try fh.seekToEnd()
@@ -430,27 +434,24 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         XCTAssertEqual(inputTotal(dir), 0, "O4 arm:不得記帳(opencode)")
     }
 
-    // v3.3 §7 O4 non-regression 案:provider 僅存 **typed 過期**(>92d、尚未物理 compact)
-    // ledger 行 + authority absent ⇒ 仍 require re-baseline(不得 zero-delta)——
-    // hasPriorEvidence 的 newestEvent arm 為 full-physical,不套 retained projection(§1b)。
-    // fixture 讓過期行 overdue < 1h(批次窗內、不觸發 compaction);compact 後失去證據
-    // = adjudicated pre-existing #50 limitation(owner DEFER),不在本案。
-    func testR1dTypedExpiredLedgerEvidenceAloneStillBlocksZeroDelta() throws {
+    // OpenCode history that is only expired is deleted at the start of the refresh, so it no longer counts as evidence
+    // and tracking starts at the current counters. That must neither count the old total nor keep the expired event.
+    func testR1dOnlyExpiredHistoryStartsAtCurrentCounters() throws {
         let dir = makeTempDir()
         let dbURL = dir.appendingPathComponent("opencode.db")
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         makeDb(at: dbURL, [Row(id: "s1", ti: 500, tu: now - Self.msPerDay)])
         let cutoff = UsageLedger.retentionCutoff(retentionDays: 92, now: Date())
-        _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append([
-            UsageEvent(id: "oc:old:1", providerId: "opencode",
-                       timestamp: cutoff.addingTimeInterval(-1800),   // 過期 30min(批次窗內)
+        openLedger(dir).add([
+            UsageEvent(id: "oc:old:1", providerId: "opencode", timestamp: cutoff.addingTimeInterval(-1800),
                        tokens: TokenBreakdown(input: 1), sourceKind: "opencode-session"),
         ])
-        let out = runRefresh(coord(dir, dbURL))
-        XCTAssertTrue(out.dashboard.dataQuality.contains { $0.contains("re-baseline") },
-                      "O4:typed 過期在場證據(full-physical newestEvent)仍必須擋 zero-delta")
-        XCTAssertTrue(anchors(dir).isEmpty, "O4:不得建立 authority")
-        XCTAssertEqual(inputTotal(dir), 1, "既有過期事件不動、不得新增記帳")
+        runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(inputTotal(dir), 0, "neither the expired event nor the 500 seen for the first time")
+        XCTAssertEqual(anchors(dir)[key("s1", Self.tc)]?.accountedThrough.input, 500)
+        update(dbURL, Row(id: "s1", ti: 530, tu: now))
+        runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(inputTotal(dir), 30, "only the growth since")
     }
 
     // 2/3/4/7/8) 顯式 re-baseline:現值成為 authority、零用量;legacy 值永不被複製;既有帳本不動
@@ -459,7 +460,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         let dbURL = dir.appendingPathComponent("opencode.db")
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         try seedLegacyUpgradeState(dir, dbURL, sourceTotal: 500, legacyBaseline: 100)
-        let ledgerBefore = try Data(contentsOf: dir.appendingPathComponent("ledger.jsonl"))
+        let eventsBefore = ledger(dir).allEvents
 
         XCTAssertEqual(rebaseline(coord(dir, dbURL)), .ok(sessions: 1), "R2:re-baseline 應成功")
 
@@ -468,7 +469,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
                        "R2/R7:baseline 必須是**來源現值** 500,而非 legacy 的 100")
         XCTAssertEqual(inputTotal(dir), 100, "R2:re-baseline 本身不得產生用量")
         // 8) 既有已保留的歷史帳本逐位元組不動
-        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("ledger.jsonl")), ledgerBefore,
+        XCTAssertEqual(ledger(dir).allEvents, eventsBefore,
                        "R8:re-baseline 不得改寫/回填/刪除既有帳本")
 
         // 3) re-baseline 後首輪且無成長 ⇒ 零用量
@@ -573,8 +574,9 @@ final class OpenCode50AcceptanceTests: XCTestCase {
 
         // 造出 durable pending:ledger 寫入失敗。
         update(dbURL, Row(id: "s1", ti: 160, tu: now - Self.msPerDay))
-        let rec = DurabilityOpsRecorder(); rec.failSyncFile = true
-        runRefresh(coord(dir, dbURL, ledgerOps: rec.ops))
+        try rawDatabase(dir).failEventInserts()
+        runRefresh(coord(dir, dbURL))
+        try rawDatabase(dir).allowEventInserts()
         XCTAssertNotNil(anchors(dir)[key("s1", Self.tc)]?.pending, "前置:pending durable")
         XCTAssertEqual(inputTotal(dir), 0, "前置:帳本尚無該事件")
 
@@ -591,10 +593,3 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     // 綁定 incarnation,該碰撞不再可能;契約由 C4 持續守護。
 
 }
-
-
-
-
-
-/// 只為在測試中確認 limits-state.json 可解碼的極小 probe。
-struct AnyCodableProbe: Codable {}

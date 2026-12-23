@@ -40,7 +40,7 @@ let m2bP2Nil = m2bEv("p2-nil", project: "proj-beta", provider: "grok-code", mode
 let m2bUnkOc = m2bEv("unk-oc", project: nil, provider: "opencode", model: nil, m2bTkF, providerCostUSD: 0.37)
 
 func m2bFixtureEvents() -> [UsageEvent] { [m2bP1Sol, m2bP1Nil, m2bP1Fab, m2bP2Sol, m2bP2Nil, m2bUnkOc] }
-func m2bLedger() -> UsageLedger { let l = UsageLedger(fileURL: nil); _ = l.append(m2bFixtureEvents()); return l }
+func m2bLedger() -> UsageLedger { let l = UsageLedger(fileURL: nil); _ = l.add(m2bFixtureEvents()); return l }
 
 // Bridge the actor-isolated coordinator synchronously (same pattern as ModelBreakdownM2aTests / Tests.swift).
 func m2bBridge<T>(_ body: @escaping () async -> T) -> T {
@@ -107,7 +107,7 @@ final class ProjectModelBreakdownM2bTests: XCTestCase {
         for (key, events) in byProject {
             // independent reference: a fresh ledger of ONLY this project's events → global modelSummaries == this
             // project's breakdown (same shared modelRows builder). Match order-independently by row id.
-            let refLedger = UsageLedger(fileURL: nil); _ = refLedger.append(events)
+            let refLedger = UsageLedger(fileURL: nil); _ = refLedger.add(events)
             let reference = refLedger.modelSummaries(in: m2bInterval, pricing: pricing)
             let actual = projectModels[key] ?? []
             XCTAssertEqual(actual.count, reference.count, "row count mismatch for \(key)")
@@ -153,7 +153,7 @@ final class ProjectModelBreakdownM2bTests: XCTestCase {
         // the SAME provider (codex) UNATTRIBUTED in TWO projects must NOT merge — project-scoped, not just
         // provider-scoped (impl-xcheck sol: the fixture above only had DIFFERENT-provider unattributed rows).
         let l2 = UsageLedger(fileURL: nil)
-        _ = l2.append([
+        _ = l2.add([
             m2bEv("aa-nil", project: "aa", provider: "codex", model: nil, TokenBreakdown(input: 100)),
             m2bEv("bb-nil", project: "bb", provider: "codex", model: nil, TokenBreakdown(input: 200)),
         ])
@@ -167,11 +167,11 @@ final class ProjectModelBreakdownM2bTests: XCTestCase {
     // coordinator/page lookups. Seam = coordinator projectPage-lookup invocation counter (r3-D). M-HOVERSCAN flips.
     func testM2b_ProjectionBuiltOncePerPage_NotPerHover() {
         let dir = m2bTempDir()
-        let ledgerURL = dir.appendingPathComponent("ledger.jsonl")
-        _ = UsageLedger(fileURL: ledgerURL).append(m2bFixtureEvents())
+        let ledgerURL = dir.appendingPathComponent("usage.sqlite")
+        _ = UsageLedger(fileURL: ledgerURL).add(m2bFixtureEvents())
         var settings = CoreSettings(enabledProviders: ["codex", "grok-code", "claude-code", "opencode"])
         settings.retentionDays = 3650   // 固定歷史日期 fixture:不讓 retention clamp 掉 2026-07 事件(同既有 projectPage 測試)
-        let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [], readOnly: true)
+        let coord = UsageCoordinator(dataDir: dir, settings: settings, adapters: [])
         let range = DateInterval(start: date("2026-07-01T00:00:00Z"), end: date("2026-08-01T00:00:00Z"))
         // build the page ONCE — and prove it performs EXACTLY 2 ledger walks END-TO-END (§10 perf gate:
         // totals + projectSummariesWithModels; M2b fold-in adds no extra walk in projectPage itself, and Usage-M3 B
@@ -243,7 +243,7 @@ final class ProjectModelBreakdownM2bTests: XCTestCase {
             m2bEv("x-cx-nil", project: "multi", provider: "codex", model: nil, TokenBreakdown(input: 50)),
             m2bEv("x-oc-nil", project: "multi", provider: "opencode", model: nil, TokenBreakdown(input: 50)),
         ]
-        let l = UsageLedger(fileURL: nil); _ = l.append(events)
+        let l = UsageLedger(fileURL: nil); _ = l.add(events)
         let (_, projectModels) = l.projectSummariesWithModels(in: m2bInterval, pricing: emptyPricing)
         let rows = projectModels["multi"] ?? []
         // same model id "shared-model" under two providers → two distinct rows, distinct ids, each carrying its provider.

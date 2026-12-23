@@ -1,12 +1,11 @@
 import SwiftUI
 import AppKit
 import UsageCore
-import PetCore
 
 // MenuBarExtra(.window)自訂面板(UIUX spec §7–§9):
-//   [狀態 header:寵物 + 各 provider 全名列 + 警示摘要]
+//   [狀態 header:各 provider 全名列 + 警示摘要]
 //   Open Dashboard ⌘D / Refresh ⌘R / Export
-//   Give Treat (N) ▸ / Show Pet / Snooze Alerts ▸
+//   Snooze Alerts ▸
 //   Settings… ⌘, / Quit ⌘Q
 // header 與選單列共用同一套 severity 上色規則:選單列標紅的 provider,
 // 面板裡同一個數字也一定標紅(視覺連續性)。
@@ -16,12 +15,12 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
-    @State private var feedExpanded = false
     @State private var snoozeExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             PanelHeader()
+            UsageNowStrip()
             PanelDivider()
 
             PanelActionRow(title: "Open Dashboard", trailing: "⌘D", shortcut: "d") {
@@ -38,18 +37,6 @@ struct MenuBarPanel: View {
             PanelActionRow(title: "Export Today's Report…") {
                 dismiss()
                 model.exportToday()
-            }
-
-            if model.settings.appMode == .full {
-                PanelDivider()
-                GiveTreatSection(expanded: $feedExpanded)
-                PanelToggleRow(title: "Show Pet", isOn: model.settings.petVisible) {
-                    model.updateSettings { $0.petVisible.toggle() }
-                }
-                // A1:漫遊開關上選單(與右鍵選單/Settings 同一設定;文案三處統一)。
-                PanelToggleRow(title: "Pet Movement", isOn: model.settings.petWanderEnabled) {
-                    model.updateSettings { $0.petWanderEnabled.toggle() }
-                }
             }
 
             PanelDivider()
@@ -75,6 +62,131 @@ struct MenuBarPanel: View {
     }
 }
 
+// MARK: - L0 usage strip (T3_HERDR_LEARNINGS_PLAN)
+
+private struct UsageNowStrip: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let dash = model.dashboard
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            let todayFresh = utcSameDay(dash.generatedAt, ctx.date)
+            let t = todayFresh ? dash.todayUTC.totals : .zero
+            let snap = limitSnapshot(
+                states: model.orderedChromeLimitStatesForMenu,
+                reported: dash.reportedLimits,
+                now: ctx.date
+            )
+            let tokStale = tokenStaleLabel(dash: dash, now: ctx.date, todayFresh: todayFresh)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(todayLine(totals: t, todayFresh: todayFresh))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(limitLine(snap: snap, tokenStale: tokStale))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 4)
+            .padding(.bottom, 4)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private struct LimitSnap {
+        var five: Int?
+        var period: Int?
+        var periodTag: String
+        var kind: String
+        var limitStale: String?
+    }
+
+    private func formatTokens(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000) }
+        if n >= 10_000 { return String(format: "%.0fk", Double(n) / 1000) }
+        if n >= 1000 { return String(format: "%.1fk", Double(n) / 1000) }
+        return "\(n)"
+    }
+
+    private func utcSameDay(_ a: Date, _ b: Date) -> Bool {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal.isDate(a, inSameDayAs: b)
+    }
+
+    private func todayLine(totals: TokenBreakdown, todayFresh: Bool) -> String {
+        let core = "Today · \(formatTokens(totals.total)) tok · \(formatTokens(totals.input)) in · \(formatTokens(totals.output)) out"
+        return todayFresh ? core : "\(core) · prior UTC day"
+    }
+
+    private func tokenStaleLabel(dash: DashboardState, now: Date, todayFresh: Bool) -> String? {
+        if !todayFresh { return "prior-day" }
+        guard let at = dash.lastRefreshAt ?? (dash.generatedAt == .distantPast ? nil : dash.generatedAt) else { return nil }
+        guard let sec = safeStaleSeconds(now.timeIntervalSince(at)) else { return nil }
+        if sec < 120 { return "fresh" }
+        if sec < 3600 { return "\(sec / 60)m" }
+        return "\(sec / 3600)h"
+    }
+
+    private func limitSnapshot(
+        states: [ProviderLimitState],
+        reported: [ProviderReportedLimits],
+        now: Date
+    ) -> LimitSnap {
+        var bestFive: (pct: Int, conf: Confidence, observed: Date?)?
+        var bestPeriod: (pct: Int, conf: Confidence, observed: Date?, tag: String)?
+        // Same eligibility rules as `aipet usage --json` (UsageCore.L0Limits).
+        for state in states {
+            if let p = L0Limits.fiveHourPercent(state, reported: L0Limits.reported(for: state, in: reported), now: now) {
+                if bestFive == nil || p > bestFive!.pct {
+                    bestFive = (p, state.fiveHour.confidence, state.fiveHour.observedAt)
+                }
+            }
+            if let p = L0Limits.periodPercent(state, now: now) {
+                let tag = LimitMeterChrome.periodLimitLabel(providerId: state.providerId) == "monthly" ? "mo" : "wk"
+                if bestPeriod == nil || p > bestPeriod!.pct {
+                    bestPeriod = (p, state.weekly.confidence, state.weekly.observedAt, tag)
+                }
+            }
+        }
+        var confidences: [Confidence] = []
+        if let bestFive { confidences.append(bestFive.conf) }
+        if let bestPeriod { confidences.append(bestPeriod.conf) }
+        let kind = L0Limits.kind(for: confidences)   // same rule as `aipet usage --json`
+        let observed = [bestFive?.observed, bestPeriod?.observed].compactMap { $0 }
+        let limitStale = observed.min().map { staleShort(now.timeIntervalSince($0)) }
+        return LimitSnap(
+            five: bestFive?.pct,
+            period: bestPeriod?.pct,
+            periodTag: bestPeriod?.tag ?? "wk",
+            kind: kind,
+            limitStale: limitStale
+        )
+    }
+
+    private func safeStaleSeconds(_ interval: TimeInterval) -> Int? {
+        guard interval.isFinite else { return nil }
+        if interval <= 0 { return 0 }
+        if interval >= Double(Int.max) { return Int.max }
+        return Int(interval)
+    }
+
+    private func staleShort(_ sec: TimeInterval) -> String {
+        guard let s = safeStaleSeconds(sec) else { return "—" }
+        if s < 120 { return "fresh" }
+        if s < 3600 { return "\(s / 60)m" }
+        return "\(s / 3600)h"
+    }
+
+    private func limitLine(snap: LimitSnap, tokenStale: String?) -> String {
+        var parts = ["scope all", snap.kind]
+        if let five = snap.five { parts.append("5h \(five)%") }
+        if let period = snap.period { parts.append("\(snap.periodTag) \(period)%") }
+        if let tokenStale { parts.append("tokens \(tokenStale)") }
+        if let limitStale = snap.limitStale { parts.append("limits \(limitStale)") }
+        return parts.joined(separator: " · ")
+    }
+}
+
 // MARK: - Header
 
 /// 面板狀態 header:不是灰字選單項,而是全彩自訂視圖(spec §8)。
@@ -85,29 +197,51 @@ private struct PanelHeader: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(model.menuBarPetEmoji).font(.system(size: 15))
-                Text(model.settings.appMode == .full ? model.speciesDisplayName : "AI Pet Usage")
+                Text("AI Pet Usage")
                     .font(.headline)
                 Spacer()
-                if model.settings.appMode == .full {
-                    Text("Lv.\(model.petState.level)")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
 
             // 倒數需要走時鐘;面板開著時每 30s 重算一次即可
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 VStack(alignment: .leading, spacing: 5) {
-                    ForEach(model.orderedLimitStates) { state in
-                        ProviderStatusRow(state: state, now: context.date)
+                    ForEach(Array(ChromeMenuGrouping.menuSegments(
+                        model.orderedChromeLimitStatesForMenu).enumerated()), id: \.offset) { _, segment in
+                        switch segment {
+                        case .provider(let state):
+                            ProviderStatusRow(state: state, now: context.date)
+                        case .antigravityGroup(let states):
+                            QuotaCategoryMenuGroup(categoryName: AntigravityQuotaDisplay.categoryName,
+                                                   brandId: "antigravity",
+                                                   states: states,
+                                                   now: context.date) { AntigravityQuotaDisplay.meterLabel(forGroupId: $0) }
+                        case .claudeGroup(let states):
+                            QuotaCategoryMenuGroup(categoryName: "Claude Code",
+                                                   brandId: "claude-code",
+                                                   states: states,
+                                                   now: context.date) { id in
+                                if id == "claude-code" { return "Account" }
+                                return ClaudeScopedDisplay.meterLabel(forChromeId: id)
+                            }
+                        case .cursorGroup(let states):
+                            QuotaCategoryMenuGroup(categoryName: CursorQuotaDisplay.categoryName,
+                                                   brandId: "cursor-ide",
+                                                   states: states,
+                                                   now: context.date) { CursorQuotaDisplay.meterLabel(forChromeId: $0) }
+                        }
                     }
-                    if model.orderedLimitStates.isEmpty {
+                    if model.orderedChromeLimitStates.isEmpty {
                         Text("No providers enabled")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if model.settings.openRouterCreditsEnabled {
                         OpenRouterCreditsRow(status: model.orCredits.status, now: context.date)
                     }
-                    if model.settings.grokQuotaEnabled {
+                    if model.settings.colabCreditsEnabled {
+                        ColabCreditsRow(status: model.colabCredits.status, now: context.date)
+                    }
+                    if model.settings.grokQuotaEnabled,
+                       !model.settings.core.enabledProviders.contains("grok-code") {
                         GrokQuotaRow(status: model.grokQuota.status, now: context.date)
                     }
                     if let alert = model.alertSummary {
@@ -125,72 +259,221 @@ private struct PanelHeader: View {
     }
 }
 
+/// Official quota meters: category header + indented sub-row labels (Antigravity / Cursor).
+private struct QuotaCategoryMenuGroup: View {
+    let categoryName: String
+    let brandId: String
+    let states: [ProviderLimitState]
+    let now: Date
+    let meterLabel: (String) -> String?
+
+    var body: some View {
+        let brand = ProviderBrands.brand(for: brandId)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                ProviderDot(brand: brand, size: 8)
+                Text(categoryName)
+                    .font(.callout.weight(.semibold))
+                Spacer()
+            }
+            ForEach(states) { state in
+                ProviderStatusRow(state: state, now: now, nestedUnderCategory: true,
+                                nestedMeterTitle: meterLabel(state.providerId))
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// 一列 provider 狀態:● 全名 5h% wk% resets Xm(百分比依 severity 上色)。
 private struct ProviderStatusRow: View {
     @Environment(AppModel.self) private var model
     let state: ProviderLimitState
     let now: Date
+    var nestedUnderCategory: Bool = false
+    var nestedMeterTitle: String? = nil
 
     var body: some View {
         let brand = ProviderBrands.brand(for: state.providerId,
                                          displayName: model.providerName(state.providerId))
-        // 固定欄寬 HStack:name 彈性佔剩餘寬(左、truncate),5h/wk/reset 各自固定寬右對齊 →
-        // 每列相同固定寬 ⇒ 跨列對齊成表格,且 reset 有專屬寬度不被鄰欄擠掉(取代原 Spacer 大空隙 +
-        // reset 截字)。欄寬 = MenuPanelMetrics **實測** worst-case("wk 100%" 在本機 51.45pt,
-        // 舊寫死 50pt → 三位數截字,2026-07-16 使用者回報);macOS 無使用者可調 Dynamic Type,
-        // 固定密度可接受,minimumScaleFactor 為溢位保險(window cell 也要有,不只 reset)。
-        HStack(spacing: 8) {
-            ProviderDot(brand: brand, size: 8)
-            Text(brand.shortName)   // A2:面板用中短名(Claude/Codex/Grok);全名在 .help / a11y。
-                .font(.callout.weight(.medium))
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            windowText("5h", state.fiveHour)
-                .frame(width: MenuPanelMetrics.windowColumnWidth, alignment: .trailing)
-            windowText("wk", state.weekly)
-                .frame(width: MenuPanelMetrics.windowColumnWidth, alignment: .trailing)
-            Text(resetLabel)
-                .font(.caption).monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.85)
-                .frame(width: MenuPanelMetrics.resetColumnWidth, alignment: .trailing)
+        let rowTitle = nestedMeterTitle
+            ?? AntigravityQuotaDisplay.meterLabel(forGroupId: state.providerId)
+            ?? CursorQuotaDisplay.meterLabel(forChromeId: state.providerId)
+            ?? brand.shortName
+        // OpenBot-style: provider name + stacked 5h/weekly progress bars + reset hint.
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if !nestedUnderCategory {
+                    ProviderDot(brand: brand, size: 8)
+                } else {
+                    Color.clear.frame(width: 8, height: 8)
+                }
+                Text(rowTitle)
+                    .font(.callout.weight(nestedUnderCategory ? .regular : .medium))
+                    .padding(.leading, nestedUnderCategory ? 10 : 0)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if !LimitMeterChrome.skipsFiveHourMeter(state.providerId) {
+                    fiveHourMeterRow()
+                }
+                weeklyMeterRow()
+            }
+            .padding(.leading, nestedUnderCategory ? 26 : 16)
         }
         .help("\(brand.displayName) (\(brand.code)) — official/estimated 5h & weekly usage")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(a11yLabel(brand: brand))
     }
 
-    private func windowText(_ label: String, _ window: LimitWindowState) -> some View {
-        let percent = window.usedPercent
-        let severity = UsageSeverity.of(percent: percent,
-                                        warn: model.settings.core.warnThresholdPercent,
-                                        danger: model.settings.core.dangerThresholdPercent)
-        // 字體規格與 MenuPanelMetrics.measuredWindowCellWidth 一一對應(改這裡要同步那裡)。
-        // lineLimit(1)+minScale:欄寬已按 worst-case 實測,此為最後保險 —— 寧可微縮不可折行/截字。
-        return HStack(spacing: 2) {
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-                .lineLimit(1).minimumScaleFactor(0.85)
-            Text(window.idle ? "idle" : (percent.map { "\(Int($0.rounded()))%" } ?? "—"))
-                .font(.callout.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(window.idle ? Color.secondary : (severityColor(severity) ?? .primary))
-                .lineLimit(1).minimumScaleFactor(0.85)
-        }
+    private func fiveHourMeterRow() -> some View {
+        let w = state.fiveHour
+        let activityOnly = w.usedPercent == nil && state.todayActivityPercent != nil
+        let percent = w.usedPercent ?? state.todayActivityPercent
+        let label = activityOnly ? "today" : "5h"
+        return UsageQuotaMeterRow(
+            label: label,
+            percent: percent,
+            warn: model.settings.core.warnThresholdPercent,
+            danger: model.settings.core.dangerThresholdPercent,
+            barWidth: nil,
+            resetText: w.resetAt.map { ResetLabel.countdown(to: $0, now: now) },
+            resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth)
     }
 
-    private var resetLabel: String {
-        // 壓縮:5h → 純倒數;weekly → "wk " + 倒數;皆無 → "—"(完整語意在 a11y)。
-        ResetLabel.compact(fiveHourResetAt: state.fiveHour.resetAt,
-                           weeklyResetAt: state.weekly.resetAt, now: now)
+    @ViewBuilder
+    private func weeklyMeterRow() -> some View {
+        let lbl = CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "mo" : "wk"
+        let w = state.weekly
+        let overflow = state.providerId == "grok-code"
+            && model.settings.grokQuotaEnabled
+            && model.grokQuota.status.snapshot?.reportedPercentOverflow == true
+        HStack(spacing: 4) {
+            UsageQuotaMeterRow(
+                label: lbl,
+                percent: w.usedPercent,
+                warn: model.settings.core.warnThresholdPercent,
+                danger: model.settings.core.dangerThresholdPercent,
+                barWidth: nil,
+                resetText: weeklyResetDay,
+                resetColumnWidth: MenuPanelMetrics.meterResetColumnWidth,
+                paceFraction: ResetLabel.elapsedFraction(resetAt: w.resetAt, windowMinutes: w.windowMinutes, now: now))
+            if overflow {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.caption2).foregroundStyle(.orange)
+                    .help("Provider reported a value above 100% — shown clamped")
+            }
+        }
+        .opacity(StatuslineAge.weeklyAsOfLabel(for: state, now: now) == nil ? 1 : 0.55)
+        .help(weeklyStaleHelp)
+    }
+
+    private var weeklyStaleHelp: String {
+        guard let asOf = StatuslineAge.weeklyAsOfLabel(for: state, now: now) else { return "" }
+        if AntigravityQuotaDisplay.isQuotaChromeId(state.providerId) {
+            return "Weekly \(asOf) — agy /usage has not refreshed since"
+        }
+        if CursorQuotaDisplay.isQuotaChromeId(state.providerId) {
+            return "Monthly \(asOf) — Cursor dashboard has not refreshed since"
+        }
+        return "Weekly \(asOf) — no newer claude /usage reading since"
+    }
+
+    /// wk/mo 計量列尾端的重置日:`Mon 09:00`(weekly)/ `Jan 1`(monthly)。
+    private var weeklyResetDay: String? {
+        ResetLabel.day(state.weekly.resetAt,
+                       monthly: CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId), now: now)
     }
 
     /// a11y 全句(視覺壓縮,朗讀仍完整念出兩窗 + 重置)。
     private func a11yLabel(brand: ProviderBrand) -> String {
         func win(_ w: LimitWindowState) -> String {
-            w.idle ? "idle" : (w.usedPercent.map { "\(Int($0.rounded())) percent" } ?? "no data")
+            w.usedPercent.map { "\(Int($0.rounded())) percent" } ?? "no data"
         }
-        return "\(brand.displayName): 5 hour \(win(state.fiveHour)), weekly \(win(state.weekly)). "
-            + ResetLabel.accessibility(fiveHourResetAt: state.fiveHour.resetAt,
-                                       weeklyResetAt: state.weekly.resetAt, now: now)
+        let weeklyAge = StatuslineAge.weeklyAsOfLabel(for: state, now: now).map { " (\($0))" } ?? ""
+        let windows: String
+        if LimitMeterChrome.skipsFiveHourMeter(state.providerId) {
+            let period = CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "monthly" : "weekly"
+            windows = "\(period) \(win(state.weekly))\(weeklyAge)"
+        } else {
+            windows = "5 hour \(win(state.fiveHour)), weekly \(win(state.weekly))\(weeklyAge)"
+        }
+        let fiveAt = LimitMeterChrome.skipsFiveHourMeter(state.providerId) ? nil : state.fiveHour.resetAt
+        // weekly/monthly 重置只念一次(日標籤);5h 有重置才在前面加 5h 句。
+        guard let day = weeklyResetDay else {
+            return "\(brand.displayName): \(windows). "
+                + ResetLabel.accessibility(fiveHourResetAt: fiveAt, weeklyResetAt: nil, now: now)
+        }
+        let period = CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "Monthly" : "Weekly"
+        let periodReset = "\(period) limit resets \(day == "now" ? "now" : "on \(day)")"
+        return "\(brand.displayName): \(windows). "
+            + (fiveAt == nil ? periodReset
+               : ResetLabel.accessibility(fiveHourResetAt: fiveAt, weeklyResetAt: nil, now: now) + ". " + periodReset)
+    }
+}
+
+/// Colab compute-unit balance (opt-in). Layout matches `OpenRouterCreditsRow`.
+private struct ColabCreditsRow: View {
+    let status: ColabCreditsStatus
+    let now: Date
+
+    private static let yellow = Color(red: 0xF9 / 255, green: 0xAB / 255, blue: 0x00 / 255)
+
+    var body: some View {
+        let p = status.presentation(now: now)
+        Group {
+            if p.detail == nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Circle().fill(Self.yellow).frame(width: 8, height: 8)
+                        Text("Colab")
+                            .font(.callout.weight(.medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let age = p.age {
+                            Text(age)
+                                .font(.caption).monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(p.detail.map { "\(p.primary) · \($0)" } ?? p.primary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 16)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Circle().fill(Self.yellow).frame(width: 8, height: 8)
+                    Text("Colab")
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // One line (balance, then burn rate) so the row is as tall as a provider row.
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(p.primary)
+                            .font(.callout.weight(.semibold)).monospacedDigit()
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                        if let detail = p.detail {
+                            Text(p.stale ? "\(detail) · stale" : detail)
+                                .font(.caption2).monospacedDigit()
+                                .foregroundStyle(p.stale ? .orange : .secondary)
+                                .lineLimit(1).minimumScaleFactor(0.85)
+                        }
+                    }
+                    // Never squeeze the values: "Colab" has room to give, the rate text did not.
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                    Text(p.age.map { "\($0)" } ?? "")
+                        .font(.caption).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                }
+            }
+        }
+        .help(p.tooltip)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(p.tooltip)
     }
 }
 
@@ -214,14 +497,16 @@ private struct GrokQuotaRow: View {
                         .font(.callout.weight(.medium))
                         .lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .trailing, spacing: 1) {
-                        HStack(spacing: 4) {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        HStack(spacing: 6) {
                             if snap.reportedPercentOverflow {
                                 Image(systemName: "exclamationmark.triangle")
                                     .font(.caption2).foregroundStyle(.orange)
                                     .help("Provider reported a value above 100% — shown clamped")
                             }
-                            Text("\(Int(snap.usedPercent))% used")
+                            UsageQuotaProgressBar(percent: Double(snap.usedPercent),
+                                                    width: MenuPanelMetrics.quotaBarWidth)
+                            Text("\(Int(snap.usedPercent))%")
                                 .font(.callout.weight(.semibold)).monospacedDigit()
                         }
                         Text(subline(snap))
@@ -402,67 +687,6 @@ private struct OptionalShortcut: ViewModifier {
     let key: KeyEquivalent?
     func body(content: Content) -> some View {
         if let key { content.keyboardShortcut(key) } else { content }
-    }
-}
-
-/// 勾選列(Show Pet)。
-private struct PanelToggleRow: View {
-    let title: String
-    let isOn: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark")
-                    .font(.caption.weight(.semibold))
-                    .opacity(isOn ? 1 : 0)
-                    .frame(width: 12)
-                Text(title).foregroundStyle(.primary)
-                Spacer()
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(hovering ? Color.primary.opacity(0.08) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5))
-        .onHover { hovering = $0 }
-    }
-}
-
-// MARK: - Give Treat
-
-/// 「Give Treat (N)」展開段:物種化食物名 + 成本與效果標示 + Fullness 摘要。
-private struct GiveTreatSection: View {
-    @Environment(AppModel.self) private var model
-    @Binding var expanded: Bool
-
-    var body: some View {
-        PanelActionRow(title: "Give Treat (\(model.treatsAvailable))",
-                       trailing: expanded ? "▾" : "▸") {
-            expanded.toggle()
-        }
-        if expanded {
-            ForEach(FoodItem.foods(for: model.settings.resolvedSpecies)) { food in
-                PanelActionRow(title: "\(food.emoji) \(food.name)",
-                               trailing: costLabel(food), indent: 14) {
-                    _ = model.feed(food)
-                }
-            }
-            Text("Fullness \(Int(model.petState.hunger))% · Lv.\(model.petState.level) · Treats: \(model.treatsAvailable)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.leading, 22)
-                .padding(.vertical, 2)
-        }
-    }
-
-    private func costLabel(_ food: FoodItem) -> String {
-        let cost = food.treatCost == 0 ? "free" : "\(food.treatCost)🎟"
-        return "\(cost) · +\(Int(food.satiety))"
     }
 }
 

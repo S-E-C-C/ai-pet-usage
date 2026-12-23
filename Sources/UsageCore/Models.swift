@@ -99,6 +99,11 @@ public struct UsageEvent: Codable, Hashable, Sendable, Identifiable {
         self.providerCostUSD = providerCostUSD
         self.speed = speed
     }
+
+    /// Legacy ledger rows used `agy` before the pricing namespace id `antigravity`.
+    public static func canonicalProviderId(_ providerId: String) -> String {
+        providerId == "agy" ? "antigravity" : providerId
+    }
 }
 
 // MARK: - Provider-reported rate limits (source events, not final truth)
@@ -107,11 +112,13 @@ public struct RateLimitWindowReading: Codable, Hashable, Sendable {
     public var usedPercent: Double
     public var windowMinutes: Int
     public var resetsAt: Date?
+    public var sourceObservedAt: Date?
 
-    public init(usedPercent: Double, windowMinutes: Int, resetsAt: Date?) {
+    public init(usedPercent: Double, windowMinutes: Int, resetsAt: Date?, sourceObservedAt: Date? = nil) {
         self.usedPercent = usedPercent
         self.windowMinutes = windowMinutes
         self.resetsAt = resetsAt
+        self.sourceObservedAt = sourceObservedAt
     }
 }
 
@@ -217,43 +224,56 @@ public enum WarningState: String, Codable, Sendable {
 public enum CorrectionReason: String, Codable, Sendable {
     /// 連續 ≥2 筆 observedAt 嚴格遞增、降幅 >0.5pt 的較新官方讀數確認(方案升級/後端重算)。
     case official
-    /// 使用者觸發的全量重建索引。
+    /// Written by app versions that had Full Reindex; kept so their state files still load.
     case reindex
 }
 
 public struct LimitWindowState: Codable, Sendable, Hashable {
     public var usedPercent: Double?
-    public var usedTokens: Int?
-    public var budgetTokens: Int?
     public var resetAt: Date?
     public var windowMinutes: Int
     public var confidence: Confidence
-    /// 有近期活動(本週用量 > 0)但當前無 active 5h 區塊 → **idle(閒置)**,與「從未使用/無資料」
-    /// 明確區分。idle 時 usedPercent 恆為 nil(絕不造假 0%),各面板顯示「idle / no active 5h window」。
-    public var idle: Bool
-    /// 同一窗口內「最近 24h 內」發生過向下修正(Full Reindex 或二筆確認的官方下修),
+    /// 同一窗口內「最近 24h 內」發生過向下修正(二筆確認的官方下修),
     /// UI/報告/CLI 據此標示。組裝層統一以 correctedAt 閘 24h — 修正是一次性事件,
     /// 不是永久狀態;超過 24h 或缺 correctedAt(舊 state)一律不 surface。
     public var corrected: Bool
     public var correctedAt: Date?
     public var correctedReason: CorrectionReason?
+    /// 官方讀數的觀測時間(provider 回報值才有)。UI 據此標示年齡(StatuslineAge)。
+    public var observedAt: Date?
 
-    public init(usedPercent: Double? = nil, usedTokens: Int? = nil, budgetTokens: Int? = nil,
-                resetAt: Date? = nil, windowMinutes: Int, confidence: Confidence, idle: Bool = false,
+    public init(usedPercent: Double? = nil,
+                resetAt: Date? = nil, windowMinutes: Int, confidence: Confidence,
                 corrected: Bool = false,
-                correctedAt: Date? = nil, correctedReason: CorrectionReason? = nil) {
-        // 使用率天花板 100%:官方讀值或預算估算(tokens/budget×100)可能回報 >100,
+                correctedAt: Date? = nil, correctedReason: CorrectionReason? = nil,
+                observedAt: Date? = nil) {
+        // 使用率天花板 100%:官方讀值可能回報 >100,
         // 對外一律夾到 [0, 100],避免 UI 出現 101% / 103%。
         self.usedPercent = usedPercent.map { min(100, max(0, $0)) }
-        self.usedTokens = usedTokens
-        self.budgetTokens = budgetTokens
         self.resetAt = resetAt
         self.windowMinutes = windowMinutes
         self.confidence = confidence
-        self.idle = idle
         self.corrected = corrected
         self.correctedAt = correctedAt
         self.correctedReason = correctedReason
+        self.observedAt = observedAt
+    }
+}
+
+/// Per-model weekly limit from `claude /usage` (`model_scoped` / Fable bucket).
+public struct ModelScopedLimitWindow: Codable, Sendable, Equatable, Identifiable {
+    public var displayName: String
+    public var usedPercent: Double
+    public var resetsAt: Date?
+    public var observedAt: Date
+
+    public var id: String { displayName }
+
+    public init(displayName: String, usedPercent: Double, resetsAt: Date?, observedAt: Date) {
+        self.displayName = displayName
+        self.usedPercent = min(100, max(0, usedPercent))
+        self.resetsAt = resetsAt
+        self.observedAt = observedAt
     }
 }
 
@@ -261,6 +281,8 @@ public struct ProviderLimitState: Codable, Sendable, Identifiable {
     public var providerId: String
     public var fiveHour: LimitWindowState
     public var weekly: LimitWindowState
+    /// Claude Code only: Fable / other model-scoped weekly windows.
+    public var modelScopedWeekly: [ModelScopedLimitWindow]?
     public var burnRateTokensPerHour: Double
     public var projectedExhaustionAt: Date?
     public var lastEventAt: Date?
@@ -272,6 +294,9 @@ public struct ProviderLimitState: Codable, Sendable, Identifiable {
     /// 與 `fiveHour` / `weekly` 最終是官方值還是估算值無關 —— 直接由 persisted slot + 仲裁旗標決定。
     public var fiveHourOfficial: OfficialWindowStatus
     public var weeklyOfficial: OfficialWindowStatus
+    /// Ring / menu fill from **today's local tokens** when the source provides no usage-% limits
+    /// (Antigravity, Grok Code, etc.). Not a provider quota — scaled by `TokenActivityRing`.
+    public var todayActivityPercent: Double?
 
     public var id: String { providerId }
 
@@ -279,10 +304,12 @@ public struct ProviderLimitState: Codable, Sendable, Identifiable {
                 burnRateTokensPerHour: Double = 0, projectedExhaustionAt: Date? = nil,
                 lastEventAt: Date? = nil, lastReadingAt: Date? = nil,
                 warning: WarningState = .ok, planType: String? = nil, lastSourceDescription: String? = nil,
-                fiveHourOfficial: OfficialWindowStatus = .absent, weeklyOfficial: OfficialWindowStatus = .absent) {
+                fiveHourOfficial: OfficialWindowStatus = .absent, weeklyOfficial: OfficialWindowStatus = .absent,
+                todayActivityPercent: Double? = nil, modelScopedWeekly: [ModelScopedLimitWindow]? = nil) {
         self.providerId = providerId
         self.fiveHour = fiveHour
         self.weekly = weekly
+        self.modelScopedWeekly = modelScopedWeekly
         self.burnRateTokensPerHour = burnRateTokensPerHour
         self.projectedExhaustionAt = projectedExhaustionAt
         self.lastEventAt = lastEventAt
@@ -292,14 +319,25 @@ public struct ProviderLimitState: Codable, Sendable, Identifiable {
         self.lastSourceDescription = lastSourceDescription
         self.fiveHourOfficial = fiveHourOfficial
         self.weeklyOfficial = weeklyOfficial
+        self.todayActivityPercent = todayActivityPercent
     }
 }
 
-/// 限額引擎在單次刷新中偵測到的重要轉變(供寵物/通知使用)。
+/// Visual ring scale for providers without official usage-percent sources.
+public enum TokenActivityRing {
+    public static let fullScaleTokens: Double = 100_000
+    /// Providers without official quota files — pet ring uses today's local tokens.
+    /// Cursor plan % is dashboard-only (Models / Other models); never scaled from local token totals.
+    public static let providersWithTokenOnlyMeters: Set<String> = ["grok-code", "opencode"]
+    public static func percent(todayTokens: Int) -> Double? {
+        guard todayTokens > 0 else { return nil }
+        return min(100, Double(todayTokens) / fullScaleTokens * 100)
+    }
+}
+
+/// 限額引擎在單次刷新中偵測到的重要轉變(供通知使用)。
 public enum LimitTransition: Sendable, Hashable {
-    /// `estimated`:此重置是帳本推導的估算邊界(noteEstimatedBlock),非 provider 讀數;
-    /// 下游呈現(通知/寵物慶祝)必須標示,估算絕不得讀起來像官方事實。
-    case reset(providerId: String, window: String, estimated: Bool)
+    case reset(providerId: String, window: String)
     case crossedThreshold(providerId: String, window: String, percent: Double, threshold: Double)
     case exhausted(providerId: String, window: String)
 }
@@ -548,30 +586,9 @@ public struct FileScanMark: Codable, Sendable, Hashable {
 /// 每個 adapter 的掃描進度(檔案 path → 已處理位移),持久化以支援增量刷新。
 public struct ScanState: Codable, Sendable, Equatable {
     public var files: [String: FileScanMark]
-    /// #83 A′ R5/R6:本 provider 最後 acknowledge 的 limits reconciliation generation——只在該
-    /// generation durably committed 之後寫入(R5)。scan-state 走 lag-safe 寫入:ack 落後(gen>ack)
-    /// = ordinary replay 收斂即可;ack 超前(gen<ack)= poison。舊檔解碼為 nil。
-    public var ackGeneration: UInt64?
-    /// #83 A′ R7(amended):durable full-reconciliation intent 的顯式載體。唯一合法寫出點 =
-    /// R4 pre-clear(requested full 的 C-MF2 步);任何成功 reconciliation 的 adopt 恆清除。
-    /// 原 shape-encoding(wm=∅ ∧ ack==gen)被 code 證明不唯一——adapter 正常成功而 files 天然為空
-    ///(空目錄/零檔案 provider)會製造同一 shape;專用欄位使唯一性由構造保證,gen/ack 判別不變。
-    public var pendingFullReconcile: Bool?
-
-    public init(files: [String: FileScanMark] = [:], ackGeneration: UInt64? = nil,
-                pendingFullReconcile: Bool? = nil) {
+    public init(files: [String: FileScanMark] = [:]) {
         self.files = files
-        self.ackGeneration = ackGeneration
-        self.pendingFullReconcile = pendingFullReconcile
     }
-}
-
-/// 掃描完整性(契約 E / codex MF5):不得是預設 true 的 Bool。只有 `.complete` 能進入切片取代(reindex);
-/// `.incomplete` 表示部分來源列舉/讀取失敗——可用部分仍可增量 append,但**不得取代既有切片**
-///(否則暫時 I/O 失敗會把好資料刪成部分)。
-public enum ScanCompleteness: Sendable, Equatable {
-    case complete
-    case incomplete(String)
 }
 
 public struct AdapterRefreshResult: Sendable {
@@ -579,36 +596,26 @@ public struct AdapterRefreshResult: Sendable {
     public var rateLimits: [RateLimitReading]
     public var scannedFiles: Int
     public var parseErrors: Int
-    public var completeness: ScanCompleteness
+    /// Multi-bucket official quota from `agy /usage` (three groups in the Antigravity UI).
+    public var antigravityQuota: AntigravityQuotaSnapshot?
 
     public init(events: [UsageEvent] = [], rateLimits: [RateLimitReading] = [],
-                scannedFiles: Int = 0, parseErrors: Int = 0, completeness: ScanCompleteness) {
+                scannedFiles: Int = 0, parseErrors: Int = 0,
+                antigravityQuota: AntigravityQuotaSnapshot? = nil) {
         self.events = events
         self.rateLimits = rateLimits
         self.scannedFiles = scannedFiles
         self.parseErrors = parseErrors
-        self.completeness = completeness
+        self.antigravityQuota = antigravityQuota
     }
-}
-
-/// provider 歷史模型(codex MF2):決定 reindex 能否「從零重掃重建」。
-/// - `.rebuildableHistory`:來源是完整可重播歷史(JSONL 逐事件)→ 可安全重掃 set-replace。
-/// - `.cumulativeSnapshotOnly`:來源只有目前累計(如 OpenCode db)→ **不可**重掃重建
-///   (會把整段歷史塌成「現在的一筆」),只能增量追蹤;reindex 時保留既有切片。
-public enum ProviderHistoryModel: Sendable, Equatable {
-    case rebuildableHistory
-    case cumulativeSnapshotOnly
 }
 
 public protocol ProviderAdapter: Sendable {
     var providerId: String { get }
     var displayName: String { get }
-    /// 見 ProviderHistoryModel。**必須**列為 protocol 要求(否則對 existential 會靜態派發到預設)。
-    /// 預設 fail-closed 為 `.cumulativeSnapshotOnly`——未明確宣告可重建者一律不做摧毀式重建。
-    var historyModel: ProviderHistoryModel { get }
     /// 本機資料來源目錄(已即時存在性過濾);供 FSEvents 檔案監看列出要看的路徑。
     var roots: [URL] { get }
-    /// 額外要監看的獨立檔(如 Claude statusline 落地檔):其父目錄會被監看,
+    /// 額外要監看的獨立檔(如 Claude `/usage` 探針落地檔):其父目錄會被監看,
     /// 檔路徑本身作為「觸發白名單」——同目錄下我方寫入的檔(帳本/設定)不會誤觸 refresh。
     var watchFiles: [URL] { get }
     func detectAvailability() -> ProviderAvailability
@@ -616,46 +623,11 @@ public protocol ProviderAdapter: Sendable {
     func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState)
     func explainDataSources() -> String
     func explainRequiredPermissions() -> String
-    /// 診斷用的候選來源(未經存在性過濾),供 `aipet diag` 回報每個來源的
-    /// 存在/可讀/mtime——只回報固定 id + 狀態,絕不外洩實際 URL/路徑。預設空。
-    /// **必須**列為 protocol 要求(而非僅 extension),否則對 existential 會靜態派發到預設空實作。
-    func diagnosticSources() -> [DiagnosticSourceDescriptor]
     /// 本 provider 是否有官方 limit 來源(usage ≠ limits split):靜態契約宣告,無 extension 預設 ——
     /// 每個 adapter 都必須明說,`.notProvidedBySource` 只能來自這裡(不得由「沒讀到值」推論)。
     var reportedLimitCapability: ReportedLimitCapability { get }
 }
 
 public extension ProviderAdapter {
-    /// fail-closed 預設:未宣告者視為累計快照,不做摧毀式重建(避免誤把此類來源接回 generic reindex)。
-    var historyModel: ProviderHistoryModel { .cumulativeSnapshotOnly }
-}
-
-public extension ProviderAdapter {
     var watchFiles: [URL] { [] }
-    func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
-}
-
-/// 診斷來源的**固定**識別碼。標籤(如 `~/.codex/sessions`)由 DiagnosticReport 的固定查表
-/// 產生,不使用實際解析後的 URL——即使 CODEX_HOME/CLAUDE_CONFIG_DIR/GROK_HOME 指向家目錄外,
-/// 報告也只呈現正規預設標籤,永不回顯真實路徑。
-public enum DiagnosticSourceID: String, Codable, Sendable, CaseIterable {
-    case codexSessions
-    case codexArchived
-    case claudeProjects
-    case claudeStatuslineOurHook
-    case claudeStatuslineShared
-    case grokSessions
-    /// opencode 的 SQLite 資料庫(db + wal 視為同一來源;WAL 活躍不得誤判 stale)。
-    case opencodeDb
-}
-
-/// adapter 回報的候選來源:固定 id + 實際 URL。URL 只在蒐集階段用來 stat,
-/// **絕不**寫入診斷報告(報告只留 id/狀態/mtime 分桶)。
-public struct DiagnosticSourceDescriptor: Sendable {
-    public var id: DiagnosticSourceID
-    public var url: URL
-    public init(id: DiagnosticSourceID, url: URL) {
-        self.id = id
-        self.url = url
-    }
 }
