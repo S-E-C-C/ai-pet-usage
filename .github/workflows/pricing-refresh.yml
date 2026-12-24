@@ -150,12 +150,27 @@ jobs:
               --json number,isCrossRepository \
               -q '[.[] | select(.isCrossRepository | not)][0].number // empty'
           }
-          # 內容與分支現狀完全一致且 PR 已開 → 無事可做,不做每日空 force-push
-          # (r2 luna-max L1 的後半:昨日已推的變更今日重推只剩 commit 時戳差)。
+          # 內容與分支現狀完全一致、分支「仍以當前 main 為基準」、且 PR 已開 → 無事可做,
+          # 不做每日空 force-push(r2 luna-max L1 的後半:昨日已推的變更今日重推只剩時戳差)。
+          #
+          # STALE-BASE 修正(2026-12):原條件只比對「內容 == 分支」,漏了「分支基準 == 當前
+          # main」。當 main 推進(例:docs-only PR 合併)而 generated 內容未變時,內容比對恆
+          # 真 → 永遠跳過 → 分支基準永遠落後 main → verify routine 的「B == M」閘門永遠拒絕
+          # → livelock(分支停在舊基準,每次 refresh 皆綠色 no-op,PR 永不收斂)。
+          # 新增 `merge-base --is-ancestor HEAD <branch_sha>`:HEAD 即本 run 已 sync 且於上方
+          # (line 140-144)重驗「未在 run 期間移動」的 origin/main。僅當當前 main 已是分支祖先
+          # (= 分支基準新鮮)才跳過;基準過期時 is-ancestor 非零 → 落入下方 push 路徑,於當前
+          # main 上重建同內容 commit 並 force-update 分支 → 基準一次性回新。這不是每日 churn:
+          # 基準回新後,含相同內容的後續 run 其 is-ancestor 恆真 → 仍跳過(no-op → no PR churn
+          # 不變式保留)。只有 main 再次推進才會再觸發一次重建。
+          # 置於 branch_sha 非空檢查之後(&& 短路),故 merge-base 絕不對空 sha 執行;
+          # is-ancestor 回傳非零(過期)或錯誤皆落入 push 路徑(安全方向:寧可多推一次,
+          # 不靜默跳過),與既有 `git diff --quiet` 錯誤亦落入 push 的慣例一致。
           if [ -n "${{ steps.seed.outputs.branch_sha }}" ] \
+             && git merge-base --is-ancestor HEAD "${{ steps.seed.outputs.branch_sha }}" \
              && git diff --quiet "${{ steps.seed.outputs.branch_sha }}" -- "$GEN" \
              && [ -n "$(evergreen_pr)" ]; then
-            echo "Evergreen PR already holds exactly this content; nothing to push."
+            echo "Evergreen PR already holds exactly this content and is based on current main; nothing to push."
             exit 0
           fi
           git config user.name  "github-actions[bot]"
@@ -163,7 +178,16 @@ jobs:
           git checkout -b "$BRANCH"
           git add "$GEN"
           git commit -m "chore(pricing): refresh generated price list (${DATE})"
-          git push --force-with-lease origin "$BRANCH"
+          # force-with-lease 綁定「Seed 時實際觀測到的遠端分支 SHA」(branch_sha),而非隱式、
+          # 可能被中途 fetch 刷新的 remote-tracking lease:Seed 與此處之間遠端分支若被他人改動
+          # (例:owner 手動 force-push),顯式 lease 失配 → 明確紅、絕不覆蓋未觀測的變更
+          # (TOCTOU「分支於觀測與發布之間移動」)。branch_sha 空(Seed 時分支不存在)⇒ 全新
+          # 建立,無舊值可 lease,用普通 push(非 fast-forward 的建立不需 lease)。
+          if [ -n "${{ steps.seed.outputs.branch_sha }}" ]; then
+            git push --force-with-lease="$BRANCH:${{ steps.seed.outputs.branch_sha }}" origin "$BRANCH"
+          else
+            git push origin "$BRANCH"
+          fi
           if [ -n "$(evergreen_pr)" ]; then
             echo "PR already open for $BRANCH; branch updated in place."
           else
