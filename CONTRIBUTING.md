@@ -23,8 +23,9 @@ register every new test method in `Sources/usagecore-tests/main.swift`, and use 
 never a silent early return — when the environment cannot exercise a test. A skipped, unregistered or
 zero-assertion required test does not pass CI. A PR that removes or retypes a registered test is stopped before the
 build. Once the gate is on `main`, so is a PR that changes the gate, its policy, the CI workflow or the test harness
-(see the residual risk in the gate document); either needs an owner decision. The PR that introduces the gate is
-labelled `OWNER_ACCEPTANCE_REQUIRED` instead.
+(see the residual risk in the gate document); either needs an owner decision. When the gate stops a PR this way, the
+later steps of the job, which run scripts from the PR, are skipped too. The PR that introduces the gate is labelled
+`OWNER_ACCEPTANCE_REQUIRED` instead.
 
 ## Non-negotiable privacy invariants
 

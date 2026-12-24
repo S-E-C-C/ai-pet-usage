@@ -4,16 +4,20 @@
 Python stdlib only, Python >= 3.9. Run with `python3 -I` so no module can be shadowed from the working directory.
 
 Subcommands
-  run         formal execution. Has NO negative-control options; it is the only path that can yield acceptance.
+  run         formal execution. Has NO negative-control options. It is the only path that can yield acceptance, and
+              only as the live result of a trusted invocation: its output files are a record, not a credential.
   nc-run      negative-control execution (substituted binary, overridden nonce, injected env, stale results,
               resource drift, forced timeout, reused build). Always run_class=negative-control and
               acceptance=NOT_ACCEPTANCE; it reports whether the EXPECTED rejection mechanism fired.
-  revalidate  re-checks the recorded evidence of a prior run. Scope-labelled; it can never upgrade the original
-              execution verdict, and research-control copies can never become acceptance.
+  revalidate  diagnostic inspection: are the recorded files of one run directory mutually consistent? Always
+              acceptance=NOT_ACCEPTANCE. Every hash it checks comes from that same directory, so agreement shows
+              consistency, never origin.
 
-Exit status: `run` and `revalidate` exit 0 only when the acceptance verdict is PASS, 3 when execution passed but
-acceptance is the owner's decision (bootstrap), and 1 otherwise. `nc-run` exits 0 only when the expected rejection
-fired.
+Exit status: 0 has exactly one meaning, formal acceptance PASS, and only `run` returns it.
+  1  not accepted / not consistent / expected rejection did not fire      2  usage error
+  3  run: execution PASS, acceptance is the owner's decision (bootstrap)
+  4  revalidate: consistent record of a formal PASS run (diagnostic only)
+  5  nc-run: the run was rejected by every pre-declared mechanism
 
 Verdict lattice: PASS < INCOMPLETE < FAIL < INVALID. Every reason code has a state in REASON_STATE; an unknown
 code is INVALID (fail closed). See docs/verification/VERIFICATION-GATE.md for what PASS does and does NOT mean.
@@ -29,6 +33,7 @@ import datetime
 import hashlib
 import json
 import os
+import platform
 import re
 import secrets
 import signal
@@ -36,9 +41,13 @@ import subprocess
 import sys
 import traceback
 
-GATE_VERSION = 'aipet-gate/2'
+GATE_VERSION = 'aipet-gate/3'
 POLICY_SCHEMA = 'aipet-gate-policy/1'
+GATE_SCHEMA, MANIFEST_SCHEMA = 'aipet-gate-result/1', 'aipet-gate-manifest/1'  # GATE.json, run-manifest.json
+INSPECTION_SCHEMA = 'aipet-gate-inspection/1'                                  # REVALIDATION.json
 RECORD_VERSION = 2
+TRUST_MODES = ('base-controlled', 'bootstrap', 'trusted-ref')
+EXIT_ACCEPTED, EXIT_NOT_ACCEPTED, EXIT_OWNER_DECISION, EXIT_RECORD_CONSISTENT, EXIT_NC_REJECTED = 0, 1, 3, 4, 5
 SEVERITY = {'PASS': 0, 'INCOMPLETE': 1, 'FAIL': 2, 'INVALID': 3}
 _TABLE = {
     'INVALID': '''GATE_INTERNAL_ERROR UNKNOWN_REASON_CODE POLICY_INVALID POLICY_NOT_TRUSTED GATE_NOT_BASE
@@ -51,13 +60,16 @@ _TABLE = {
         PID_MISMATCH PPID_MISMATCH EXE_PATH_MISMATCH EXE_SELF_REPORT_MISMATCH ENV_FORBIDDEN EXIT_MISMATCH
         STDOUT_UNDECODABLE STDOUT_DUPLICATE_TERMINAL STDOUT_AFTER_TERMINAL STDOUT_TERMINAL_FORM STDOUT_MISMATCH
         CHANNEL_MISMATCH DUPLICATE_EXECUTION UNEXPECTED_EXECUTION DISCOVERY_DISAGREEMENT REGISTRATION_UNPARSED
-        REGISTRATION_TARGET_UNRESOLVED EVIDENCE_HASH_MISMATCH ORIGINAL_EVIDENCE_INVALID''',
+        REGISTRATION_TARGET_UNRESOLVED EVIDENCE_HASH_MISMATCH ORIGINAL_EVIDENCE_INVALID RECORD_SCHEMA_MALFORMED
+        ORIGINAL_RECORDS_DISAGREE EVIDENCE_INVENTORY_INVALID REASON_RECORD_INVALID VERDICT_RECORD_INCONSISTENT
+        REASONS_NOT_REPRODUCED''',
     'FAIL': '''REQUIRED_FAILED CONDITIONAL_FAILED REQUIRED_NOT_REGISTERED TEST_IDENTITY_CHANGED
         DUPLICATE_REGISTRATION REGISTRATION_NAME_MISMATCH SUITE_CLASS_MISMATCH UNREGISTERED_DECLARED_TEST''',
     'INCOMPLETE': '''RESULTS_MISSING NO_START NO_TERMINAL CRASHED_IN_TEST RECORD_TRUNCATED STDOUT_TRUNCATED
         STDOUT_NO_TERMINAL REQUIRED_NOT_EXECUTED REQUIRED_SKIPPED REQUIRED_VACUOUS CONDITIONAL_VACUOUS
         IMPLICIT_SKIP_MARKER TIMEOUT BUILD_INPUT_CHANGED TRACKED_SYMLINK PROTECTED_PATH_CHANGED
-        LEFTOVER_PROCESSES CONTAINMENT_UNVERIFIED''',
+        LEFTOVER_PROCESSES CONTAINMENT_UNVERIFIED RECORD_SCHEMA_UNSUPPORTED EVIDENCE_MISSING NO_EXECUTION_EVIDENCE
+        EXE_RESOLUTION_UNRECORDED''',
     'INFO': '''CONDITIONAL_SKIPPED CONDITIONAL_EXECUTED BOOTSTRAP_SELF_INTRODUCED_GATE
         BOOTSTRAP_PROTECTED_PATHS''',
 }
@@ -73,6 +85,8 @@ STOP_BEFORE_BUILD = {'POLICY_INVALID', 'POLICY_NOT_TRUSTED', 'GATE_NOT_BASE', 'B
 # test binary is not executed.
 STOP_BEFORE_EXECUTION = {'BUILD_MUTATED_CANDIDATE', 'RUNTIME_RESOURCE_PATH', 'RESOURCE_SOURCE_MISMATCH',
                          'REGISTRATION_TARGET_UNRESOLVED', 'UNREGISTERED_DECLARED_TEST', 'DISCOVERY_DISAGREEMENT'}
+INFRASTRUCTURE = {'TOOL_DISCOVERY_FAILED', 'GATE_INTERNAL_ERROR'}  # no scope decision was reached: not a scope rejection
+MANDATORY_EVIDENCE = ('results.jsonl', 'stdout.txt', 'stderr.txt')
 SAFE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 GATE_TOOLS = ('swift-demangle', 'nm')
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
@@ -301,10 +315,12 @@ def parse_stdout(raw, reasons):
 
 
 # ---------------------------------------------------------------- evidence validation (V-G1, V-G2, V-G3, §4.4)
-def validate_evidence(results_raw, stdout_raw, exp, reasons):
-    """Pure evidence check. results_raw/stdout_raw: bytes or None (missing). exp: dict with nonce, child_pid,
-    gate_pid, exe_realpath, exe_sha256, exit_code (None = no exit observed), timed_out, registered (list of
-    [suite, test]), required (list), conditional (list), limits. Returns stats."""
+def validate_evidence(results_raw, stdout_raw, exp, reasons, resolve=os.path.realpath):
+    """Evidence check. results_raw/stdout_raw: bytes or None (missing). exp: dict with nonce, child_pid, gate_pid,
+    exe_realpath, exe_sha256, exit_code (None = no exit observed), timed_out, leftover_group_processes, registered
+    (list of [suite, test]), required (list), conditional (list), limits. resolve maps the self-reported executable
+    path to a canonical one: the live run asks the execution host's filesystem; `revalidate` replays the recorded
+    answer (None = not recorded). Returns stats."""
     lim = exp['limits']
     stats = {}
     recs = []  # (index, record) of structurally valid records
@@ -356,7 +372,11 @@ def validate_evidence(results_raw, stdout_raw, exp, reasons):
             add(reasons, 'PID_MISMATCH', f'start pid {start["pid"]} != observed child pid {exp["child_pid"]}')
         if start['ppid'] != exp['gate_pid']:
             add(reasons, 'PPID_MISMATCH', f'start ppid {start["ppid"]} != gate pid {exp["gate_pid"]}')
-        if os.path.realpath(start['exe']) != exp['exe_realpath']:
+        resolved = resolve(start['exe'])
+        stats['exe_report'] = {'reported': start['exe'], 'resolved': resolved}
+        if resolved is None:
+            add(reasons, 'EXE_RESOLUTION_UNRECORDED', f'self-reported {start["exe"][-120:]}; no resolution recorded')
+        elif resolved != exp['exe_realpath']:
             add(reasons, 'EXE_PATH_MISMATCH', f'self-reported {start["exe"][-120:]} != selected {exp["exe_realpath"][-120:]}')
         if start['exe_sha256'] != exp['exe_sha256']:
             add(reasons, 'EXE_SELF_REPORT_MISMATCH', f'self-reported {start["exe_sha256"][:16]} != gate-hashed {str(exp["exe_sha256"])[:16]}')
@@ -396,12 +416,11 @@ def validate_evidence(results_raw, stdout_raw, exp, reasons):
             add(reasons, 'EXIT_MISMATCH', f'end verdict {end["verdict"]} but exit={exp["exit_code"]}')
     if exp.get('timed_out'):
         add(reasons, 'TIMEOUT', f'killed after {exp.get("timeout_s")}s')
-    if 'leftover_group_processes' in exp:  # V-G5: a failed containment condition is a non-PASS reason
-        lo = exp['leftover_group_processes']
-        if lo is True:
-            add(reasons, 'LEFTOVER_PROCESSES', "processes in the test binary's process group outlived it and were killed")
-        elif lo is not False:
-            add(reasons, 'CONTAINMENT_UNVERIFIED', f'leftover-process check returned {lo!r}')
+    lo = exp.get('leftover_group_processes')  # V-G5: only an explicit False proves containment; absent is not False
+    if lo is True:
+        add(reasons, 'LEFTOVER_PROCESSES', "processes in the test binary's process group outlived it and were killed")
+    elif lo is not False:
+        add(reasons, 'CONTAINMENT_UNVERIFIED', f'leftover-process check returned {lo!r}')
     # stdout channel
     entries, terminal = [], None
     if stdout_raw is None:
@@ -886,7 +905,8 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     base = os.path.realpath(a.base_tree)
     work = os.path.realpath(a.work)
     os.makedirs(work)  # must be fresh: an existing work dir is an error before anything runs
-    m.update({'gate_version': GATE_VERSION, 'run_class': run_class, 'trust_mode': a.trust_mode, 'label': a.label,
+    m.update({'schema': MANIFEST_SCHEMA, 'gate_version': GATE_VERSION, 'run_class': run_class,
+         'trust_mode': a.trust_mode, 'label': a.label, 'python': python_identity(),
          'started_at': now(), 'candidate': cand, 'base_tree': base, 'base_label': a.base_label, 'builder': a.builder,
          'gate_path': gate_path, 'gate_sha256': sha256_file(gate_path), 'gate_pid': os.getpid(),
          'build_executed': False, 'executed': False, 'nc_options': {k: v for k, v in nc.items() if v}})
@@ -1039,12 +1059,9 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     # --- post-execution identity (V-G6, V-G3)
     m['binaries_post'] = {prod: sha256_file(os.path.join(bin_dir, prod)) for prod in products}
     m['bundles_post'] = bundle_identity(bin_dir, policy)
-    if m['binaries_post'] != m['binaries_pre']:
-        add(reasons, 'BINARY_CHANGED_DURING_RUN', 'a bound binary changed during execution')
-    if m['bundles_post'] != m['bundles_pre']:
-        add(reasons, 'RESOURCE_DRIFT', f'{[k for k in m["bundles_pre"] if m["bundles_pre"][k] != m["bundles_post"].get(k)]}')
-    if candidate_identity(cand, genv) != (m['candidate_head'], m['candidate_tree']) or \
-            [s for s in git_status(cand, genv) if s != '!! .build/']:
+    m['candidate_unchanged'] = candidate_identity(cand, genv) == (m['candidate_head'], m['candidate_tree']) and \
+        not [s for s in git_status(cand, genv) if s != '!! .build/']
+    if not m['candidate_unchanged']:
         add(reasons, 'CANDIDATE_MUTATED', 'candidate tree changed during execution')
     exp = {'nonce': nonce, 'child_pid': child_pid, 'gate_pid': os.getpid(), 'exe_realpath': os.path.realpath(exe),
            'exe_sha256': m['binaries_pre'][policy['test_product']], 'exit_code': rc, 'timed_out': timed_out,
@@ -1052,9 +1069,29 @@ def pipeline(a, run_class, nc, m, reasons, stats):
            'limits': policy['limits'], 'leftover_group_processes': leftover}
     m['expectations'] = {k: v for k, v in exp.items() if k not in ('registered', 'required', 'conditional')}
     # each evidence file is read once: the bytes that are validated are the bytes whose hashes are recorded
-    ev_raw = {n: read_or_none(os.path.join(a.out, n)) for n in ('results.jsonl', 'stdout.txt', 'stderr.txt')}
-    stats.update(validate_evidence(ev_raw['results.jsonl'], ev_raw['stdout.txt'], exp, reasons))
-    m['evidence'] = {n: sha256_bytes(b) for n, b in ev_raw.items() if b is not None}
+    ev_raw = {n: read_or_none(os.path.join(a.out, n)) for n in MANDATORY_EVIDENCE}
+    m['evidence'] = {n: None if b is None else sha256_bytes(b) for n, b in ev_raw.items()}
+    # derived holds exactly the reasons that follow from the recorded evidence and manifest; `revalidate` re-derives them
+    derived = {}
+    check_drift(m, derived)
+    stats.update(validate_evidence(ev_raw['results.jsonl'], ev_raw['stdout.txt'], exp, derived))
+    m.update({'exe_report': stats.get('exe_report'), 'rederivable_reasons': sorted(derived)})
+    for code, details in derived.items():
+        reasons.setdefault(code, []).extend(details)
+
+
+def check_drift(m, reasons):
+    """V-G6, V-G3: recorded pre/post identities of the bound binaries and resource bundles must be equal."""
+    if m['binaries_post'] != m['binaries_pre']:
+        add(reasons, 'BINARY_CHANGED_DURING_RUN', 'a bound binary changed during execution')
+    pre, post = m['bundles_pre'], m['bundles_post']
+    if post != pre:
+        add(reasons, 'RESOURCE_DRIFT', f'{sorted(k for k in set(pre) | set(post) if pre.get(k) != post.get(k))}')
+
+
+def python_identity():
+    return {'version': platform.python_version(), 'implementation': platform.python_implementation(),
+            'executable': os.path.realpath(sys.executable)}
 
 
 def read_or_none(p):
@@ -1070,46 +1107,67 @@ def write_json_x(path, obj):
         f.write('\n')
 
 
+def candidate_scope(m, reasons):
+    """May the job go on to run other candidate-controlled scripts? Only ACCEPTED permits it: every scope check passed,
+    the test binary was executed, and the candidate tree was unchanged afterwards. The others fail closed."""
+    if m.get('build_executed') is not True:
+        rejected = any(c in STOP_BEFORE_BUILD and c not in INFRASTRUCTURE for c in reasons)
+        return 'REJECTED_BEFORE_BUILD' if rejected else 'UNDETERMINED'
+    if m.get('executed') is not True:
+        rejected = any(c in STOP_BEFORE_EXECUTION or c == 'BUILD_OUTPUT_UNEXPECTED' for c in reasons)
+        return 'REJECTED_BEFORE_EXECUTION' if rejected else 'UNDETERMINED'
+    unchanged = m.get('candidate_unchanged')
+    return 'ACCEPTED' if unchanged is True else 'REJECTED_AFTER_EXECUTION' if unchanged is False else 'UNDETERMINED'
+
+
+SHARED_KEYS = ('gate_version', 'run_class', 'trust_mode', 'label', 'candidate_scope', 'execution_verdict', 'reasons',
+               'evidence')
+IDENTITY_KEYS = ('candidate_head', 'candidate_tree', 'base_label', 'policy_sha256', 'gate_sha256', 'python',
+                 'binaries_pre', 'binaries_post', 'bundles_pre', 'bundles_post', 'build_executed', 'executed',
+                 'candidate_unchanged', 'child_pid', 'exit_code', 'timed_out', 'leftover_group_processes', 'nonce',
+                 'exe_report', 'nc_options')
+COUNT_KEYS = ('required', 'required_pass', 'required_fail', 'required_skip', 'required_vacuous', 'required_missing',
+              'conditional', 'conditional_executed', 'conditional_skipped', 'executed_results')
+
+
+def recorded_stats(stats):
+    return {'counts': {k: stats.get(k) for k in COUNT_KEYS}, 'end_record': stats.get('end_record'),
+            'stdout_terminal': stats.get('stdout_terminal')}
+
+
+def render(reasons):
+    return {k: {'state': REASON_STATE.get(k, 'INVALID'), 'details': d} for k, d in sorted(reasons.items())}
+
+
 def finish(out, m, reasons, stats, extra):
     for c in unknown_codes(reasons):
         add(reasons, 'UNKNOWN_REASON_CODE', c)
     ev = verdict_of(reasons)
-    gate = dict(extra)
-    gate.update({'gate_version': GATE_VERSION, 'run_class': m.get('run_class'), 'trust_mode': m.get('trust_mode'),
-                 'label': m.get('label'), 'execution_verdict': ev, 'written_at': now(),
-                 'reasons': {k: {'state': REASON_STATE.get(k, 'INVALID'), 'details': d} for k, d in sorted(reasons.items())},
-                 'counts': {k: stats.get(k) for k in ('required', 'required_pass', 'required_fail', 'required_skip',
-                                                      'required_vacuous', 'required_missing', 'conditional',
-                                                      'conditional_executed', 'conditional_skipped', 'executed_results')},
-                 'end_record': stats.get('end_record'), 'stdout_terminal': stats.get('stdout_terminal'),
-                 'evidence': m.get('evidence', {}),
-                 'identity': {k: m.get(k) for k in ('candidate_head', 'candidate_tree', 'base_label', 'policy_sha256',
-                                                    'gate_sha256', 'binaries_pre', 'binaries_post', 'bundles_pre',
-                                                    'bundles_post', 'build_executed', 'executed', 'child_pid',
-                                                    'exit_code', 'timed_out', 'nonce', 'nc_options')}})
+    m.update({'execution_verdict': ev, 'candidate_scope': candidate_scope(m, reasons), 'reasons': render(reasons)})
+    m.setdefault('evidence', {})
     write_json_x(os.path.join(out, 'run-manifest.json'), m)
     if 'per_test' in stats:
         write_json_x(os.path.join(out, 'per-test.json'), stats['per_test'])
-    gate['manifest_sha256'] = sha256_file(os.path.join(out, 'run-manifest.json'))
+    gate = dict(extra, schema=GATE_SCHEMA, written_at=now(), identity={k: m.get(k) for k in IDENTITY_KEYS},
+                manifest_sha256=sha256_file(os.path.join(out, 'run-manifest.json')), **recorded_stats(stats))
+    gate.update({k: m.get(k) for k in SHARED_KEYS})
     write_json_x(os.path.join(out, 'GATE.json'), gate)
     nonpass = {k: len(d) for k, d in sorted(reasons.items()) if REASON_STATE.get(k, 'INVALID') != 'INFO'}
     print(f'AIPET_GATE run_class={gate["run_class"]} trust_mode={gate["trust_mode"]} execution={ev} '
-          f'acceptance={gate.get("acceptance_verdict")} nc_result={gate.get("nc_result")} reasons={nonpass} '
-          f'counts={gate["counts"]}')
+          f'acceptance={gate.get("acceptance_verdict")} candidate_scope={gate["candidate_scope"]} '
+          f'nc_result={gate.get("nc_result")} reasons={nonpass} counts={gate["counts"]}')
     return gate
 
 
 def acceptance_for(trust_mode, execution_verdict):
     if execution_verdict != 'PASS':
         return execution_verdict
-    return 'OWNER_ACCEPTANCE_REQUIRED' if trust_mode == 'bootstrap' else 'PASS'
+    return {'base-controlled': 'PASS', 'trusted-ref': 'PASS', 'bootstrap': 'OWNER_ACCEPTANCE_REQUIRED'}.get(trust_mode, 'INVALID')
 
 
 def exit_status(acceptance_verdict):
-    """0 only for accepted evidence; 3 when execution passed but acceptance is the owner's decision (§4.5)."""
-    if acceptance_verdict == 'PASS':
-        return 0
-    return 3 if acceptance_verdict == 'OWNER_ACCEPTANCE_REQUIRED' else 1
+    """`run` only. 0 for accepted evidence; 3 when execution passed but acceptance is the owner's decision (§4.5)."""
+    return {'PASS': EXIT_ACCEPTED, 'OWNER_ACCEPTANCE_REQUIRED': EXIT_OWNER_DECISION}.get(acceptance_verdict, EXIT_NOT_ACCEPTED)
 
 
 def cmd_run(a):
@@ -1121,7 +1179,7 @@ def cmd_run(a):
         add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
     ev = verdict_of(reasons) if not unknown_codes(reasons) else 'INVALID'
     gate = finish(a.out, m, reasons, stats, {'acceptance_verdict': acceptance_for(a.trust_mode, ev)})
-    return exit_status(gate['acceptance_verdict']) if gate['execution_verdict'] == 'PASS' else 1
+    return exit_status(gate['acceptance_verdict']) if gate['execution_verdict'] == 'PASS' else EXIT_NOT_ACCEPTED
 
 
 def nc_result_of(reasons, expect, expect_failed_test):
@@ -1154,106 +1212,222 @@ def cmd_nc_run(a):
     finish(a.out, m, reasons, stats, {'acceptance_verdict': 'NOT_ACCEPTANCE', 'nc_result': nc_result,
                                       'nc_expected': a.expect, 'nc_expected_failed_tests': a.expect_failed_test,
                                       'nc_missing_expected': missing})
-    return 0 if nc_result == 'REJECTED_AS_EXPECTED' else 1
+    return EXIT_NC_REJECTED if nc_result == 'REJECTED_AS_EXPECTED' else EXIT_NOT_ACCEPTED
+
+
+# ---------------------------------------------------------------- diagnostic inspection of a recorded run (V-G5)
+GATE_KEYS = frozenset(SHARED_KEYS) | {'schema', 'acceptance_verdict', 'written_at', 'identity', 'manifest_sha256', 'counts',
+                                      'end_record', 'stdout_terminal'}
+NC_GATE_KEYS = {'nc_result', 'nc_expected', 'nc_expected_failed_tests', 'nc_missing_expected'}
+MANIFEST_KEYS = frozenset(SHARED_KEYS) | frozenset(IDENTITY_KEYS) | frozenset(
+    '''schema started_at finished_at candidate base_tree builder gate_path gate_pid policy_path inventory tools toolchain
+    build_exit build_log_sha256 bin_dir discovery executable env_keys cwd timeout_s expectations rederivable_reasons'''.split())
+EXPECTATION_KEYS = {'nonce', 'child_pid', 'gate_pid', 'exe_realpath', 'exe_sha256', 'exit_code', 'timed_out', 'timeout_s',
+                    'limits', 'leftover_group_processes'}
+INVENTORY_KEYS = {'base_registered', 'registered', 'required', 'conditional'}
+
+
+def canon(x):
+    return json.dumps(x, sort_keys=True, ensure_ascii=False)  # unlike ==, keeps 0, false and 0.0 apart
+
+
+def typed_identities(m):
+    """The recorded binary and bundle identities, or a classified rejection ('absent' is a legal bundle identity)."""
+    for k in ('binaries_pre', 'binaries_post', 'bundles_pre', 'bundles_post'):
+        v = m.get(k)
+        if not (isinstance(v, dict) and v and all(type(x) is str and (SHA256_RE.match(x) or (x == 'absent' and k.startswith('bundles')))
+                                                  for x in v.values())):
+            raise GateError('ORIGINAL_EVIDENCE_INVALID', f'manifest {k} is not a map of sha256 values')
+    return m
+
+
+def typed_expectations(m):
+    """The manifest's expectations and inventory in the shape validate_evidence needs, or a classified rejection."""
+    e, inv = m.get('expectations'), m.get('inventory')
+    want = {'nonce': lambda v: type(v) is str and NONCE_RE.match(v), 'child_pid': lambda v: is_count(v) and v > 0,
+            'gate_pid': lambda v: is_count(v) and v > 0, 'exe_realpath': lambda v: type(v) is str and v,
+            'exe_sha256': lambda v: type(v) is str and SHA256_RE.match(v), 'exit_code': lambda v: v is None or is_int(v),
+            'timed_out': lambda v: type(v) is bool, 'timeout_s': lambda v: is_count(v) and v > 0,
+            'limits': lambda v: isinstance(v, dict) and set(v) == {'max_record_bytes', 'max_results_bytes', 'max_stdout_bytes'}
+            and all(is_count(x) and x > 0 for x in v.values())}
+    if not isinstance(e, dict) or not isinstance(inv, dict):
+        raise GateError('ORIGINAL_EVIDENCE_INVALID', 'the manifest records no execution expectations/inventory')
+    bad = sorted(k for k, ok in want.items() if k not in e or not ok(e[k]))
+    lists = {k: inv.get(k) for k in ('registered', 'required', 'conditional')}
+    pairs = {k: {tuple(x) for x in v if isinstance(x, list) and len(x) == 2 and all(type(s) is str and IDENT.match(s) for s in x)}
+             for k, v in lists.items() if isinstance(v, list)}
+    bad += sorted(f'inventory.{k}' for k, v in lists.items() if k not in pairs or len(pairs[k]) != len(v))
+    if not bad and (pairs['required'] & pairs['conditional'] or pairs['required'] | pairs['conditional'] != pairs['registered']):
+        bad = ['inventory: required and conditional must partition registered']
+    if bad:
+        raise GateError('ORIGINAL_EVIDENCE_INVALID', f'unusable manifest fields {bad[:12]}')
+    return dict(e, **lists)
+
+
+def check_reason_record(name, doc, findings):
+    rs = doc.get('reasons')
+    if not isinstance(rs, dict):
+        add(findings, 'REASON_RECORD_INVALID', f'{name}: reasons is {type(rs).__name__}')
+        return
+    for code in unknown_codes(rs):
+        add(findings, 'UNKNOWN_REASON_CODE', f'{name}: {code}')
+    for code, r in sorted(rs.items()):
+        if not (isinstance(r, dict) and set(r) == {'state', 'details'} and r['state'] == REASON_STATE.get(code, 'INVALID')
+                and isinstance(r['details'], list) and r['details'] and all(type(d) is str for d in r['details'])):
+            add(findings, 'REASON_RECORD_INVALID', f'{name}: {code}')
+    if doc.get('execution_verdict') != verdict_of(rs):
+        add(findings, 'VERDICT_RECORD_INCONSISTENT', f'{name}: execution_verdict={doc.get("execution_verdict")!r}, '
+                                                     f'its reasons imply {verdict_of(rs)}')
+
+
+def check_record_pair(og, om, findings):
+    """GATE.json against run-manifest.json, and each against itself."""
+    executed = om.get('executed') is True
+    nc, mode = om.get('run_class') == 'negative-control', om.get('trust_mode')
+    if om.get('run_class') not in ('formal', 'negative-control') or mode not in TRUST_MODES or (not nc and om.get('nc_options') != {}):
+        add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'run_class={om.get("run_class")!r} trust_mode={mode!r} nc_options={om.get("nc_options")!r}')
+    ident, e, inv = ({} if not isinstance(d, dict) else d for d in (og.get('identity'), om.get('expectations'), om.get('inventory')))
+    for name, doc, keys in (('GATE.json', og, GATE_KEYS | NC_GATE_KEYS if nc else GATE_KEYS), ('run-manifest.json', om, MANIFEST_KEYS),
+                            ('GATE.json identity', ident, set(IDENTITY_KEYS)), ('manifest expectations', e, EXPECTATION_KEYS),
+                            ('manifest inventory', inv, INVENTORY_KEYS)):
+        if executed and set(doc) != keys:
+            add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{name}: missing keys {sorted(keys - set(doc))[:8]}, '
+                                                       f'unexpected keys {sorted(set(doc) - keys)[:8]}')
+    for name, doc in (('GATE.json', og), ('run-manifest.json', om)):
+        check_reason_record(name, doc, findings)
+    want = 'NOT_ACCEPTANCE' if nc else acceptance_for(mode, og.get('execution_verdict')) if mode in TRUST_MODES else 'INVALID'
+    if og.get('acceptance_verdict') != want:
+        add(findings, 'VERDICT_RECORD_INCONSISTENT', f'GATE.json: acceptance_verdict={og.get("acceptance_verdict")!r}, expected {want!r}')
+    pairs = [(k, og.get(k), om.get(k)) for k in SHARED_KEYS] + [(f'identity.{k}', ident.get(k), om.get(k)) for k in IDENTITY_KEYS]
+    if executed:
+        bins = om.get('binaries_pre') if isinstance(om.get('binaries_pre'), dict) else {}
+        pairs += [(f'manifest expectations.{k}', e.get(k), om.get(k)) for k in
+                  ('nonce', 'child_pid', 'gate_pid', 'exit_code', 'timed_out', 'timeout_s', 'leftover_group_processes')]
+        pairs += [('manifest expectations.exe_realpath', e.get('exe_realpath'), om.get('executable')),
+                  ('manifest expectations.exe_sha256', e.get('exe_sha256'), bins.get(os.path.basename(str(om.get('executable')))))]
+    for k, x, y in pairs:
+        if canon(x) != canon(y):
+            add(findings, 'ORIGINAL_RECORDS_DISAGREE', k)
+    if om.get('candidate_scope') != candidate_scope(om, om['reasons'] if isinstance(om.get('reasons'), dict) else {}):
+        add(findings, 'ORIGINAL_RECORDS_DISAGREE', 'candidate_scope does not follow from the recorded facts')
+
+
+def inspect_run(raw, substituted, findings):
+    """raw: {file name: bytes or None}, each read once. Returns (GATE.json, manifest, re-derived reasons, stats)."""
+    docs = {}
+    for name in ('GATE.json', 'run-manifest.json'):
+        try:
+            if raw[name] is None:
+                raise GateError('ORIGINAL_EVIDENCE_INVALID', 'missing')
+            docs[name] = strict_loads(raw[name])
+            if not isinstance(docs[name], dict):
+                raise GateError('ORIGINAL_EVIDENCE_INVALID', 'not a JSON object')
+        except GateError as e:
+            add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{name}: {e}')
+            docs[name] = {}
+    og, om = docs['GATE.json'], docs['run-manifest.json']
+    if not og or not om:
+        return og, om, {}, {}
+    supported = True
+    for name, doc, want in (('GATE.json', og, GATE_SCHEMA), ('run-manifest.json', om, MANIFEST_SCHEMA)):
+        got = doc.get('schema')
+        if 'schema' in doc and type(got) is not str:
+            add(findings, 'RECORD_SCHEMA_MALFORMED', f'{name}: schema={got!r}')
+        elif got != want or doc.get('gate_version') != GATE_VERSION:
+            add(findings, 'RECORD_SCHEMA_UNSUPPORTED', f'{name}: schema={got!r} gate_version={doc.get("gate_version")!r}; '
+                                                       f'this gate inspects {want} from {GATE_VERSION}')
+        supported = supported and got == want and doc.get('gate_version') == GATE_VERSION
+    if og.get('manifest_sha256') != sha256_bytes(raw['run-manifest.json']):
+        add(findings, 'EVIDENCE_HASH_MISMATCH', 'run-manifest.json differs from the hash recorded in GATE.json')
+    if supported:
+        check_record_pair(og, om, findings)
+    if om.get('executed') is not True:
+        add(findings, 'NO_EXECUTION_EVIDENCE', f'the manifest records executed={om.get("executed")!r}; nothing to inspect')
+        return og, om, {}, {}
+    if type(om.get('leftover_group_processes')) is not bool:
+        legacy = om.get('leftover_session_processes', '<absent>')
+        add(findings, 'CONTAINMENT_UNVERIFIED', f'manifest leftover_group_processes={om.get("leftover_group_processes", "<absent>")!r}; '
+                                                f'legacy leftover_session_processes={legacy!r} is not a substitute')
+    for name, doc in (('GATE.json', og), ('run-manifest.json', om)):
+        ev = doc.get('evidence')
+        if supported and not (isinstance(ev, dict) and set(ev) == set(MANDATORY_EVIDENCE)
+                              and all(v is None or (type(v) is str and SHA256_RE.match(v)) for v in ev.values())):
+            add(findings, 'EVIDENCE_INVENTORY_INVALID', f'{name}: evidence={canon(ev)[:200]}')
+        for n in MANDATORY_EVIDENCE:
+            if n not in substituted and isinstance(ev, dict) and (n in ev or supported) \
+                    and ev.get(n) != (None if raw[n] is None else sha256_bytes(raw[n])):
+                add(findings, 'EVIDENCE_HASH_MISMATCH', f'{n} differs from the hash recorded in {name}')
+    for n in MANDATORY_EVIDENCE:
+        if raw[n] is None:
+            add(findings, 'EVIDENCE_MISSING', n)
+    derived, stats, rep = {}, {}, om.get('exe_report')
+
+    def replay(reported):  # compare strings only: this host's filesystem can neither hide nor invent a difference
+        if not (isinstance(rep, dict) and set(rep) == {'reported', 'resolved'}):
+            return None
+        return rep['resolved'] if rep['reported'] == reported else reported
+
+    try:
+        exp = typed_expectations(om)
+        if supported:
+            check_drift(typed_identities(om), derived)
+        stats = validate_evidence(raw['results.jsonl'], raw['stdout.txt'], exp, derived, replay)
+    except GateError as e:
+        add(findings, e.code, e.detail)
+    if supported and stats:
+        recorded = om['reasons'] if isinstance(om.get('reasons'), dict) else {}
+        if canon(sorted(derived)) != canon(om.get('rederivable_reasons')) or not set(derived) <= set(recorded):
+            add(findings, 'REASONS_NOT_REPRODUCED', f're-derived {sorted(derived)}, recorded as re-derivable '
+                                                    f'{canon(om.get("rederivable_reasons"))[:300]}, '
+                                                    f'not recorded at all {sorted(set(derived) - set(recorded))}')
+        for k, v in list(recorded_stats(stats).items()) + [('exe_report', stats.get('exe_report'))]:
+            if canon(v) != canon(rep if k == 'exe_report' else og.get(k)):
+                add(findings, 'REASONS_NOT_REPRODUCED', f'{k} does not follow from the evidence')
+    return og, om, derived, stats
 
 
 def cmd_revalidate(a):
+    """Diagnostic only: no outcome of this command is acceptance, and none of its exit statuses is 0."""
     os.makedirs(a.out)
-    reasons, stats = {}, {}
-    g_path, m_path = os.path.join(a.run_dir, 'GATE.json'), os.path.join(a.run_dir, 'run-manifest.json')
-    # V-G5: every file is read exactly once; the bytes that are hash-checked are the bytes that are re-validated
-    try:
-        with open(g_path, 'rb') as f:
-            g_raw = f.read()
-        with open(m_path, 'rb') as f:
-            m_raw = f.read()
-        og, om = strict_loads(g_raw), strict_loads(m_raw)
-        if not isinstance(og, dict) or not isinstance(om, dict):
-            raise GateError('ORIGINAL_EVIDENCE_INVALID', 'GATE.json / run-manifest.json must be JSON objects')
-        if og.get('manifest_sha256') != sha256_bytes(m_raw):
-            add(reasons, 'EVIDENCE_HASH_MISMATCH', 'run-manifest.json differs from the hash recorded in GATE.json')
-    except (OSError, GateError) as e:
-        add(reasons, 'ORIGINAL_EVIDENCE_INVALID', f'{type(e).__name__}: {e}')
-        og, om = {}, {}
-    research = bool(a.research_control)
-    res_p = a.results if research and a.results else os.path.join(a.run_dir, 'results.jsonl')
-    out_p = a.stdout if research and a.stdout else os.path.join(a.run_dir, 'stdout.txt')
-    ev_raw = {}
-    for name, p in (('results.jsonl', res_p), ('stdout.txt', out_p),
-                    ('stderr.txt', os.path.join(a.run_dir, 'stderr.txt'))):
+    findings, derived, stats, og, om = {}, {}, {}, {}, {}
+    substituted = {n: p for n, p in (('results.jsonl', a.results), ('stdout.txt', a.stdout)) if a.research_control and p}
+    raw = {}
+    for n in ('GATE.json', 'run-manifest.json') + MANDATORY_EVIDENCE:  # each input is read exactly once, here
         try:
-            ev_raw[name] = read_or_none(p)
+            raw[n] = read_or_none(substituted.get(n, os.path.join(a.run_dir, n)))
         except OSError as e:
-            add(reasons, 'ORIGINAL_EVIDENCE_INVALID', f'{name}: {type(e).__name__}: {e}')
-            ev_raw[name] = None
-    ev_rec = og.get('evidence')
-    if not research and og:
-        if not isinstance(ev_rec, dict):
-            add(reasons, 'ORIGINAL_EVIDENCE_INVALID', 'original GATE.json records no evidence hashes')
-            ev_rec = {}
-        for name, raw in ev_raw.items():
-            recorded = ev_rec.get(name)
-            if recorded is None and raw is not None:
-                add(reasons, 'EVIDENCE_HASH_MISMATCH', f'{name} exists but was not recorded by the original run')
-            elif recorded is not None and (raw is None or sha256_bytes(raw) != recorded):
-                add(reasons, 'EVIDENCE_HASH_MISMATCH', f'{name} differs from the original record')
-    # the two original records must agree with each other before either is trusted for anything
-    for k in ('run_class', 'trust_mode', 'label'):
-        if og and om and og.get(k) != om.get(k):
-            add(reasons, 'ORIGINAL_EVIDENCE_INVALID', f'GATE.json and run-manifest.json disagree on {k}')
-    if om and om.get('trust_mode') not in ('base-controlled', 'bootstrap', 'trusted-ref'):
-        add(reasons, 'ORIGINAL_EVIDENCE_INVALID', f'unknown original trust mode {om.get("trust_mode")!r}')
-    exp_raw, inv = om.get('expectations'), om.get('inventory')
-    if (not isinstance(exp_raw, dict) or not exp_raw or not isinstance(inv, dict)
-            or not all(isinstance(inv.get(k), list) for k in ('registered', 'required', 'conditional'))):
-        add(reasons, 'ORIGINAL_EVIDENCE_INVALID', 'original run recorded no usable execution expectations/inventory')
-    else:
-        exp = dict(exp_raw)
-        exp.update({k: inv[k] for k in ('registered', 'required', 'conditional')})
-        try:
-            stats = validate_evidence(ev_raw['results.jsonl'], ev_raw['stdout.txt'], exp, reasons)
-        except Exception:
-            add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
-    for c in unknown_codes(reasons):
-        add(reasons, 'UNKNOWN_REASON_CODE', c)
-    rv = verdict_of(reasons)
-    # the original verdict is the worse of what was recorded and what its own recorded reason codes imply
-    rec_ev, rec_reasons = og.get('execution_verdict'), og.get('reasons')
-    orig_ev = rec_ev if isinstance(rec_ev, str) and rec_ev in SEVERITY else 'INVALID'
-    if isinstance(rec_reasons, dict):
-        orig_ev = worst(orig_ev, verdict_of(rec_reasons))
-    else:
-        orig_ev = 'INVALID'
-    orig_class = om.get('run_class')
-    if research or orig_class == 'negative-control':
-        final = 'NOT_ACCEPTANCE'  # research copies and negative controls are never acceptance evidence
-    elif orig_class == 'formal':
-        final = acceptance_for(om.get('trust_mode'), worst(orig_ev, rv))
-    else:
-        final = 'INVALID'  # the original run's class cannot be established
-    out = {'gate_version': GATE_VERSION, 'run_class': 'research-revalidation' if research else 'revalidation',
-           'revalidated_run_dir': os.path.realpath(a.run_dir), 'original_run_class': orig_class,
-           'original_execution_verdict': orig_ev, 'original_acceptance_verdict': og.get('acceptance_verdict'),
-           'original_reasons': og.get('reasons'), 'revalidation_verdict': rv, 'final_acceptance_verdict': final,
-           'revalidation_scope': {
-               'rechecked': ['ledger record schema/types/duplicate keys/sequence/terminal uniqueness (V-G1, V-G2)',
-                             'stdout summary uniqueness and cross-channel agreement (V-G2)',
-                             'start-record identity against the ORIGINALLY recorded pid/ppid/executable/hash (V-G3)',
-                             'required/conditional accounting against the ORIGINALLY recorded inventory (§4.4)'],
-               'not_rechecked': ['pre-build scope checks (V-G10)', 'clean build and build inputs (V-G7)',
-                                 'binary and resource identity at execution time (V-G6) — original record only',
-                                 'that the recorded child pid was really observed (V-G3) — original record only',
-                                 'binary/source test discovery (V-G9) — original record only'],
-               'evidence_inputs': {'results': os.path.realpath(res_p), 'stdout': os.path.realpath(out_p),
-                                   'research_copies': research}},
-           'reasons': {k: {'state': REASON_STATE.get(k, 'INVALID'), 'details': d} for k, d in sorted(reasons.items())},
-           'counts': {k: stats.get(k) for k in ('required', 'required_pass', 'required_fail', 'required_skip',
-                                                'required_vacuous', 'required_missing', 'conditional_skipped')},
-           'written_at': now()}
+            add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{n}: {type(e).__name__}: {e}')
+            raw[n] = None
+    try:
+        og, om, derived, stats = inspect_run(raw, substituted, findings)
+    except Exception:
+        add(findings, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
+    outcome = {'PASS': 'CONSISTENT', 'INCOMPLETE': 'NOT_ESTABLISHED'}.get(verdict_of(findings), 'INCONSISTENT')
+    original = og.get('execution_verdict')
+    out = {'schema': INSPECTION_SCHEMA, 'gate_version': GATE_VERSION, 'written_at': now(),
+           'run_class': 'research-inspection' if a.research_control else 'diagnostic-inspection',
+           'acceptance_verdict': 'NOT_ACCEPTANCE', 'diagnostic_outcome': outcome, 'findings': render(findings),
+           'original': {k: og.get(k) for k in SHARED_KEYS + ('acceptance_verdict',)},
+           'rederived': dict(recorded_stats(stats), execution_verdict=verdict_of(derived) if stats else None, reasons=render(derived)),
+           'inspected_run_dir': os.path.realpath(a.run_dir), 'substituted_inputs': sorted(substituted),
+           'inspecting_gate_sha256': sha256_file(os.path.realpath(__file__)),
+           'inputs_sha256': {n: None if b is None else sha256_bytes(b) for n, b in raw.items()},
+           'inspection_scope': {
+               'checked': ['one supported schema and gate version in both records; exact key sets',
+                           'GATE.json against run-manifest.json: identities, reasons, verdicts, evidence hashes (V-G3, V-G5)',
+                           'evidence bytes against both recorded hash inventories; all mandatory files present (V-G5)',
+                           'ledger and stdout validity, cross-channel agreement, accounting (V-G1, V-G2, §4.4)',
+                           'containment, timeout, binary drift and resource drift, re-derived from the manifest (V-G5, V-G6)',
+                           'start-record identity against the recorded pid/ppid/executable, compared as strings (V-G3)'],
+               'not_checked': ['who wrote these files: every hash comes from this directory (no trust anchor)',
+                               'pre-build scope, clean build, build inputs, test discovery (V-G7, V-G9, V-G10): recorded claims only',
+                               'that the recorded pid, exit status and binary hashes were really observed',
+                               'build.log and per-test.json']}}
     write_json_x(os.path.join(a.out, 'REVALIDATION.json'), out)
-    print(f'AIPET_GATE run_class={out["run_class"]} original_execution={orig_ev} revalidation={rv} '
-          f'final_acceptance={final} reasons={ {k: len(d) for k, d in reasons.items()} }')
-    return exit_status(final)
+    print(f'AIPET_GATE run_class={out["run_class"]} diagnostic={outcome} original_execution={original} '
+          f'acceptance=NOT_ACCEPTANCE findings={ {k: len(d) for k, d in sorted(findings.items())} }')
+    clean = outcome == 'CONSISTENT' and not a.research_control and om.get('run_class') == 'formal' and original == 'PASS'
+    return EXIT_RECORD_CONSISTENT if clean else EXIT_NOT_ACCEPTED
 
 
 def main(argv=None):
@@ -1265,7 +1439,7 @@ def main(argv=None):
         r.add_argument('--base-tree', required=True)
         r.add_argument('--base-label', default='')
         r.add_argument('--policy', required=True)
-        r.add_argument('--trust-mode', required=True, choices=('base-controlled', 'bootstrap', 'trusted-ref'))
+        r.add_argument('--trust-mode', required=True, choices=TRUST_MODES)
         r.add_argument('--builder', default='swift', choices=('swift', 'swiftpm-wrapper'))
         r.add_argument('--out', required=True)
         r.add_argument('--work', required=True)

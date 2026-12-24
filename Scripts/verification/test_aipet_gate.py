@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Validator-level controls for aipet_gate (stdlib unittest). Run: python3 -I Scripts/verification/test_aipet_gate.py
 
-These are synthetic-record controls: they prove the gate's classification of malformed, contradictory or
-forged-looking evidence (V-G1..V-G5, V-G9..V-G11). They do not execute Swift (the scope tests drive the pipeline with
-stand-in shell commands). Executable controls against the real test binary (substituted binary, nonce override,
-resource drift, identity change, scope rejection, mutation kills) are run separately with `aipet_gate.py nc-run` and
-recorded outside this file.
+These are synthetic controls: they prove the gate's classification of malformed, contradictory or forged-looking
+evidence (V-G1..V-G5, V-G9..V-G11). They do not execute Swift: the scope and inspection tests drive the real pipeline
+with stand-in build commands and a stand-in test binary. Executable controls against the real test binary
+(substituted binary, nonce override, resource drift, identity change, scope rejection, mutation kills) are run
+separately with `aipet_gate.py nc-run` and recorded outside this file.
 """
 import importlib.util
 import json
@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -72,7 +73,7 @@ def seal(lines):
 
 def exp(exit_code, **over):
     e = {'nonce': NONCE, 'child_pid': 4242, 'gate_pid': 777, 'exe_realpath': os.path.realpath(EXE), 'exe_sha256': EXE_SHA,
-         'exit_code': exit_code, 'timed_out': False, 'timeout_s': 60, 'limits': LIMITS,
+         'exit_code': exit_code, 'timed_out': False, 'timeout_s': 60, 'limits': LIMITS, 'leftover_group_processes': False,
          'registered': [['SuiteA', 'testOne'], ['SuiteA', 'testTwo'], ['SuiteB', 'testCond']],
          'required': [['SuiteA', 'testOne'], ['SuiteA', 'testTwo']], 'conditional': [['SuiteB', 'testCond']]}
     e.update(over)
@@ -376,15 +377,16 @@ class Classification(unittest.TestCase):
     def test_every_emitted_code_is_classified(self):
         with open(os.path.join(HERE, 'aipet_gate.py'), encoding='utf-8') as f:
             src = f.read()
-        codes = set(re.findall(r"(?:add\(\w+, |GateError\()'([A-Z][A-Z0-9_]+)'", src))
+        codes = set(re.findall(r"(?:add\(\w+, |GateError\(|\.append\(\(|return \[\()'([A-Z][A-Z0-9_]+)'", src))
         codes |= set(re.findall(r"'([A-Z][A-Z0-9_]+)' if ", src)) | set(re.findall(r" else '([A-Z][A-Z0-9_]+)'", src))
         verdict_names = set(G.SEVERITY) | {'INFO', 'NOT_REJECTED', 'MECHANISM_NOT_DEMONSTRATED', 'REJECTED_AS_EXPECTED',
-                                           'OWNER_ACCEPTANCE_REQUIRED', 'NOT_ACCEPTANCE'}
+                                           'OWNER_ACCEPTANCE_REQUIRED', 'NOT_ACCEPTANCE', 'ACCEPTED', 'UNDETERMINED',
+                                           'REJECTED_BEFORE_BUILD', 'REJECTED_BEFORE_EXECUTION', 'REJECTED_AFTER_EXECUTION'}
         self.assertEqual(verdict_names & set(G.REASON_STATE), set())  # no reason code shadows a verdict name
         codes -= verdict_names
         self.assertGreater(len(codes), 50)  # the scan must actually find the emitted codes
         self.assertEqual(sorted(codes - set(G.REASON_STATE)), [])
-        self.assertEqual(sorted(G.STOP_BEFORE_BUILD - set(G.REASON_STATE)), [])
+        self.assertEqual(sorted((G.STOP_BEFORE_BUILD | G.INFRASTRUCTURE) - set(G.REASON_STATE)), [])
 
     def test_states_and_order(self):
         self.assertEqual(G.verdict_of({}), 'PASS')
@@ -506,187 +508,425 @@ class Policy(unittest.TestCase):
             shutil.rmtree(d)
 
 
-class Revalidation(unittest.TestCase):
-    """V-G5: revalidation never erases an original non-PASS and research copies never become acceptance."""
+# The stand-in test binary: writes the ledger and stdout the way TestHarness.swift does. Like Foundation's
+# resolvingSymlinksInPath, it reports /private/tmp/x as /tmp/x. MODE is replaced per test.
+STAND_IN = """#!%s -I
+import hashlib, json, os, subprocess, sys
+mode, exe, seq = 'MODE', sys.argv[0], 0
+with open(exe, 'rb') as f:
+    digest = hashlib.sha256(f.read()).hexdigest()
+with open(os.environ['AIPET_TEST_RESULTS'], 'x') as ledger:
+    def emit(**o):
+        global seq
+        ledger.write(json.dumps(dict(o, v=2, nonce=os.environ['AIPET_TEST_NONCE'], seq=seq), sort_keys=True) + '\\n')
+        seq += 1
+    failures = 1 if mode == 'fail' else 0
+    emit(kind='start', pid=os.getpid(), ppid=os.getppid(), exe=exe[8:] if exe.startswith('/private/') else exe,
+         exe_sha256=digest, bench_env=False)
+    emit(kind='begin', suite='SuiteA', test='testOne')
+    emit(kind='result', suite='SuiteA', test='testOne', status='fail' if failures else 'pass', assertions=1, failures=failures)
+    emit(kind='end', tests=1, assertions=1, failures=failures, verdict='FAIL' if failures else 'PASS')
+if mode == 'mutate-tree':
+    with open('T/SuiteA.swift', 'a') as f:
+        f.write('// edited by the running test\\n')
+if mode == 'leftover':
+    subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+sys.stderr.write('stand-in stderr\\n')
+sys.stdout.buffer.write(('▸ SuiteA\\n' + ('  ✗ testOne — boom  (X.swift:1)\\n' if failures else '  ✓ testOne\\n') + '─' * 48 + '\\n' +
+                         ('FAIL — 1 failure(s) across 1 assertions\\n' if failures else 'PASS — 1 assertions\\n')).encode())
+sys.exit(failures)
+""" % sys.executable
 
-    def make_original(self, d, original_reasons, run_class='formal', trust_mode='base-controlled', m_over=None,
-                      g_over=None, **exp_over):
-        l, o, x = make_run()
-        os.makedirs(d)
-        with open(os.path.join(d, 'results.jsonl'), 'w') as f:
-            f.write('\n'.join(seal(l)) + '\n')
-        with open(os.path.join(d, 'stdout.txt'), 'w') as f:
-            f.write('\n'.join(o) + '\n')
-        e = exp(x, **exp_over)
-        m = {'run_class': run_class, 'trust_mode': trust_mode, 'label': 'synthetic',
-             'expectations': {k: v for k, v in e.items() if k not in ('registered', 'required', 'conditional')},
-             'inventory': {k: e[k] for k in ('registered', 'required', 'conditional')}}
-        m.update(m_over or {})
-        G.write_json_x(os.path.join(d, 'run-manifest.json'), m)
-        g = {'run_class': run_class, 'trust_mode': trust_mode, 'label': 'synthetic',
-             'execution_verdict': G.verdict_of(original_reasons), 'acceptance_verdict': 'x',
-             'reasons': {k: {'state': G.REASON_STATE[k], 'details': v} for k, v in original_reasons.items()},
-             'manifest_sha256': G.sha256_file(os.path.join(d, 'run-manifest.json')),
-             'evidence': {n: G.sha256_file(os.path.join(d, n)) for n in ('results.jsonl', 'stdout.txt')}}
-        g.update(g_over or {})
-        G.write_json_x(os.path.join(d, 'GATE.json'), g)
 
-    def reval(self, d, *extra):
-        out = d + '-reval-' + str(len(os.listdir(os.path.dirname(d))))
-        rc = G.main(['revalidate', '--run-dir', d, '--out', out] + list(extra))
-        with open(os.path.join(out, 'REVALIDATION.json')) as f:
-            return rc, json.load(f)
+class Hermetic(unittest.TestCase):
+    """A base tree, a candidate git checkout and stand-ins for the toolchain; everything else is the real pipeline."""
+
+    MAIN = 'let a = SuiteA()\nrunSuite("SuiteA", [\n    ("testOne", a.testOne),\n])\n'
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.env = {'PATH': G.SAFE_PATH, 'HOME': self.tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'LANG': 'C',
+                    'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@invalid', 'GIT_COMMITTER_NAME': 't',
+                    'GIT_COMMITTER_EMAIL': 't@invalid'}
+        self.base, self.cand = os.path.join(self.tmp, 'base'), os.path.join(self.tmp, 'cand')
+        with open(os.path.join(HERE, 'aipet_gate.py'), 'rb') as f:
+            gate = f.read()
+        policy = {'schema': G.POLICY_SCHEMA, 'record_version': G.RECORD_VERSION, 'test_main': 'T/main.swift',
+                  'test_sources': 'T', 'test_module': 'T', 'test_product': 'tbin', 'aux_products': [],
+                  'runtime_bundles': [{'bundle': 'T.bundle', 'subdir': '', 'source': 'T/Res'}],
+                  'build_inputs': ['Package.swift'],
+                  'protected_paths': ['Scripts/verification/policy.json', 'T/Harness.swift'], 'conditional': [],
+                  'timeout_seconds': 60, 'limits': LIMITS}
+        for root in (self.base, self.cand):
+            for rel, data in (('Scripts/verification/aipet_gate.py', gate),
+                              ('Scripts/verification/policy.json', json.dumps(policy, indent=1).encode()),
+                              ('Package.swift', b'// package\n'), ('T/main.swift', self.MAIN.encode()),
+                              ('T/Harness.swift', b'// harness\n'), ('T/Res/data.json', b'{}\n'),
+                              ('T/SuiteA.swift', b'final class SuiteA { func testOne() {} }\n'),
+                              ('.gitignore', b'.build/\n')):
+                self.write(root, rel, data)
+        self.saved = {n: getattr(G, n) for n in ('resolve_tools', 'toolchain_identity', 'builder_cmd', 'binary_tests', 'git')}
+        G.resolve_tools = lambda env: {'swift-demangle': '/usr/bin/true', 'nm': '/usr/bin/true'}
+        G.toolchain_identity = lambda env: {}
+        G.builder_cmd = lambda builder, extra: self.fail('this candidate must not be built')
 
     def tearDown(self):
+        for n, f in self.saved.items():
+            setattr(G, n, f)
         shutil.rmtree(self.tmp)
 
-    def test_clean_original_revalidates(self):
-        d = os.path.join(self.tmp, 'ok')
-        self.make_original(d, {'CONDITIONAL_SKIPPED': ['SuiteB.testCond']})
-        rc, rv = self.reval(d)
-        self.assertEqual((rc, rv['revalidation_verdict'], rv['final_acceptance_verdict']), (0, 'PASS', 'PASS'))
-        self.assertIn('not_rechecked', rv['revalidation_scope'])
+    def write(self, root, rel, data):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f:
+            f.write(data)
 
-    def test_original_invalid_is_preserved(self):
-        d = os.path.join(self.tmp, 'inv')
-        self.make_original(d, {'BINARY_CHANGED_DURING_RUN': ['x']})
-        rc, rv = self.reval(d)
-        self.assertEqual(rv['revalidation_verdict'], 'PASS')
-        self.assertEqual(rv['final_acceptance_verdict'], 'INVALID')
-        self.assertIn('BINARY_CHANGED_DURING_RUN', rv['original_reasons'])
-        self.assertEqual(rc, 1)
+    def commit(self):
+        for c in (['git', 'init', '-q'], ['git', 'add', '-A'],
+                  ['git', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'candidate']):
+            subprocess.run(c, cwd=self.cand, env=self.env, check=True, capture_output=True)
 
-    def test_original_timeout_is_preserved(self):
-        d = os.path.join(self.tmp, 'to')
-        self.make_original(d, {'TIMEOUT': ['x']}, timed_out=True)
-        rc, rv = self.reval(d)
-        self.assertNotEqual(rv['revalidation_verdict'], 'PASS')
-        self.assertEqual(rv['final_acceptance_verdict'], 'INCOMPLETE')
+    def fake_build(self, mode='pass', tests=('SuiteA.testOne',), script='true'):
+        """Stand-in build: places the stand-in test binary and its resource bundle. script runs first."""
+        tbin = os.path.join(self.tmp, 'tbin')
+        with open(tbin, 'w', encoding='utf-8') as f:
+            f.write(STAND_IN.replace("'MODE'", repr(mode)))
+        os.chmod(tbin, 0o755)
+        bin_dir = os.path.join(self.cand, '.build', 'debug')
+        G.builder_cmd = lambda builder, extra: (['/bin/echo', bin_dir] if extra == ['--show-bin-path'] else [
+            '/bin/sh', '-ec', f'{script}; /bin/mkdir -p "{bin_dir}"; /bin/cp "{tbin}" "{bin_dir}/tbin"; '
+                              f'/bin/cp -R "{self.cand}/T/Res" "{bin_dir}/T.bundle"'])
+        G.binary_tests = lambda binary, tools, module, env: set(tests)
 
-    def test_tampered_evidence_detected(self):
-        d = os.path.join(self.tmp, 'tamper')
-        self.make_original(d, {})
-        with open(os.path.join(d, 'stdout.txt'), 'a') as f:
-            f.write('\n')
-        rc, rv = self.reval(d)
-        self.assertIn('EVIDENCE_HASH_MISMATCH', rv['reasons'])
-        self.assertEqual(rv['final_acceptance_verdict'], 'INVALID')
+    def run_gate(self, name='out', sub='run', *extra):
+        """The real CLI path; returns (exit status, GATE.json, run-manifest.json, output directory)."""
+        out = os.path.join(self.tmp, name)
+        rc = G.main([sub, '--candidate', self.cand, '--base-tree', self.base, '--trust-mode', 'base-controlled',
+                     '--policy', os.path.join(self.base, 'Scripts/verification/policy.json'), '--label', 't',
+                     '--out', out, '--work', os.path.join(self.tmp, name + '-work')] + list(extra))
+        docs = []
+        for n in ('GATE.json', 'run-manifest.json'):
+            with open(os.path.join(out, n), encoding='utf-8') as f:
+                docs.append(json.load(f))
+        return rc, docs[0], docs[1], out
 
-    def test_research_copies_never_accept(self):
-        d = os.path.join(self.tmp, 'research')
-        self.make_original(d, {})
-        rc, rv = self.reval(d, '--research-control', '--results', os.path.join(d, 'results.jsonl'))
-        self.assertEqual(rv['revalidation_verdict'], 'PASS')
-        self.assertEqual(rv['final_acceptance_verdict'], 'NOT_ACCEPTANCE')
-        self.assertEqual(rc, 1)
 
-    def test_nc_original_never_accepts(self):
-        d = os.path.join(self.tmp, 'nc')
-        self.make_original(d, {}, run_class='negative-control')
-        rc, rv = self.reval(d)
-        self.assertEqual(rv['final_acceptance_verdict'], 'NOT_ACCEPTANCE')
+class Inspection(Hermetic):
+    """V-G5: `revalidate` is a diagnostic. It never accepts, never exits 0, and names the exact inconsistency it found.
+    Every case starts from a record that the real `run` path wrote."""
 
-    def test_bootstrap_original_needs_owner(self):
-        d = os.path.join(self.tmp, 'boot')
-        self.make_original(d, {'BOOTSTRAP_SELF_INTRODUCED_GATE': ['x']}, trust_mode='bootstrap')
-        rc, rv = self.reval(d)
-        self.assertEqual(rv['final_acceptance_verdict'], 'OWNER_ACCEPTANCE_REQUIRED')
+    def record(self, mode='pass', sub='run', *extra):
+        self.commit()
+        self.fake_build(mode)
+        self.rc, self.g, self.m, self.dir = self.run_gate('rec', sub, *extra)
 
-    def test_malformed_original_records_are_classified_not_crashes(self):
-        cases = {
-            'inv-type': dict(m_over={'inventory': {'registered': 5, 'required': [], 'conditional': []}}),
-            'exp-type': dict(m_over={'expectations': ['x']}),
-            'mode-mismatch': dict(g_over={'trust_mode': 'bootstrap'}),
-            'mode-unknown': dict(trust_mode='weird'),
-            'no-evidence': dict(g_over={'evidence': None}),
-            'verdict-type': dict(g_over={'execution_verdict': ['PASS']}),
-        }
-        for name, kw in cases.items():
-            d = os.path.join(self.tmp, name)
-            self.make_original(d, {}, **kw)
-            rc, rv = self.reval(d)
-            self.assertIn(rv['final_acceptance_verdict'], ('INVALID',), name)
-            self.assertEqual(rc, 1, name)
-            self.assertNotIn('GATE_INTERNAL_ERROR', rv['reasons'], name)
-        d = os.path.join(self.tmp, 'non-object')
-        self.make_original(d, {})
-        with open(os.path.join(d, 'GATE.json'), 'w') as f:
-            f.write('[1]')
-        rc, rv = self.reval(d)
-        self.assertIn('ORIGINAL_EVIDENCE_INVALID', rv['reasons'])
-        self.assertEqual(rv['final_acceptance_verdict'], 'INVALID')
+    def inspect(self, edit=None, files=None, rehash=True, raw=None, args=()):
+        """Copies the record, lets edit(g, m) change both documents in place, rewrites them, and inspects the copy."""
+        self.n = getattr(self, 'n', 0) + 1
+        d = os.path.join(self.tmp, f'copy{self.n}')
+        shutil.copytree(self.dir, d)
+        g, m = json.loads(json.dumps(self.g)), json.loads(json.dumps(self.m))
+        for name, data in (files or {}).items():
+            if data is None:
+                os.remove(os.path.join(d, name))
+            else:
+                with open(os.path.join(d, name), 'wb') as f:
+                    f.write(data)
+        if edit:
+            edit(g, m)
+            self.save(os.path.join(d, 'run-manifest.json'), m)
+            if rehash:
+                g['manifest_sha256'] = G.sha256_file(os.path.join(d, 'run-manifest.json'))
+            self.save(os.path.join(d, 'GATE.json'), g)
+        for name, change in (raw or {}).items():  # byte-level edits a JSON writer cannot produce
+            with open(os.path.join(d, name), encoding='utf-8') as f:
+                text = f.read()
+            with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
+                f.write(change(text))
+        out = os.path.join(self.tmp, f'inspect{self.n}')
+        rc = G.main(['revalidate', '--run-dir', d, '--out', out] + list(args))
+        with open(os.path.join(out, 'REVALIDATION.json'), encoding='utf-8') as f:
+            rv = json.load(f)
+        self.assertEqual(rv['acceptance_verdict'], 'NOT_ACCEPTANCE')  # for every record, good or bad
+        self.assertIn(rc, (G.EXIT_NOT_ACCEPTED, G.EXIT_RECORD_CONSISTENT))
+        self.assertEqual(rc == G.EXIT_RECORD_CONSISTENT, rv['diagnostic_outcome'] == 'CONSISTENT' and not args
+                         and rv['original']['run_class'] == 'formal' and rv['original']['execution_verdict'] == 'PASS')
+        self.assertNotIn('GATE_INTERNAL_ERROR', rv['findings'])
+        return rv
 
-    def test_recorded_pass_cannot_hide_its_own_invalid_reason(self):
-        d = os.path.join(self.tmp, 'lie')
-        self.make_original(d, {'NONCE_MISMATCH': ['x']}, g_over={'execution_verdict': 'PASS'})
-        rc, rv = self.reval(d)
-        self.assertEqual(rv['original_execution_verdict'], 'INVALID')
-        self.assertEqual(rv['final_acceptance_verdict'], 'INVALID')
+    def save(self, path, doc):
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(doc, f, indent=1, sort_keys=True, ensure_ascii=False)
 
-    def test_unrecorded_evidence_file_is_a_mismatch(self):
-        d = os.path.join(self.tmp, 'appeared')
-        self.make_original(d, {}, g_over={'evidence': {'stdout.txt': 'f' * 64}})
-        rc, rv = self.reval(d)
-        self.assertIn('EVIDENCE_HASH_MISMATCH', rv['reasons'])
-        self.assertEqual(rv['final_acceptance_verdict'], 'INVALID')
+    def expect(self, rv, outcome, *codes, detail=''):
+        self.assertEqual(rv['diagnostic_outcome'], outcome, rv['findings'])
+        for c in codes:
+            self.assertIn(c, rv['findings'])
+        if detail:
+            self.assertTrue(any(detail in d for d in rv['findings'][codes[0]]['details']), rv['findings'][codes[0]])
 
-    def test_substituted_evidence_requires_research_flag(self):
-        with self.assertRaises(SystemExit):
-            G.main(['revalidate', '--run-dir', self.tmp, '--out', self.tmp + '/x', '--results', 'r.jsonl'])
+    def test_genuine_pass_record_is_consistent_and_still_not_acceptance(self):
+        self.record()
+        self.assertEqual((self.rc, self.g['acceptance_verdict'], self.g['candidate_scope']), (0, 'PASS', 'ACCEPTED'))
+        self.assertEqual(set(self.m), G.MANIFEST_KEYS)
+        self.assertEqual(set(self.g), G.GATE_KEYS)
+        rv = self.inspect()
+        self.expect(rv, 'CONSISTENT')
+        self.assertEqual((rv['findings'], rv['original']['acceptance_verdict'], rv['rederived']['execution_verdict']), ({}, 'PASS', 'PASS'))
+        self.assertIn('no trust anchor', ' '.join(rv['inspection_scope']['not_checked']))
+        self.assertIn('containment', ' '.join(rv['inspection_scope']['checked']))
 
-    def test_exit_status_follows_final_verdict(self):
-        d = os.path.join(self.tmp, 'boot-rc')
-        self.make_original(d, {'BOOTSTRAP_SELF_INTRODUCED_GATE': ['x']}, trust_mode='bootstrap')
-        rc, rv = self.reval(d)
-        self.assertEqual((rv['final_acceptance_verdict'], rc), ('OWNER_ACCEPTANCE_REQUIRED', 3))
+    def test_consistent_forgery_is_undetectable_and_never_accepted(self):
+        self.record()
+        new = G.sha256_bytes(b'replaced after the run\n')
 
-    def test_hash_checked_bytes_are_the_validated_bytes(self):
-        d = os.path.join(self.tmp, 'race')
-        self.make_original(d, {})
-        res = os.path.join(d, 'results.jsonl')
-        with open(res, 'rb') as f:
-            objs = [json.loads(x) if x else None for x in f.read().split(b'\n')]
-        for o in objs:  # a different but internally consistent ledger: one assertion moves from testOne to testTwo
-            if o and o.get('kind') == 'result':
-                o['assertions'] += {'testOne': -1, 'testTwo': 1}.get(o['test'], 0)
-        swapped = b'\n'.join(json.dumps(o, sort_keys=True, separators=(',', ':')).encode() if o else b'' for o in objs)
+        def edit(g, m):
+            g['evidence']['stderr.txt'] = m['evidence']['stderr.txt'] = new
+        rv = self.inspect(edit, files={'stderr.txt': b'replaced after the run\n'})
+        self.expect(rv, 'CONSISTENT')  # hashes from one directory cannot authenticate that directory
+
+    def test_non_pass_record_keeps_its_verdict_and_exit_status(self):
+        for mode, verdict, code in (('fail', 'FAIL', 'REQUIRED_FAILED'), ('leftover', 'INCOMPLETE', 'LEFTOVER_PROCESSES')):
+            with self.subTest(mode):
+                self.record(mode)
+                self.assertEqual((self.rc, self.g['execution_verdict']), (1, verdict))
+                rv = self.inspect()
+                self.expect(rv, 'CONSISTENT')  # the record is honest; inspect() already checked that the exit status is 1
+                self.assertEqual((rv['original']['execution_verdict'], rv['rederived']['execution_verdict']), (verdict, verdict))
+                self.assertIn(code, rv['rederived']['reasons'])
+                shutil.rmtree(self.dir)
+                shutil.rmtree(self.dir + '-work')
+                shutil.rmtree(os.path.join(self.cand, '.build'))
+                shutil.rmtree(os.path.join(self.cand, '.git'))
+
+    def test_schema_must_be_present_supported_and_unambiguous(self):
+        self.record()
+
+        def drop(g, m):
+            del g['schema'], m['schema']
+
+        def other(g, m):
+            m['schema'] = 'aipet-gate-manifest/99'
+
+        def old_gate(g, m):
+            g['gate_version'] = m['gate_version'] = 'aipet-gate/2'
+
+        def number(g, m):
+            m['schema'] = 1
+
+        def null(g, m):
+            g['schema'] = None
+        for edit in (drop, other, old_gate):
+            self.expect(self.inspect(edit), 'NOT_ESTABLISHED', 'RECORD_SCHEMA_UNSUPPORTED')
+        for edit in (number, null):
+            self.expect(self.inspect(edit), 'INCONSISTENT', 'RECORD_SCHEMA_MALFORMED')
+        dup = {'run-manifest.json': lambda s: s.replace('"schema":', '"schema": "aipet-gate-manifest/1", "schema":', 1)}
+        self.expect(self.inspect(raw=dup), 'INCONSISTENT', 'ORIGINAL_EVIDENCE_INVALID', detail='RECORD_DUPLICATE_KEY')
+
+    def test_legacy_record_cannot_prove_containment(self):
+        self.record()
+        for value in (True, False):
+            def legacy(g, m):
+                for doc in (g, m):
+                    del doc['schema']
+                    doc['gate_version'] = 'aipet-gate/2'
+                del m['leftover_group_processes'], m['expectations']['leftover_group_processes'], m['exe_report']
+                m['leftover_session_processes'] = value
+            rv = self.inspect(legacy)
+            self.expect(rv, 'NOT_ESTABLISHED', 'CONTAINMENT_UNVERIFIED', 'RECORD_SCHEMA_UNSUPPORTED',
+                        detail=f'leftover_session_processes={value}')
+            self.assertEqual(rv['original']['execution_verdict'], 'PASS')  # still readable, never consistent
+
+    def test_containment_field_must_be_an_explicit_boolean(self):
+        self.record()
+
+        def missing(g, m):
+            del m['leftover_group_processes'], m['expectations']['leftover_group_processes'], g['identity']['leftover_group_processes']
+        self.expect(self.inspect(missing), 'INCONSISTENT', 'CONTAINMENT_UNVERIFIED', 'ORIGINAL_EVIDENCE_INVALID', 'REASONS_NOT_REPRODUCED')
+        for value in (None, 0, 'false', [], {}):
+            def edit(g, m):
+                m['leftover_group_processes'] = m['expectations']['leftover_group_processes'] = value
+                g['identity']['leftover_group_processes'] = value
+            self.expect(self.inspect(edit), 'INCONSISTENT', 'CONTAINMENT_UNVERIFIED', 'REASONS_NOT_REPRODUCED')
+
+        def disagree(g, m):
+            m['expectations']['leftover_group_processes'] = True
+        self.expect(self.inspect(disagree), 'INCONSISTENT', 'ORIGINAL_RECORDS_DISAGREE', detail='expectations.leftover_group_processes')
+
+    def test_stripped_containment_failure_is_rederived(self):
+        self.record('leftover')
+
+        def strip(g, m):
+            del g['reasons']['LEFTOVER_PROCESSES']
+            g['execution_verdict'] = g['acceptance_verdict'] = 'PASS'
+        self.expect(self.inspect(strip), 'INCONSISTENT', 'ORIGINAL_RECORDS_DISAGREE', detail='reasons')
+
+        def strip_both(g, m):
+            strip(g, m)
+            del m['reasons']['LEFTOVER_PROCESSES']
+            m['execution_verdict'], m['rederivable_reasons'] = 'PASS', []
+        rv = self.inspect(strip_both)
+        self.expect(rv, 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', detail='LEFTOVER_PROCESSES')
+        self.assertEqual(sorted(rv['findings']), ['REASONS_NOT_REPRODUCED'])
+
+    def test_recorded_drift_cannot_be_hidden(self):
+        self.record()
+        for key, code in (('bundles_post', 'RESOURCE_DRIFT'), ('binaries_post', 'BINARY_CHANGED_DURING_RUN')):
+            def drift(g, m, hide_in_manifest=True):
+                name = sorted(m[key])[0]
+                m[key][name] = g['identity'][key][name] = 'd' * 64
+                if not hide_in_manifest:
+                    m['reasons'][code] = {'state': 'INVALID', 'details': ['x']}
+                    m['execution_verdict'], m['rederivable_reasons'] = 'INVALID', sorted(m['rederivable_reasons'] + [code])
+            rv = self.inspect(drift)  # both documents claim PASS; the identities still show the drift
+            self.expect(rv, 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', detail=code)
+            rv = self.inspect(lambda g, m: drift(g, m, False))  # only GATE.json was edited to claim PASS
+            self.expect(rv, 'INCONSISTENT', 'ORIGINAL_RECORDS_DISAGREE', detail='execution_verdict')
+
+    def test_evidence_inventory_and_bytes(self):
+        self.record()
+        self.expect(self.inspect(files={'stdout.txt': b'x\n'}), 'INCONSISTENT', 'EVIDENCE_HASH_MISMATCH', detail='stdout.txt')
+        for n in G.MANDATORY_EVIDENCE:
+            self.expect(self.inspect(files={n: None}), 'INCONSISTENT', 'EVIDENCE_MISSING', 'EVIDENCE_HASH_MISMATCH', detail=n)
+        new = G.sha256_bytes(b'replaced\n')
+
+        def gate_only(g, m):
+            g['evidence']['stderr.txt'] = new
+        rv = self.inspect(gate_only, files={'stderr.txt': b'replaced\n'})
+        self.expect(rv, 'INCONSISTENT', 'EVIDENCE_HASH_MISMATCH', 'ORIGINAL_RECORDS_DISAGREE', detail='run-manifest.json')
+        for change in (lambda ev: ev.pop('stderr.txt'), lambda ev: ev.update({'extra.txt': 'e' * 64}), lambda ev: ev.update({'stderr.txt': 5}),
+                       lambda ev: ev.update({'stderr.txt': 'E' * 64})):
+            def edit(g, m):
+                change(g['evidence'])
+                change(m['evidence'])
+            self.expect(self.inspect(edit), 'INCONSISTENT', 'EVIDENCE_INVENTORY_INVALID')
+        self.expect(self.inspect(lambda g, m: m.update(finished_at='x'), rehash=False), 'INCONSISTENT', 'EVIDENCE_HASH_MISMATCH',
+                    detail='run-manifest.json')
+
+    def test_reason_and_verdict_records(self):
+        self.record()
+        for change, code, detail in (
+                (lambda d: d.pop('reasons'), 'REASON_RECORD_INVALID', 'reasons is NoneType'),
+                (lambda d: d.update(reasons=[]), 'REASON_RECORD_INVALID', 'reasons is list'),
+                (lambda d: d.update(execution_verdict='INFO'), 'VERDICT_RECORD_INCONSISTENT', "execution_verdict='INFO'"),
+                (lambda d: d['reasons'].update(TIMEOUT={'state': 'INFO', 'details': ['x']}), 'REASON_RECORD_INVALID', 'TIMEOUT'),
+                (lambda d: d['reasons'].update(TIMEOUT={'state': 'INCOMPLETE', 'details': []}), 'REASON_RECORD_INVALID', 'TIMEOUT'),
+                (lambda d: d['reasons'].update(TIMEOUT={'state': 'INCOMPLETE', 'details': ['x']}), 'VERDICT_RECORD_INCONSISTENT', 'imply INCOMPLETE')):
+            def edit(g, m):
+                change(g)
+                change(m)
+            self.expect(self.inspect(edit), 'INCONSISTENT', code, detail=detail)
+        self.expect(self.inspect(lambda g, m: g.update(acceptance_verdict='OWNER_ACCEPTANCE_REQUIRED')), 'INCONSISTENT',
+                    'VERDICT_RECORD_INCONSISTENT', detail='acceptance_verdict')
+
+    def test_unknown_reason_code_is_named(self):
+        self.record()
+
+        def edit(g, m):
+            for d in (g, m):
+                d['reasons']['SOME_NEW_ERROR'] = {'state': 'INVALID', 'details': ['x']}
+                d['execution_verdict'] = 'INVALID'
+            g['acceptance_verdict'] = 'INVALID'
+        rv = self.inspect(edit)  # the two records agree and are honest about the verdict: the unknown code is the only finding
+        self.expect(rv, 'INCONSISTENT', 'UNKNOWN_REASON_CODE', detail='SOME_NEW_ERROR')
+        self.assertEqual(sorted(rv['findings']), ['UNKNOWN_REASON_CODE'])
+
+    def test_identity_records_must_agree(self):
+        self.record()
+        for k, v in (('candidate_tree', 'f' * 40), ('exit_code', 1), ('timed_out', 0), ('gate_sha256', 'e' * 64), ('python', {})):
+            self.expect(self.inspect(lambda g, m: g['identity'].update({k: v})), 'INCONSISTENT', 'ORIGINAL_RECORDS_DISAGREE',
+                        detail=f'identity.{k}')
+        self.expect(self.inspect(lambda g, m: g['counts'].update(required_pass=2)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', detail='counts')
+        self.expect(self.inspect(lambda g, m: m.update(surprise=1)), 'INCONSISTENT', 'ORIGINAL_EVIDENCE_INVALID', detail="unexpected keys ['surprise']")
+        self.expect(self.inspect(lambda g, m: m['expectations'].update(nonce='0' * 32)), 'INCONSISTENT', 'ORIGINAL_RECORDS_DISAGREE',
+                    detail='expectations.nonce')
+
+        def scope(g, m):
+            g['candidate_scope'] = m['candidate_scope'] = 'REJECTED_BEFORE_BUILD'
+        self.expect(self.inspect(scope), 'INCONSISTENT', 'ORIGINAL_RECORDS_DISAGREE', detail='candidate_scope does not follow')
+
+    def test_executable_identity_is_replayed_not_resolved_here(self):
+        self.record()
+        rep = self.m['exe_report']
+        self.assertEqual(rep['resolved'], self.m['executable'])
+        shutil.rmtree(os.path.join(self.cand, '.build'))  # the executable no longer exists on the inspecting host
+        real = os.path.realpath
+        os.path.realpath = lambda p, **kw: '/decoy' if 'tbin' in str(p) else real(p, **kw)
+        try:
+            self.expect(self.inspect(), 'CONSISTENT')
+        finally:
+            os.path.realpath = real
+
+        def other_file(g, m):
+            m['exe_report'] = g['identity']['exe_report'] = {'reported': rep['reported'], 'resolved': '/opt/other/tbin'}
+        self.expect(self.inspect(other_file), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', detail='EXE_PATH_MISMATCH')
+
+        def other_report(g, m):
+            m['exe_report'] = g['identity']['exe_report'] = {'reported': '/opt/other/tbin', 'resolved': rep['resolved']}
+        self.expect(self.inspect(other_report), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED')
+
+        def unrecorded(g, m):
+            m['exe_report'] = g['identity']['exe_report'] = None
+        self.expect(self.inspect(unrecorded), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', detail='EXE_RESOLUTION_UNRECORDED')
+
+    def test_malformed_records_are_classified_not_crashes(self):
+        self.record()
+        for change in (lambda g, m: m.update(inventory={'registered': 5, 'required': [], 'conditional': []}), lambda g, m: m.update(inventory=[]),
+                       lambda g, m: m['inventory'].update(required=[]), lambda g, m: m.update(expectations=['x']),
+                       lambda g, m: m['expectations'].update(child_pid=True), lambda g, m: m['expectations'].update(limits={}),
+                       lambda g, m: m.update(trust_mode=['x']), lambda g, m: m.update(run_class=None), lambda g, m: m.update(binaries_pre='x'),
+                       lambda g, m: m.update(bundles_post={}), lambda g, m: g.update(identity=[]), lambda g, m: g.update(evidence=None),
+                       lambda g, m: g.update(execution_verdict=['PASS']), lambda g, m: m.update(candidate_unchanged=1),
+                       lambda g, m: m.update(executable=5)):
+            self.expect(self.inspect(change), 'INCONSISTENT')
+        for name in ('GATE.json', 'run-manifest.json'):
+            for data in (b'[1]', b'', b'{"a":', b'\xff', None):
+                self.expect(self.inspect(files={name: data}), 'INCONSISTENT', 'ORIGINAL_EVIDENCE_INVALID', detail=name)
+
+    def test_each_input_is_read_once(self):
+        self.record()
         opens, real_open = [], open
 
-        def racing_open(p, mode='r', *args, **kw):  # the file is replaced right after it is first read
-            if os.path.realpath(str(p)) == os.path.realpath(res) and 'r' in mode:
-                opens.append(mode)
-                if len(opens) == 2:
-                    with real_open(res, 'wb') as f:
-                        f.write(swapped)
+        def counting_open(p, mode='r', *args, **kw):
+            if 'r' in mode and os.path.dirname(str(p)).startswith(os.path.join(self.tmp, 'copy')):
+                opens.append(os.path.basename(str(p)))
             return real_open(p, mode, *args, **kw)
-
-        G.open = racing_open
+        G.open = counting_open
         try:
-            rc, rv = self.reval(d)
+            self.expect(self.inspect(), 'CONSISTENT')
         finally:
             del G.open
-        # the bytes that were hash-checked must be the bytes that were validated (or the swap must be caught)
-        self.assertTrue(len(opens) == 1 or 'EVIDENCE_HASH_MISMATCH' in rv['reasons'], (len(opens), rv['reasons']))
+        self.assertEqual(sorted(opens), sorted(('GATE.json', 'run-manifest.json') + G.MANDATORY_EVIDENCE))
 
-    def test_stderr_is_bound_too(self):
-        d = os.path.join(self.tmp, 'stderr')
-        self.make_original(d, {})
-        with open(os.path.join(d, 'stderr.txt'), 'w') as f:
-            f.write('appeared after the run\n')
-        rc, rv = self.reval(d)
-        self.assertIn('EVIDENCE_HASH_MISMATCH', rv['reasons'])
-        self.assertEqual(rv['final_acceptance_verdict'], 'INVALID')
+    def test_research_copies_and_negative_controls_are_never_more_than_research(self):
+        self.record()
+        with open(os.path.join(self.dir, 'results.jsonl'), 'rb') as f:
+            ledger = f.read()
+        copy = os.path.join(self.tmp, 'ledger.jsonl')
+        for data, outcome in ((ledger, 'CONSISTENT'), (ledger.replace(b'"assertions": 1, "failures": 0, "kind": "result"',
+                                                                      b'"assertions": 2, "failures": 0, "kind": "result"'), 'INCONSISTENT')):
+            with open(copy, 'wb') as f:
+                f.write(data)
+            rv = self.inspect(args=['--research-control', '--results', copy])
+            self.expect(rv, outcome)
+            self.assertEqual((rv['run_class'], rv['substituted_inputs']), ('research-inspection', ['results.jsonl']))
+        with self.assertRaises(SystemExit):
+            G.main(['revalidate', '--run-dir', self.dir, '--out', self.tmp + '/x', '--results', copy])
 
-    def test_containment_failure_is_rederived(self):
-        d = os.path.join(self.tmp, 'leftover')
-        # the recorded GATE.json carries no reason, but the manifest still records the leftover processes
-        self.make_original(d, {}, leftover_group_processes=True)
-        rc, rv = self.reval(d)
-        self.assertIn('LEFTOVER_PROCESSES', rv['reasons'])
-        self.assertEqual((rv['final_acceptance_verdict'], rc), ('INCOMPLETE', 1))
+    def test_negative_control_relabelled_formal_is_inconsistent(self):
+        self.record('pass', 'nc-run', '--expect', 'NONCE_MISMATCH', '--nc-override-nonce', 'f' * 32)
+        self.assertEqual((self.rc, self.g['nc_result']), (G.EXIT_NC_REJECTED, 'REJECTED_AS_EXPECTED'))
+        self.expect(self.inspect(), 'CONSISTENT')
+
+        def relabel(g, m):
+            g['run_class'] = m['run_class'] = 'formal'
+        self.expect(self.inspect(relabel), 'INCONSISTENT', 'ORIGINAL_EVIDENCE_INVALID', detail='nc_options')
+
+    def test_run_that_never_executed_has_nothing_to_inspect(self):
+        self.write(self.cand, 'Package.swift', b'// changed\n')
+        self.commit()
+        self.rc, self.g, self.m, self.dir = self.run_gate('rec')
+        self.expect(self.inspect(), 'NOT_ESTABLISHED', 'NO_EXECUTION_EVIDENCE')
 
 
 class NegativeControlSeparation(unittest.TestCase):
@@ -716,7 +956,9 @@ class NegativeControlSeparation(unittest.TestCase):
     def test_acceptance_mapping(self):
         self.assertEqual(G.acceptance_for('bootstrap', 'PASS'), 'OWNER_ACCEPTANCE_REQUIRED')
         self.assertEqual(G.acceptance_for('base-controlled', 'PASS'), 'PASS')
+        self.assertEqual(G.acceptance_for('trusted-ref', 'PASS'), 'PASS')
         self.assertEqual(G.acceptance_for('bootstrap', 'FAIL'), 'FAIL')
+        self.assertEqual(G.acceptance_for('some-new-mode', 'PASS'), 'INVALID')
 
 
 class RuntimeResources(unittest.TestCase):
@@ -766,15 +1008,18 @@ class ToolDiscovery(unittest.TestCase):
 
 
 class ExitStatus(unittest.TestCase):
-    """§4.5: only accepted evidence exits 0, so bootstrap self-certification cannot turn the required check green."""
+    """§4.5: exit 0 means formal acceptance and nothing else, so neither bootstrap self-certification, a fired
+    negative control nor a consistent old record can turn a check green."""
 
     def test_mapping(self):
         self.assertEqual(G.exit_status('PASS'), 0)
         self.assertEqual(G.exit_status('OWNER_ACCEPTANCE_REQUIRED'), 3)
-        for v in ('INCOMPLETE', 'FAIL', 'INVALID', 'NOT_ACCEPTANCE', 'unexpected'):
+        for v in ('INCOMPLETE', 'FAIL', 'INVALID', 'NOT_ACCEPTANCE', 'CONSISTENT', 'unexpected'):
             self.assertEqual(G.exit_status(v), 1, v)
+        codes = (G.EXIT_ACCEPTED, G.EXIT_NOT_ACCEPTED, G.EXIT_OWNER_DECISION, G.EXIT_RECORD_CONSISTENT, G.EXIT_NC_REJECTED)
+        self.assertEqual(codes, (0, 1, 3, 4, 5))  # 2 is argparse's usage error
 
-    def run_with(self, trust_mode, codes):
+    def run_with(self, trust_mode, codes, sub='run', *extra):
         d = tempfile.mkdtemp()
         real = G.pipeline
 
@@ -784,8 +1029,8 @@ class ExitStatus(unittest.TestCase):
 
         G.pipeline = fake_pipeline
         try:
-            rc = G.main(['run', '--candidate', d, '--base-tree', d, '--policy', 'p', '--trust-mode', trust_mode,
-                         '--out', os.path.join(d, 'out'), '--work', os.path.join(d, 'work')])
+            rc = G.main([sub, '--candidate', d, '--base-tree', d, '--policy', 'p', '--trust-mode', trust_mode,
+                         '--out', os.path.join(d, 'out'), '--work', os.path.join(d, 'work')] + list(extra))
             with open(os.path.join(d, 'out', 'GATE.json')) as f:
                 return rc, json.load(f)
         finally:
@@ -801,6 +1046,12 @@ class ExitStatus(unittest.TestCase):
         self.assertEqual((g['acceptance_verdict'], rc), ('FAIL', 1))
         rc, g = self.run_with('bootstrap', ['REQUIRED_SKIPPED'])
         self.assertEqual((g['acceptance_verdict'], rc), ('INCOMPLETE', 1))
+
+    def test_nc_run_never_exits_0(self):
+        rc, g = self.run_with('base-controlled', ['NONCE_MISMATCH'], 'nc-run', '--expect', 'NONCE_MISMATCH')
+        self.assertEqual((g['nc_result'], g['acceptance_verdict'], rc), ('REJECTED_AS_EXPECTED', 'NOT_ACCEPTANCE', 5))
+        rc, g = self.run_with('base-controlled', [], 'nc-run', '--expect', 'NONCE_MISMATCH')
+        self.assertEqual((g['nc_result'], g['acceptance_verdict'], rc), ('NOT_REJECTED', 'NOT_ACCEPTANCE', 1))
 
 
 class Containment(unittest.TestCase):
@@ -824,97 +1075,36 @@ class Containment(unittest.TestCase):
             v, r = evaluate(seal(lines), out, x, leftover_group_processes=value)
             self.assertEqual((v, code in r), ('INCOMPLETE', True), value)
         self.assertEqual(evaluate(seal(lines), out, x, leftover_group_processes=False)[0], 'PASS')
+        e, r = exp(x), {}
+        del e['leftover_group_processes']  # a caller that records nothing about containment has not proven it
+        G.validate_evidence(('\n'.join(seal(lines)) + '\n').encode(), ('\n'.join(out) + '\n').encode(), e, r)
+        self.assertIn('CONTAINMENT_UNVERIFIED', r)
 
 
-class PreExecutionScope(unittest.TestCase):
-    """V-G10: a candidate already known to violate the permitted surface is not built; one whose built artifact
-    violates the contract is not executed. The pipeline runs for real with stand-in build commands."""
-
-    MAIN = 'let a = SuiteA()\nrunSuite("SuiteA", [\n    ("testOne", a.testOne),\n])\n'
-
-    def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp())
-        self.env = {'PATH': G.SAFE_PATH, 'HOME': self.tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'LANG': 'C',
-                    'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@invalid', 'GIT_COMMITTER_NAME': 't',
-                    'GIT_COMMITTER_EMAIL': 't@invalid'}
-        self.base, self.cand = os.path.join(self.tmp, 'base'), os.path.join(self.tmp, 'cand')
-        with open(os.path.join(HERE, 'aipet_gate.py'), 'rb') as f:
-            gate = f.read()
-        policy = {'schema': G.POLICY_SCHEMA, 'record_version': G.RECORD_VERSION, 'test_main': 'T/main.swift',
-                  'test_sources': 'T', 'test_module': 'T', 'test_product': 'tbin', 'aux_products': [],
-                  'runtime_bundles': [], 'build_inputs': ['Package.swift'],
-                  'protected_paths': ['Scripts/verification/policy.json', 'T/Harness.swift'], 'conditional': [],
-                  'timeout_seconds': 60, 'limits': LIMITS}
-        for root in (self.base, self.cand):
-            for rel, data in (('Scripts/verification/aipet_gate.py', gate),
-                              ('Scripts/verification/policy.json', json.dumps(policy, indent=1).encode()),
-                              ('Package.swift', b'// package\n'), ('T/main.swift', self.MAIN.encode()),
-                              ('T/Harness.swift', b'// harness\n'),
-                              ('T/SuiteA.swift', b'final class SuiteA { func testOne() {} }\n'),
-                              ('.gitignore', b'.build/\n')):
-                self.write(root, rel, data)
-        self.saved = {n: getattr(G, n) for n in ('resolve_tools', 'toolchain_identity', 'builder_cmd', 'binary_tests', 'git')}
-        G.resolve_tools = lambda env: {'swift-demangle': '/usr/bin/true', 'nm': '/usr/bin/true'}
-        G.toolchain_identity = lambda env: {}
-        G.builder_cmd = lambda builder, extra: self.fail('this candidate must not be built')
-
-    def tearDown(self):
-        for n, f in self.saved.items():
-            setattr(G, n, f)
-        shutil.rmtree(self.tmp)
-
-    def write(self, root, rel, data):
-        p = os.path.join(root, rel)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        with open(p, 'wb') as f:
-            f.write(data)
-
-    def commit(self):
-        for c in (['git', 'init', '-q'], ['git', 'add', '-A'],
-                  ['git', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'candidate']):
-            subprocess.run(c, cwd=self.cand, env=self.env, check=True, capture_output=True)
-
-    def run_pipeline(self):
-        a = type('Args', (), {})()
-        a.candidate, a.base_tree, a.trust_mode = self.cand, self.base, 'base-controlled'
-        a.policy = os.path.join(self.base, 'Scripts/verification/policy.json')
-        a.label, a.base_label, a.builder = 't', '', 'swift'
-        a.out, a.work = os.path.join(self.tmp, 'out'), os.path.join(self.tmp, 'work')
-        os.makedirs(a.out)
-        m, reasons = {}, {}
-        G.pipeline(a, 'formal', {}, m, reasons, {})
-        return m, reasons
-
-    def fake_build(self, executes_marker):
-        """Stand-in build: places an executable that leaves a marker if the gate ever runs it."""
-        tbin = os.path.join(self.tmp, 'tbin')
-        with open(tbin, 'w') as f:
-            f.write(f'#!/bin/sh\n/usr/bin/touch {executes_marker}\n')
-        os.chmod(tbin, 0o755)
-        bin_dir = os.path.join(self.cand, '.build', 'debug')
-        G.builder_cmd = lambda builder, extra: (['/bin/echo', bin_dir] if extra == ['--show-bin-path'] else
-                                                ['/bin/sh', '-c', f'/bin/mkdir -p {bin_dir} && /bin/cp {tbin} {bin_dir}/tbin'])
+class PreExecutionScope(Hermetic):
+    """V-G10: a candidate already known to violate the permitted surface is not built; one whose built artifact violates
+    the contract is not executed; and only an accepted scope lets the CI job run other candidate-controlled scripts."""
 
     def test_protected_path_change_stops_before_build(self):
         self.write(self.cand, 'T/Harness.swift', b'// harness, edited by the pull request\n')
         self.commit()
-        m, r = self.run_pipeline()
+        rc, g, m, _ = self.run_gate()
         self.assertIn('PROTECTED_PATH_CHANGED', m['stopped_before_build'])
-        self.assertEqual((m['build_executed'], m['executed']), (False, False))
+        self.assertEqual((m['build_executed'], m['executed'], g['candidate_scope'], rc), (False, False, 'REJECTED_BEFORE_BUILD', 1))
 
     def test_removed_registration_stops_before_build(self):
         self.write(self.cand, 'T/main.swift', self.MAIN.replace('    ("testOne", a.testOne),\n', '').encode())
         self.commit()
-        m, r = self.run_pipeline()
+        rc, g, m, _ = self.run_gate()
         self.assertIn('REQUIRED_NOT_REGISTERED', m['stopped_before_build'])
-        self.assertFalse(m['build_executed'])
+        self.assertEqual((m['build_executed'], g['candidate_scope']), (False, 'REJECTED_BEFORE_BUILD'))
 
     def test_changed_declaring_type_stops_before_build(self):
         self.write(self.cand, 'T/main.swift', self.MAIN.replace('SuiteA()', 'SuiteB()').encode())
         self.commit()
-        m, r = self.run_pipeline()
+        rc, g, m, _ = self.run_gate()
         self.assertTrue({'TEST_IDENTITY_CHANGED', 'SUITE_CLASS_MISMATCH'} <= set(m['stopped_before_build']))
-        self.assertFalse(m['build_executed'])
+        self.assertEqual((m['build_executed'], g['candidate_scope']), (False, 'REJECTED_BEFORE_BUILD'))
 
     def test_unreadable_index_stops_before_build(self):
         self.commit()
@@ -926,29 +1116,92 @@ class PreExecutionScope(unittest.TestCase):
             return real_git(cand, env, *args)
 
         G.git = git
-        m, r = self.run_pipeline()
-        self.assertIn('CANDIDATE_NOT_GIT', r)
-        self.assertFalse(m['build_executed'])
+        rc, g, m, _ = self.run_gate()
+        self.assertIn('CANDIDATE_NOT_GIT', g['reasons'])
+        self.assertEqual((m['build_executed'], g['candidate_scope']), (False, 'REJECTED_BEFORE_BUILD'))
+
+    def test_infrastructure_failure_is_not_a_scope_decision(self):
+        self.commit()
+
+        def broken(env):
+            raise G.GateError('TOOL_DISCOVERY_FAILED', 'simulated')
+
+        G.resolve_tools = broken
+        rc, g, m, _ = self.run_gate()
+        self.assertEqual((m['build_executed'], g['candidate_scope'], rc), (False, 'UNDETERMINED', 1))
+
+    def test_build_failure_leaves_the_scope_undetermined(self):
+        self.commit()
+        self.fake_build(script='exit 1')
+        rc, g, m, _ = self.run_gate()
+        self.assertIn('BUILD_FAILED', g['reasons'])
+        self.assertEqual((m['build_executed'], m['executed'], g['candidate_scope'], rc), (True, False, 'UNDETERMINED', 1))
 
     def test_artifact_violation_stops_before_execution(self):
         self.commit()
-        marker = os.path.join(self.tmp, 'executed')
-        self.fake_build(marker)
-        G.binary_tests = lambda binary, tools, module, env: {'SuiteA.testOne', 'SuiteA.testHidden'}
-        m, r = self.run_pipeline()
+        self.fake_build(tests=('SuiteA.testOne', 'SuiteA.testHidden'))
+        rc, g, m, out = self.run_gate()
         self.assertIn('UNREGISTERED_DECLARED_TEST', m['stopped_before_execution'])
-        self.assertEqual((m['build_executed'], m['executed'], os.path.exists(marker)), (True, False, False))
+        self.assertEqual((m['build_executed'], m['executed'], os.path.exists(os.path.join(out, 'results.jsonl')), g['candidate_scope']),
+                         (True, False, False, 'REJECTED_BEFORE_EXECUTION'))
 
-    def test_clean_candidate_is_built_and_executed(self):  # control: the stand-ins reach both stages
+    def test_failing_test_is_a_gate_failure_inside_an_accepted_scope(self):
         self.commit()
-        marker = os.path.join(self.tmp, 'executed')
-        self.fake_build(marker)
-        G.binary_tests = lambda binary, tools, module, env: {'SuiteA.testOne'}
-        m, r = self.run_pipeline()
-        self.assertNotIn('stopped_before_build', m)
-        self.assertNotIn('stopped_before_execution', m)
-        self.assertEqual((m['build_executed'], m['executed'], os.path.exists(marker)), (True, True, True))
-        self.assertIn('RESULTS_MISSING', r)  # the stand-in writes no ledger: executed, and still not PASS
+        self.fake_build('fail')
+        rc, g, m, _ = self.run_gate()
+        self.assertEqual((g['execution_verdict'], g['candidate_scope'], rc), ('FAIL', 'ACCEPTED', 1))
+
+    def test_tree_mutated_by_the_run_is_no_longer_the_accepted_candidate(self):
+        self.commit()
+        self.fake_build('mutate-tree')
+        rc, g, m, _ = self.run_gate()
+        self.assertIn('CANDIDATE_MUTATED', g['reasons'])
+        self.assertEqual((g['candidate_scope'], rc), ('REJECTED_AFTER_EXECUTION', 1))
+
+    def test_clean_candidate_is_built_and_executed(self):  # control: the stand-ins reach every stage
+        self.commit()
+        self.fake_build()
+        rc, g, m, _ = self.run_gate()
+        self.assertEqual((m['build_executed'], m['executed'], g['candidate_scope'], g['acceptance_verdict'], rc),
+                         (True, True, 'ACCEPTED', 'PASS', 0))
+
+
+class WorkflowBoundary(unittest.TestCase):
+    """The steps after the gate run scripts from the candidate's tree. Each must require the gate's own scope decision."""
+
+    GUARD = "if: ${{ !cancelled() && steps.gate.outputs.candidate_execution == 'authorized' }}"
+
+    def steps(self):
+        p = os.path.join(HERE, '..', '..', '.github', 'workflows', 'swift-tests.yml')
+        with open(p, encoding='utf-8') as f:
+            text = re.sub(r'^ *#.*\n', '', f.read(), flags=re.M)  # whole-line comments sit between steps
+        return ['      - ' + s for s in re.split(r'^      - ', text[text.index('    steps:\n'):], flags=re.M)[1:]]
+
+    def test_every_later_step_requires_an_accepted_scope(self):
+        steps = self.steps()
+        gate = [i for i, s in enumerate(steps) if re.search(r'^        id: gate$', s, re.M)]
+        self.assertEqual(len(gate), 1)
+        later = steps[gate[0] + 1:]
+        self.assertGreaterEqual(len(later), 3)
+        for s in later:
+            self.assertEqual(re.findall(r'^        (if: .*)$', s, re.M), [self.GUARD], s)
+        for s in steps[:gate[0]]:  # nothing before the decision runs a file from the candidate
+            self.assertNotRegex(s, r'Scripts/|swift (?:build|run|test|package)|continue-on-error')
+
+    def test_only_an_accepted_scope_writes_the_authorization(self):
+        step = [s for s in self.steps() if 'id: gate' in s][0]
+        self.assertEqual(step.count('GITHUB_OUTPUT'), 1)
+        self.assertRegex(step, r'if \[ "\$SCOPE" = "ACCEPTED" \]; then\n\s+echo "candidate_execution=authorized" >> "\$GITHUB_OUTPUT"\n\s+else\n')
+        self.assertNotIn('continue-on-error', step)
+
+    def test_untrusted_output_is_printed_with_workflow_commands_stopped(self):
+        step = [s for s in self.steps() if 'id: gate' in s][0]
+        stop, resume = step.index('echo "::stop-commands::$T"'), step.index('echo "::$T::"')
+        run = step.index('aipet_gate.py" run ')
+        self.assertLess(run, step.index('T="$(python3 -I -c'))  # the token does not exist while candidate code runs
+        for untrusted in ('cat "$W/out/GATE.json"', 'tail -n 40 "$W/out/stdout.txt"'):
+            self.assertEqual(step.count(untrusted), 1)
+            self.assertTrue(stop < step.index(untrusted) < resume, untrusted)
 
 
 if __name__ == '__main__':
