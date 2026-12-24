@@ -13,23 +13,25 @@ test ran, so the gate checks the run itself.
 A `run` verdict of `PASS` means all of the following were checked by the gate for one execution:
 
 1. **Pre-build scope (nothing candidate-controlled runs before these):** the candidate is a clean git checkout
-   (no modified, untracked or ignored files, no `.build`), has no tracked symlinks or submodules, and its build
+   (no modified, untracked or ignored files, no `.build`), has no tracked symlinks or submodules, its build
    inputs (`Package.swift`, `Package.resolved`, `.swift-version`, `.swiftpm`, `Scripts/swiftpm.sh`) are
-   byte-identical to the trusted base. Otherwise the gate stops before building.
+   byte-identical to the trusted base, it changes no protected path (the gate, the policy, the workflow, the
+   harness), every registration is attributable, each suite runs methods of its own type, and every test
+   registered in the trusted base is still registered with the same declaring type and method. Otherwise the gate
+   stops before building.
 2. **Clean build in an isolated environment** (fresh `HOME`/`TMPDIR`, fixed `PATH`), with the toolchain and SDK
    recorded. The gate selects the built executable itself and hashes it and the auxiliary `aipet` binary.
-3. **Runtime resources:** the resource bundles next to the executable match their source directories before the
-   run and are unchanged after it.
-4. **Test identity:** every registration maps to a discovered `Type.method` test symbol in the binary
-   (`xcrun nm` + `xcrun swift-demangle`), every discovered test method is registered, source and binary test-name
-   counts agree, each suite runs methods of its own type, and every test registered in the trusted base is still
-   registered with the same declaring type and method.
-5. **Execution identity:** the gate launches the executable with a fresh nonce and an isolated environment and
+3. **Post-build checks (the test binary is not executed if any fails):** the resource bundles next to the
+   executable match their source directories; every registration maps to a discovered `Type.method` test symbol in
+   the binary (`xcrun nm` + `xcrun swift-demangle`); every discovered test method is registered; source and binary
+   test-name counts agree; the build did not modify the candidate.
+4. **Execution identity:** the gate launches the executable with a fresh nonce and an isolated environment and
    records the child pid. The ledger's start record must report that pid, the gate's own pid as parent, the
    selected executable path and the same executable hash.
-6. **Evidence:** the JSONL ledger and stdout are strictly valid and agree test-by-test (below), the exit code
-   matches the terminal record, and no bound binary, resource bundle or tracked file changed during the run.
-7. **Accounting:** every required test executed and passed with at least one assertion.
+5. **Evidence:** the JSONL ledger and stdout are strictly valid and agree test-by-test (below), the exit code
+   matches the terminal record, the bound binaries, resource bundles and tracked tree are identical before and
+   after the run, and no process of the test's session outlived the test binary.
+6. **Accounting:** every required test executed and passed with at least one assertion.
 
 ## What it does not guarantee
 
@@ -42,6 +44,14 @@ A `run` verdict of `PASS` means all of the following were checked by the gate fo
   runs only in the unprivileged `pull_request` job described below.
 - **Reproducible builds.** Debug builds are not assumed to be bit-for-bit reproducible. The gate binds the
   artifact it actually executed; hashing the source tree alone does not prove every build input.
+- **Changes reverted within the run.** Identities are compared before and after the run. A file that is changed
+  and restored while the test process runs is not seen — the same trust class as same-process forgery.
+- **Escaped descendants.** The gate kills and flags (`LEFTOVER_PROCESSES`) any process left in the test's own
+  session. A descendant that starts its own session is outside that check; the containment boundary for untrusted
+  code is the disposable CI runner.
+- **Nested-type suites.** A suite must be a top-level type registered under its own name. Registering a nested type
+  (`runSuite("Outer.Inner", …)`) is not supported and fails closed (`REGISTRATION_UNPARSED` or
+  `SUITE_CLASS_MISMATCH`); unregistered test methods declared on nested types are still detected.
 - **Source discovery** is a name-level cross-check; the binary symbol table is the primary discovery source.
 
 ## Test semantics
@@ -52,8 +62,9 @@ A `run` verdict of `PASS` means all of the following were checked by the gate fo
 | Required test throws `XCTSkip` | `INCOMPLETE` (`REQUIRED_SKIPPED`) — a skip is not an executed oracle |
 | Required test passes with zero assertions | `INCOMPLETE` (`REQUIRED_VACUOUS`) |
 | Required test never reached | `INCOMPLETE` (`REQUIRED_NOT_EXECUTED`) |
-| Test registered in the base is missing, renamed or moved to another type | `FAIL` |
-| `test*()` method in the binary that is not registered | `FAIL` (`UNREGISTERED_DECLARED_TEST`) |
+| Test registered in the base is missing, renamed or moved to another type | `FAIL`, stopped before the build |
+| `test*()` method in the binary that is not registered | `FAIL` (`UNREGISTERED_DECLARED_TEST`), not executed |
+| A process of the test's session is still running when the test binary exits | `INCOMPLETE` (`LEFTOVER_PROCESSES`) |
 | Output line containing a skip word (`skip`, `skipped`, `skipping` in any case, `略過`, `跳過`) other than the harness's own result lines | `INCOMPLETE` (`IMPLICIT_SKIP_MARKER`) |
 | Conditional test skipped for its declared precondition | shown as `CONDITIONAL_SKIPPED`, never counted as executed |
 
@@ -97,6 +108,13 @@ Severity: `PASS` < `INCOMPLETE` < `FAIL` < `INVALID`. Every reason code has a fi
 informational codes do not affect the verdict. A code missing from the table is treated as `INVALID`
 (fail closed), and a self-test checks that every code the gate can emit is classified.
 
+## Exit status
+
+`run` exits 0 only when the acceptance verdict is `PASS`, 3 when execution passed but acceptance is the owner's
+decision (`OWNER_ACCEPTANCE_REQUIRED`, bootstrap), and 1 otherwise. `revalidate` maps its final verdict the same
+way. `nc-run` exits 0 only when the expected rejection fired. A required status check therefore never turns green
+on evidence that still needs an owner decision.
+
 ## CI trust boundary
 
 The `swift-tests` job runs the gate on every pull request and on pushes to `main`:
@@ -104,12 +122,14 @@ The `swift-tests` job runs the gate on every pull request and on pushes to `main
 - **base-controlled (pull requests once the gate is on the base branch).** The gate script and policy are taken
   from the first parent of GitHub's test merge commit (the base branch tip) and run against the pull request's
   tree as data. A pull request that changes a protected path (the gate, the policy, the workflow or the harness)
-  gets `PROTECTED_PATH_CHANGED` (`INCOMPLETE`): it cannot approve its own change to the rules it is checked by.
-  Removing or renaming a base-registered test is `FAIL` even if the pull request edits the policy.
+  gets `PROTECTED_PATH_CHANGED` (`INCOMPLETE`) and is stopped before the build, so the base's gate never accepts
+  a change to the rules it is checked by — as long as the workflow that runs is the base's (see the residual
+  risk below). Removing or renaming a base-registered test is `FAIL` even if the pull request edits the policy.
 - **bootstrap (the pull request that introduces the gate).** The base has no gate to run, so the gate necessarily
-  comes from the candidate. The run is labelled `acceptance=OWNER_ACCEPTANCE_REQUIRED`: it is evidence for
-  review, not self-certification. Acceptance of the first gate rests on pre-registered controls, independent
-  review and the owner's merge decision.
+  comes from the candidate. The run is labelled `acceptance=OWNER_ACCEPTANCE_REQUIRED` and the gate exits 3, so
+  the `swift-tests` check fails on that pull request even when every test passed: the run is evidence for review,
+  not self-certification. Merging it is an explicit owner decision — the bootstrap acceptance — resting on
+  pre-registered controls and independent review.
 - **trusted-ref (pushes to `main`).** The pushed commit is the trusted reference.
 
 A pull request that changes a build input (`Package.swift`, `Package.resolved`, `.swift-version`, `.swiftpm`,
@@ -134,7 +154,9 @@ branch). This change does not modify rulesets.
   `REJECTED_AS_EXPECTED` only when the run is non-PASS and every pre-declared rejection mechanism fired.
 - `aipet_gate.py revalidate` re-checks a recorded run's evidence. It reports the original execution verdict, the
   revalidation verdict and its explicit scope separately, and the final verdict is never better than the
-  original. Substituted evidence copies require `--research-control` and are always `NOT_ACCEPTANCE`.
+  original. Each file (the original `GATE.json` and manifest, the ledger, stdout and stderr) is read once, so the
+  bytes that are hash-checked are the bytes that are re-validated. A recorded containment failure is re-derived
+  from the manifest. Substituted evidence copies require `--research-control` and are always `NOT_ACCEPTANCE`.
 
 ## Running locally
 

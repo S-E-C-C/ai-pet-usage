@@ -2,15 +2,17 @@
 """Validator-level controls for aipet_gate (stdlib unittest). Run: python3 -I Scripts/verification/test_aipet_gate.py
 
 These are synthetic-record controls: they prove the gate's classification of malformed, contradictory or
-forged-looking evidence (V-G1..V-G5, V-G9, V-G11). They do not execute Swift. Executable controls against the real
-test binary (substituted binary, nonce override, resource drift, identity change, scope rejection, mutation kills)
-are run separately with `aipet_gate.py nc-run` and recorded outside this file.
+forged-looking evidence (V-G1..V-G5, V-G9..V-G11). They do not execute Swift (the scope tests drive the pipeline with
+stand-in shell commands). Executable controls against the real test binary (substituted binary, nonce override,
+resource drift, identity change, scope rejection, mutation kills) are run separately with `aipet_gate.py nc-run` and
+recorded outside this file.
 """
 import importlib.util
 import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -392,6 +394,12 @@ class Classification(unittest.TestCase):
         self.assertEqual(set(G.REASON_STATE.values()), {'INVALID', 'FAIL', 'INCOMPLETE', 'INFO'})
         self.assertEqual(len(G.REASON_STATE), sum(len(v.split()) for v in G._TABLE.values()))  # no duplicates
 
+    def test_stop_sets_are_classified_non_pass_and_disjoint(self):
+        stops = G.STOP_BEFORE_BUILD | G.STOP_BEFORE_EXECUTION
+        self.assertEqual(sorted(stops - set(G.REASON_STATE)), [])
+        self.assertEqual(G.STOP_BEFORE_BUILD & G.STOP_BEFORE_EXECUTION, set())
+        self.assertEqual(sorted(c for c in stops if G.REASON_STATE[c] == 'INFO'), [])
+
 
 SAMPLE_MAIN = '''
 let a = SuiteA()
@@ -629,6 +637,57 @@ class Revalidation(unittest.TestCase):
         with self.assertRaises(SystemExit):
             G.main(['revalidate', '--run-dir', self.tmp, '--out', self.tmp + '/x', '--results', 'r.jsonl'])
 
+    def test_exit_status_follows_final_verdict(self):
+        d = os.path.join(self.tmp, 'boot-rc')
+        self.make_original(d, {'BOOTSTRAP_SELF_INTRODUCED_GATE': ['x']}, trust_mode='bootstrap')
+        rc, rv = self.reval(d)
+        self.assertEqual((rv['final_acceptance_verdict'], rc), ('OWNER_ACCEPTANCE_REQUIRED', 3))
+
+    def test_hash_checked_bytes_are_the_validated_bytes(self):
+        d = os.path.join(self.tmp, 'race')
+        self.make_original(d, {})
+        res = os.path.join(d, 'results.jsonl')
+        with open(res, 'rb') as f:
+            objs = [json.loads(x) if x else None for x in f.read().split(b'\n')]
+        for o in objs:  # a different but internally consistent ledger: one assertion moves from testOne to testTwo
+            if o and o.get('kind') == 'result':
+                o['assertions'] += {'testOne': -1, 'testTwo': 1}.get(o['test'], 0)
+        swapped = b'\n'.join(json.dumps(o, sort_keys=True, separators=(',', ':')).encode() if o else b'' for o in objs)
+        opens, real_open = [], open
+
+        def racing_open(p, mode='r', *args, **kw):  # the file is replaced right after it is first read
+            if os.path.realpath(str(p)) == os.path.realpath(res) and 'r' in mode:
+                opens.append(mode)
+                if len(opens) == 2:
+                    with real_open(res, 'wb') as f:
+                        f.write(swapped)
+            return real_open(p, mode, *args, **kw)
+
+        G.open = racing_open
+        try:
+            rc, rv = self.reval(d)
+        finally:
+            del G.open
+        # the bytes that were hash-checked must be the bytes that were validated (or the swap must be caught)
+        self.assertTrue(len(opens) == 1 or 'EVIDENCE_HASH_MISMATCH' in rv['reasons'], (len(opens), rv['reasons']))
+
+    def test_stderr_is_bound_too(self):
+        d = os.path.join(self.tmp, 'stderr')
+        self.make_original(d, {})
+        with open(os.path.join(d, 'stderr.txt'), 'w') as f:
+            f.write('appeared after the run\n')
+        rc, rv = self.reval(d)
+        self.assertIn('EVIDENCE_HASH_MISMATCH', rv['reasons'])
+        self.assertEqual(rv['final_acceptance_verdict'], 'INVALID')
+
+    def test_containment_failure_is_rederived(self):
+        d = os.path.join(self.tmp, 'leftover')
+        # the recorded GATE.json carries no reason, but the manifest still records the leftover processes
+        self.make_original(d, {}, leftover_session_processes=True)
+        rc, rv = self.reval(d)
+        self.assertIn('LEFTOVER_PROCESSES', rv['reasons'])
+        self.assertEqual((rv['final_acceptance_verdict'], rc), ('INCOMPLETE', 1))
+
 
 class NegativeControlSeparation(unittest.TestCase):
     """V-G11."""
@@ -704,6 +763,192 @@ class ToolDiscovery(unittest.TestCase):
     def test_selected_toolchain_resolves(self):
         tools = G.resolve_tools({'PATH': G.SAFE_PATH, 'HOME': tempfile.gettempdir()})
         self.assertTrue(all(os.path.isfile(p) for p in tools.values()))
+
+
+class ExitStatus(unittest.TestCase):
+    """§4.5: only accepted evidence exits 0, so bootstrap self-certification cannot turn the required check green."""
+
+    def test_mapping(self):
+        self.assertEqual(G.exit_status('PASS'), 0)
+        self.assertEqual(G.exit_status('OWNER_ACCEPTANCE_REQUIRED'), 3)
+        for v in ('INCOMPLETE', 'FAIL', 'INVALID', 'NOT_ACCEPTANCE', 'unexpected'):
+            self.assertEqual(G.exit_status(v), 1, v)
+
+    def run_with(self, trust_mode, codes):
+        d = tempfile.mkdtemp()
+        real = G.pipeline
+
+        def fake_pipeline(a, run_class, nc, m, reasons, stats):
+            for c in codes:
+                G.add(reasons, c, 'synthetic')
+
+        G.pipeline = fake_pipeline
+        try:
+            rc = G.main(['run', '--candidate', d, '--base-tree', d, '--policy', 'p', '--trust-mode', trust_mode,
+                         '--out', os.path.join(d, 'out'), '--work', os.path.join(d, 'work')])
+            with open(os.path.join(d, 'out', 'GATE.json')) as f:
+                return rc, json.load(f)
+        finally:
+            G.pipeline = real
+            shutil.rmtree(d)
+
+    def test_run_exit_follows_acceptance(self):
+        rc, g = self.run_with('bootstrap', ['BOOTSTRAP_SELF_INTRODUCED_GATE'])
+        self.assertEqual((g['execution_verdict'], g['acceptance_verdict'], rc), ('PASS', 'OWNER_ACCEPTANCE_REQUIRED', 3))
+        rc, g = self.run_with('base-controlled', [])
+        self.assertEqual((g['acceptance_verdict'], rc), ('PASS', 0))
+        rc, g = self.run_with('base-controlled', ['REQUIRED_FAILED'])
+        self.assertEqual((g['acceptance_verdict'], rc), ('FAIL', 1))
+        rc, g = self.run_with('bootstrap', ['REQUIRED_SKIPPED'])
+        self.assertEqual((g['acceptance_verdict'], rc), ('INCOMPLETE', 1))
+
+
+class Containment(unittest.TestCase):
+    """V-G5: a process left behind in the test's session is a failed containment condition, never PASS."""
+
+    def test_leftover_session_process_is_detected_and_classified(self):
+        d = tempfile.mkdtemp()
+        try:
+            script = os.path.join(d, 'leave.sh')
+            with open(script, 'w') as f:
+                f.write('#!/bin/sh\n/bin/sleep 30 &\nexit 0\n')
+            os.chmod(script, 0o755)
+            pid, rc, timed_out, leftover = G.execute(script, d, {'PATH': '/usr/bin:/bin'}, 30,
+                                                     os.path.join(d, 'o'), os.path.join(d, 'e'))
+            self.assertEqual((rc, timed_out, leftover), (0, False, True))
+        finally:
+            shutil.rmtree(d)
+        lines, out, x = make_run()
+        for value, code in ((True, 'LEFTOVER_PROCESSES'), (None, 'CONTAINMENT_UNVERIFIED'),
+                            ('yes', 'CONTAINMENT_UNVERIFIED')):
+            v, r = evaluate(seal(lines), out, x, leftover_session_processes=value)
+            self.assertEqual((v, code in r), ('INCOMPLETE', True), value)
+        self.assertEqual(evaluate(seal(lines), out, x, leftover_session_processes=False)[0], 'PASS')
+
+
+class PreExecutionScope(unittest.TestCase):
+    """V-G10: a candidate already known to violate the permitted surface is not built; one whose built artifact
+    violates the contract is not executed. The pipeline runs for real with stand-in build commands."""
+
+    MAIN = 'let a = SuiteA()\nrunSuite("SuiteA", [\n    ("testOne", a.testOne),\n])\n'
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.env = {'PATH': G.SAFE_PATH, 'HOME': self.tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'LANG': 'C',
+                    'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@invalid', 'GIT_COMMITTER_NAME': 't',
+                    'GIT_COMMITTER_EMAIL': 't@invalid'}
+        self.base, self.cand = os.path.join(self.tmp, 'base'), os.path.join(self.tmp, 'cand')
+        with open(os.path.join(HERE, 'aipet_gate.py'), 'rb') as f:
+            gate = f.read()
+        policy = {'schema': G.POLICY_SCHEMA, 'record_version': G.RECORD_VERSION, 'test_main': 'T/main.swift',
+                  'test_sources': 'T', 'test_module': 'T', 'test_product': 'tbin', 'aux_products': [],
+                  'runtime_bundles': [], 'build_inputs': ['Package.swift'],
+                  'protected_paths': ['Scripts/verification/policy.json', 'T/Harness.swift'], 'conditional': [],
+                  'timeout_seconds': 60, 'limits': LIMITS}
+        for root in (self.base, self.cand):
+            for rel, data in (('Scripts/verification/aipet_gate.py', gate),
+                              ('Scripts/verification/policy.json', json.dumps(policy, indent=1).encode()),
+                              ('Package.swift', b'// package\n'), ('T/main.swift', self.MAIN.encode()),
+                              ('T/Harness.swift', b'// harness\n'),
+                              ('T/SuiteA.swift', b'final class SuiteA { func testOne() {} }\n'),
+                              ('.gitignore', b'.build/\n')):
+                self.write(root, rel, data)
+        self.saved = {n: getattr(G, n) for n in ('resolve_tools', 'toolchain_identity', 'builder_cmd', 'binary_tests', 'git')}
+        G.resolve_tools = lambda env: {'swift-demangle': '/usr/bin/true', 'nm': '/usr/bin/true'}
+        G.toolchain_identity = lambda env: {}
+        G.builder_cmd = lambda builder, extra: self.fail('this candidate must not be built')
+
+    def tearDown(self):
+        for n, f in self.saved.items():
+            setattr(G, n, f)
+        shutil.rmtree(self.tmp)
+
+    def write(self, root, rel, data):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f:
+            f.write(data)
+
+    def commit(self):
+        for c in (['git', 'init', '-q'], ['git', 'add', '-A'],
+                  ['git', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'candidate']):
+            subprocess.run(c, cwd=self.cand, env=self.env, check=True, capture_output=True)
+
+    def run_pipeline(self):
+        a = type('Args', (), {})()
+        a.candidate, a.base_tree, a.trust_mode = self.cand, self.base, 'base-controlled'
+        a.policy = os.path.join(self.base, 'Scripts/verification/policy.json')
+        a.label, a.base_label, a.builder = 't', '', 'swift'
+        a.out, a.work = os.path.join(self.tmp, 'out'), os.path.join(self.tmp, 'work')
+        os.makedirs(a.out)
+        m, reasons = {}, {}
+        G.pipeline(a, 'formal', {}, m, reasons, {})
+        return m, reasons
+
+    def fake_build(self, executes_marker):
+        """Stand-in build: places an executable that leaves a marker if the gate ever runs it."""
+        tbin = os.path.join(self.tmp, 'tbin')
+        with open(tbin, 'w') as f:
+            f.write(f'#!/bin/sh\n/usr/bin/touch {executes_marker}\n')
+        os.chmod(tbin, 0o755)
+        bin_dir = os.path.join(self.cand, '.build', 'debug')
+        G.builder_cmd = lambda builder, extra: (['/bin/echo', bin_dir] if extra == ['--show-bin-path'] else
+                                                ['/bin/sh', '-c', f'/bin/mkdir -p {bin_dir} && /bin/cp {tbin} {bin_dir}/tbin'])
+
+    def test_protected_path_change_stops_before_build(self):
+        self.write(self.cand, 'T/Harness.swift', b'// harness, edited by the pull request\n')
+        self.commit()
+        m, r = self.run_pipeline()
+        self.assertIn('PROTECTED_PATH_CHANGED', m['stopped_before_build'])
+        self.assertEqual((m['build_executed'], m['executed']), (False, False))
+
+    def test_removed_registration_stops_before_build(self):
+        self.write(self.cand, 'T/main.swift', self.MAIN.replace('    ("testOne", a.testOne),\n', '').encode())
+        self.commit()
+        m, r = self.run_pipeline()
+        self.assertIn('REQUIRED_NOT_REGISTERED', m['stopped_before_build'])
+        self.assertFalse(m['build_executed'])
+
+    def test_changed_declaring_type_stops_before_build(self):
+        self.write(self.cand, 'T/main.swift', self.MAIN.replace('SuiteA()', 'SuiteB()').encode())
+        self.commit()
+        m, r = self.run_pipeline()
+        self.assertTrue({'TEST_IDENTITY_CHANGED', 'SUITE_CLASS_MISMATCH'} <= set(m['stopped_before_build']))
+        self.assertFalse(m['build_executed'])
+
+    def test_unreadable_index_stops_before_build(self):
+        self.commit()
+        real_git = G.git
+
+        def git(cand, env, *args):
+            if args and args[0] == 'ls-files':
+                return subprocess.CompletedProcess(args, 128, b'', b'simulated failure')
+            return real_git(cand, env, *args)
+
+        G.git = git
+        m, r = self.run_pipeline()
+        self.assertIn('CANDIDATE_NOT_GIT', r)
+        self.assertFalse(m['build_executed'])
+
+    def test_artifact_violation_stops_before_execution(self):
+        self.commit()
+        marker = os.path.join(self.tmp, 'executed')
+        self.fake_build(marker)
+        G.binary_tests = lambda binary, tools, module, env: {'SuiteA.testOne', 'SuiteA.testHidden'}
+        m, r = self.run_pipeline()
+        self.assertIn('UNREGISTERED_DECLARED_TEST', m['stopped_before_execution'])
+        self.assertEqual((m['build_executed'], m['executed'], os.path.exists(marker)), (True, False, False))
+
+    def test_clean_candidate_is_built_and_executed(self):  # control: the stand-ins reach both stages
+        self.commit()
+        marker = os.path.join(self.tmp, 'executed')
+        self.fake_build(marker)
+        G.binary_tests = lambda binary, tools, module, env: {'SuiteA.testOne'}
+        m, r = self.run_pipeline()
+        self.assertNotIn('stopped_before_build', m)
+        self.assertNotIn('stopped_before_execution', m)
+        self.assertEqual((m['build_executed'], m['executed'], os.path.exists(marker)), (True, True, True))
+        self.assertIn('RESULTS_MISSING', r)  # the stand-in writes no ledger: executed, and still not PASS
 
 
 if __name__ == '__main__':

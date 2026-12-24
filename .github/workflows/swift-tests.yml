@@ -4,7 +4,8 @@
 # workaround 是這台開發機 CommandLineTools 損壞的補救,與 CI 無關。
 # 信任邊界:
 #   - pull_request:gate 與 policy 取自 base(GitHub 測試 merge commit 的第一個 parent = base 分支 tip),
-#     PR 的樹只當資料;base 尚無 gate(本 gate 首次引入)時為 bootstrap 模式,結果標記為須 owner 驗收。
+#     PR 的樹只當資料;base 尚無 gate(本 gate 首次引入)時為 bootstrap 模式,結果標記為須 owner 驗收,
+#     gate 以 exit 3 結束:該 PR 上本 check 刻意為紅,merge 即 owner 的驗收決定(自我認證不能讓 check 變綠)。
 #   - push main:受信任 ref 本身(trusted-ref)。
 #   - 唯讀 token、不持久化 checkout 憑證、不使用 secrets、不用 pull_request_target。
 #   - 殘餘風險:pull_request 事件執行的是 PR 內的 workflow 檔,PR 可改寫本檔繞過上述選擇;
@@ -90,12 +91,19 @@ jobs:
           echo "::group::test stdout (tail)"
           tail -n 40 "$W/out/stdout.txt" || true
           echo "::endgroup::"
+          if [ "$rc" -eq 3 ]; then
+            echo "::error title=Owner acceptance required::gate execution PASS in bootstrap mode; acceptance is an explicit owner decision, so this check stays red"
+          fi
           exit "$rc"
+      # 以下既有測試在 gate step 失敗時(含 bootstrap 的 exit 3)照跑,hosted 證據不因 gate 結果而缺;權限與信任等級不變。
       - name: Gate self-tests (validator-level controls)
+        if: ${{ !cancelled() }}
         run: python3 -I -B Scripts/verification/test_aipet_gate.py
       # canonical release 工具(docs/release/VERSIONING.md):版號文法、Info.plist 不變式、release-app.yml 接線守則。
       - name: Release tooling tests
+        if: ${{ !cancelled() }}
         run: /bin/bash Scripts/test-release-version.sh
       # 簽名管線離線 falsification 套件(PR-B):以 fake 工具驗證 Developer ID 簽名/公證編排會 fail-closed(無憑證、不碰 Apple)。
       - name: Signing pipeline tests
+        if: ${{ !cancelled() }}
         run: /bin/bash Scripts/test-signing-pipeline.sh

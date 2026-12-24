@@ -11,11 +11,17 @@ Subcommands
   revalidate  re-checks the recorded evidence of a prior run. Scope-labelled; it can never upgrade the original
               execution verdict, and research-control copies can never become acceptance.
 
+Exit status: `run` and `revalidate` exit 0 only when the acceptance verdict is PASS, 3 when execution passed but
+acceptance is the owner's decision (bootstrap), and 1 otherwise. `nc-run` exits 0 only when the expected rejection
+fired.
+
 Verdict lattice: PASS < INCOMPLETE < FAIL < INVALID. Every reason code has a state in REASON_STATE; an unknown
 code is INVALID (fail closed). See docs/verification/VERIFICATION-GATE.md for what PASS does and does NOT mean.
 Not guaranteed (by design): the tested process can forge its own records (same-process forgery: it can read the
 nonce and the results path); tests whose assertions are trivially true are not detected; an oracle is not proven
-to match the product contract; pre-build scope checks are not a sandbox.
+to match the product contract; pre-build scope checks are not a sandbox; identities are compared before and after
+the run, so a change reverted before the test process exits is not seen; a descendant process that leaves the
+test's session is not contained by the gate.
 """
 import argparse
 import collections
@@ -50,15 +56,23 @@ _TABLE = {
         DUPLICATE_REGISTRATION REGISTRATION_NAME_MISMATCH SUITE_CLASS_MISMATCH UNREGISTERED_DECLARED_TEST''',
     'INCOMPLETE': '''RESULTS_MISSING NO_START NO_TERMINAL CRASHED_IN_TEST RECORD_TRUNCATED STDOUT_TRUNCATED
         STDOUT_NO_TERMINAL REQUIRED_NOT_EXECUTED REQUIRED_SKIPPED REQUIRED_VACUOUS CONDITIONAL_VACUOUS
-        IMPLICIT_SKIP_MARKER TIMEOUT BUILD_INPUT_CHANGED TRACKED_SYMLINK PROTECTED_PATH_CHANGED''',
+        IMPLICIT_SKIP_MARKER TIMEOUT BUILD_INPUT_CHANGED TRACKED_SYMLINK PROTECTED_PATH_CHANGED
+        LEFTOVER_PROCESSES CONTAINMENT_UNVERIFIED''',
     'INFO': '''CONDITIONAL_SKIPPED CONDITIONAL_EXECUTED BOOTSTRAP_SELF_INTRODUCED_GATE
         BOOTSTRAP_PROTECTED_PATHS''',
 }
 REASON_STATE = {code: state for state, codes in _TABLE.items() for code in codes.split()}
-# Pre-build rejections: nothing candidate-controlled (build script, manifest, binary) is executed after these.
+# Pre-build rejections (V-G10): nothing candidate-controlled (build script, manifest, binary) is executed after
+# these. They cover every source-surface and registration-inventory violation that the trees alone reveal.
 STOP_BEFORE_BUILD = {'POLICY_INVALID', 'POLICY_NOT_TRUSTED', 'GATE_NOT_BASE', 'BOOTSTRAP_NOT_APPLICABLE', 'GATE_NOT_CANDIDATE',
                      'TRUSTED_REF_MISMATCH', 'TOOL_DISCOVERY_FAILED', 'CANDIDATE_NOT_GIT', 'CANDIDATE_NOT_CLEAN',
-                     'BUILD_NOT_CLEAN', 'BUILD_INPUT_CHANGED', 'TRACKED_SYMLINK', 'REGISTRATION_UNPARSED'}
+                     'BUILD_NOT_CLEAN', 'BUILD_INPUT_CHANGED', 'TRACKED_SYMLINK', 'REGISTRATION_UNPARSED',
+                     'PROTECTED_PATH_CHANGED', 'REQUIRED_NOT_REGISTERED', 'TEST_IDENTITY_CHANGED', 'SUITE_CLASS_MISMATCH',
+                     'DUPLICATE_REGISTRATION', 'REGISTRATION_NAME_MISMATCH'}
+# Post-build, pre-execution rejections: the built artifact or its test symbols already violate the contract, so the
+# test binary is not executed.
+STOP_BEFORE_EXECUTION = {'BUILD_MUTATED_CANDIDATE', 'RUNTIME_RESOURCE_PATH', 'RESOURCE_SOURCE_MISMATCH',
+                         'REGISTRATION_TARGET_UNRESOLVED', 'UNREGISTERED_DECLARED_TEST', 'DISCOVERY_DISAGREEMENT'}
 SAFE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 GATE_TOOLS = ('swift-demangle', 'nm')
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
@@ -382,6 +396,12 @@ def validate_evidence(results_raw, stdout_raw, exp, reasons):
             add(reasons, 'EXIT_MISMATCH', f'end verdict {end["verdict"]} but exit={exp["exit_code"]}')
     if exp.get('timed_out'):
         add(reasons, 'TIMEOUT', f'killed after {exp.get("timeout_s")}s')
+    if 'leftover_session_processes' in exp:  # V-G5: a failed containment condition is a non-PASS reason
+        lo = exp['leftover_session_processes']
+        if lo is True:
+            add(reasons, 'LEFTOVER_PROCESSES', 'processes of the test session outlived the test binary and were killed')
+        elif lo is not False:
+            add(reasons, 'CONTAINMENT_UNVERIFIED', f'leftover-process check returned {lo!r}')
     # stdout channel
     entries, terminal = [], None
     if stdout_raw is None:
@@ -763,6 +783,8 @@ def candidate_identity(cand, env):
 
 def tracked_special(cand, env):
     p = git(cand, env, 'ls-files', '-s', '-z')
+    if p.returncode != 0:  # an unreadable index must not look like "no symlinks or submodules"
+        raise GateError('CANDIDATE_NOT_GIT', f'git ls-files rc={p.returncode}')
     out = []
     for e in p.stdout.split(b'\0'):
         if e:
@@ -897,6 +919,7 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     try:
         m['candidate_head'], m['candidate_tree'] = candidate_identity(cand, genv)
         status = git_status(cand, genv)
+        special = tracked_special(cand, genv)
     except GateError as e:
         add(reasons, e.code, e.detail)
         return
@@ -908,7 +931,6 @@ def pipeline(a, run_class, nc, m, reasons, stats):
         add(reasons, 'BUILD_NOT_CLEAN', '.build exists before the formal build')
     if a.trust_mode == 'trusted-ref' and m['candidate_head'] != a.base_label:
         add(reasons, 'TRUSTED_REF_MISMATCH', f'trusted-ref requires candidate HEAD == --base-label ({a.base_label!r})')
-    special = tracked_special(cand, genv)
     if special:
         add(reasons, 'TRACKED_SYMLINK', f'tracked symlinks/submodules: {special[:5]}')
     for rel in policy['build_inputs']:
@@ -988,6 +1010,9 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     except GateError as e:
         add(reasons, e.code, e.detail)
         return
+    if any(c in STOP_BEFORE_EXECUTION for c in reasons):
+        m['stopped_before_execution'] = sorted(c for c in reasons if c in STOP_BEFORE_EXECUTION)
+        return
     # --- execution (V-G3): gate-selected executable, observed child pid, fresh nonce
     nonce = secrets.token_hex(16)
     results = os.path.join(a.out, 'results.jsonl')
@@ -1024,11 +1049,12 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     exp = {'nonce': nonce, 'child_pid': child_pid, 'gate_pid': os.getpid(), 'exe_realpath': os.path.realpath(exe),
            'exe_sha256': m['binaries_pre'][policy['test_product']], 'exit_code': rc, 'timed_out': timed_out,
            'timeout_s': timeout_s, 'registered': registered, 'required': required, 'conditional': conditional,
-           'limits': policy['limits']}
+           'limits': policy['limits'], 'leftover_session_processes': leftover}
     m['expectations'] = {k: v for k, v in exp.items() if k not in ('registered', 'required', 'conditional')}
-    stats.update(validate_evidence(read_or_none(results), read_or_none(os.path.join(a.out, 'stdout.txt')), exp, reasons))
-    m['evidence'] = {n: sha256_file(os.path.join(a.out, n)) for n in ('results.jsonl', 'stdout.txt', 'stderr.txt')
-                     if os.path.isfile(os.path.join(a.out, n))}
+    # each evidence file is read once: the bytes that are validated are the bytes whose hashes are recorded
+    ev_raw = {n: read_or_none(os.path.join(a.out, n)) for n in ('results.jsonl', 'stdout.txt', 'stderr.txt')}
+    stats.update(validate_evidence(ev_raw['results.jsonl'], ev_raw['stdout.txt'], exp, reasons))
+    m['evidence'] = {n: sha256_bytes(b) for n, b in ev_raw.items() if b is not None}
 
 
 def read_or_none(p):
@@ -1079,6 +1105,13 @@ def acceptance_for(trust_mode, execution_verdict):
     return 'OWNER_ACCEPTANCE_REQUIRED' if trust_mode == 'bootstrap' else 'PASS'
 
 
+def exit_status(acceptance_verdict):
+    """0 only for accepted evidence; 3 when execution passed but acceptance is the owner's decision (§4.5)."""
+    if acceptance_verdict == 'PASS':
+        return 0
+    return 3 if acceptance_verdict == 'OWNER_ACCEPTANCE_REQUIRED' else 1
+
+
 def cmd_run(a):
     os.makedirs(a.out)
     m, reasons, stats = {'run_class': 'formal', 'trust_mode': a.trust_mode, 'label': a.label}, {}, {}
@@ -1088,7 +1121,7 @@ def cmd_run(a):
         add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
     ev = verdict_of(reasons) if not unknown_codes(reasons) else 'INVALID'
     gate = finish(a.out, m, reasons, stats, {'acceptance_verdict': acceptance_for(a.trust_mode, ev)})
-    return 0 if gate['execution_verdict'] == 'PASS' else 1
+    return exit_status(gate['acceptance_verdict']) if gate['execution_verdict'] == 'PASS' else 1
 
 
 def nc_result_of(reasons, expect, expect_failed_test):
@@ -1128,14 +1161,16 @@ def cmd_revalidate(a):
     os.makedirs(a.out)
     reasons, stats = {}, {}
     g_path, m_path = os.path.join(a.run_dir, 'GATE.json'), os.path.join(a.run_dir, 'run-manifest.json')
+    # V-G5: every file is read exactly once; the bytes that are hash-checked are the bytes that are re-validated
     try:
         with open(g_path, 'rb') as f:
-            og = strict_loads(f.read())
+            g_raw = f.read()
         with open(m_path, 'rb') as f:
-            om = strict_loads(f.read())
+            m_raw = f.read()
+        og, om = strict_loads(g_raw), strict_loads(m_raw)
         if not isinstance(og, dict) or not isinstance(om, dict):
             raise GateError('ORIGINAL_EVIDENCE_INVALID', 'GATE.json / run-manifest.json must be JSON objects')
-        if og.get('manifest_sha256') != sha256_file(m_path):
+        if og.get('manifest_sha256') != sha256_bytes(m_raw):
             add(reasons, 'EVIDENCE_HASH_MISMATCH', 'run-manifest.json differs from the hash recorded in GATE.json')
     except (OSError, GateError) as e:
         add(reasons, 'ORIGINAL_EVIDENCE_INVALID', f'{type(e).__name__}: {e}')
@@ -1143,16 +1178,24 @@ def cmd_revalidate(a):
     research = bool(a.research_control)
     res_p = a.results if research and a.results else os.path.join(a.run_dir, 'results.jsonl')
     out_p = a.stdout if research and a.stdout else os.path.join(a.run_dir, 'stdout.txt')
+    ev_raw = {}
+    for name, p in (('results.jsonl', res_p), ('stdout.txt', out_p),
+                    ('stderr.txt', os.path.join(a.run_dir, 'stderr.txt'))):
+        try:
+            ev_raw[name] = read_or_none(p)
+        except OSError as e:
+            add(reasons, 'ORIGINAL_EVIDENCE_INVALID', f'{name}: {type(e).__name__}: {e}')
+            ev_raw[name] = None
     ev_rec = og.get('evidence')
     if not research and og:
         if not isinstance(ev_rec, dict):
             add(reasons, 'ORIGINAL_EVIDENCE_INVALID', 'original GATE.json records no evidence hashes')
             ev_rec = {}
-        for name, p in (('results.jsonl', res_p), ('stdout.txt', out_p)):
-            recorded, exists = ev_rec.get(name), os.path.isfile(p)
-            if recorded is None and exists:
+        for name, raw in ev_raw.items():
+            recorded = ev_rec.get(name)
+            if recorded is None and raw is not None:
                 add(reasons, 'EVIDENCE_HASH_MISMATCH', f'{name} exists but was not recorded by the original run')
-            elif recorded is not None and (not exists or sha256_file(p) != recorded):
+            elif recorded is not None and (raw is None or sha256_bytes(raw) != recorded):
                 add(reasons, 'EVIDENCE_HASH_MISMATCH', f'{name} differs from the original record')
     # the two original records must agree with each other before either is trusted for anything
     for k in ('run_class', 'trust_mode', 'label'):
@@ -1168,7 +1211,7 @@ def cmd_revalidate(a):
         exp = dict(exp_raw)
         exp.update({k: inv[k] for k in ('registered', 'required', 'conditional')})
         try:
-            stats = validate_evidence(read_or_none(res_p), read_or_none(out_p), exp, reasons)
+            stats = validate_evidence(ev_raw['results.jsonl'], ev_raw['stdout.txt'], exp, reasons)
         except Exception:
             add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
     for c in unknown_codes(reasons):
@@ -1210,7 +1253,7 @@ def cmd_revalidate(a):
     write_json_x(os.path.join(a.out, 'REVALIDATION.json'), out)
     print(f'AIPET_GATE run_class={out["run_class"]} original_execution={orig_ev} revalidation={rv} '
           f'final_acceptance={final} reasons={ {k: len(d) for k, d in reasons.items()} }')
-    return 0 if final in ('PASS', 'OWNER_ACCEPTANCE_REQUIRED') else 1
+    return exit_status(final)
 
 
 def main(argv=None):
