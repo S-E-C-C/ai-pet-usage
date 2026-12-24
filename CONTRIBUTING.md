@@ -21,8 +21,10 @@ the price lists.
 `swift-tests` runs the suite through the required-test gate (`docs/verification/VERIFICATION-GATE.md`):
 register every new test method in `Sources/usagecore-tests/main.swift`, and use `throw XCTSkip("reason")` —
 never a silent early return — when the environment cannot exercise a test. A skipped, unregistered or
-zero-assertion required test does not pass CI. A PR that changes the gate, its policy, the CI workflow or the test
-harness, or that removes or retypes a registered test, is stopped before the build and needs an owner decision.
+zero-assertion required test does not pass CI. A PR that removes or retypes a registered test is stopped before the
+build. Once the gate is on `main`, so is a PR that changes the gate, its policy, the CI workflow or the test harness
+(see the residual risk in the gate document); either needs an owner decision. The PR that introduces the gate is
+labelled `OWNER_ACCEPTANCE_REQUIRED` instead.
 
 ## Non-negotiable privacy invariants
 

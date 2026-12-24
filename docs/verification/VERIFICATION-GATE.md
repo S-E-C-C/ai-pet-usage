@@ -10,7 +10,8 @@ test ran, so the gate checks the run itself.
 
 ## What a gate PASS means
 
-A `run` verdict of `PASS` means all of the following were checked by the gate for one execution:
+A `run` acceptance verdict of `PASS` (exit 0; base-controlled or trusted-ref mode) means all of the following
+were checked by the gate for one execution:
 
 1. **Pre-build scope (nothing candidate-controlled runs before these):** the candidate is a clean git checkout
    (no modified, untracked or ignored files, no `.build`), has no tracked symlinks or submodules, its build
@@ -18,7 +19,9 @@ A `run` verdict of `PASS` means all of the following were checked by the gate fo
    byte-identical to the trusted base, it changes no protected path (the gate, the policy, the workflow, the
    harness), every registration is attributable, each suite runs methods of its own type, and every test
    registered in the trusted base is still registered with the same declaring type and method. Otherwise the gate
-   stops before building.
+   stops before building. In bootstrap mode (below) a changed protected path is reported as
+   `BOOTSTRAP_PROTECTED_PATHS` (informational) instead, so the execution verdict can be `PASS` while acceptance is
+   `OWNER_ACCEPTANCE_REQUIRED` (exit 3).
 2. **Clean build in an isolated environment** (fresh `HOME`/`TMPDIR`, fixed `PATH`), with the toolchain and SDK
    recorded. The gate selects the built executable itself and hashes it and the auxiliary `aipet` binary.
 3. **Post-build checks (the test binary is not executed if any fails):** the resource bundles next to the
@@ -46,6 +49,10 @@ A `run` verdict of `PASS` means all of the following were checked by the gate fo
   artifact it actually executed; hashing the source tree alone does not prove every build input.
 - **Changes reverted within the run.** Identities are compared before and after the run. A file that is changed
   and restored while the test process runs is not seen — the same trust class as same-process forgery.
+- **Edited run records.** `revalidate` is a consistency re-check, not tamper evidence. Nothing authenticates the
+  original `GATE.json`: the evidence hashes and the conditions that its output lists as not re-checked are taken
+  from it, so editing it changes what counts as the original result. Containment is re-derived only from manifests
+  that record `leftover_group_processes`.
 - **Escaped descendants.** The gate kills and flags (`LEFTOVER_PROCESSES`) any process left in the test binary's
   process group (the binary runs as a new session and process-group leader). A descendant that moves to another
   process group or session (`setpgid`, `setsid`) is outside that check; the containment boundary for untrusted
@@ -113,8 +120,9 @@ informational codes do not affect the verdict. A code missing from the table is 
 
 `run` exits 0 only when the acceptance verdict is `PASS`, 3 when execution passed but acceptance is the owner's
 decision (`OWNER_ACCEPTANCE_REQUIRED`, bootstrap), and 1 otherwise. `revalidate` maps its final verdict the same
-way. `nc-run` exits 0 only when the expected rejection fired. A required status check therefore never turns green
-on evidence that still needs an owner decision.
+way. `nc-run` exits 0 only when the expected rejection fired. A required status check that runs the gate therefore
+never turns green on evidence that still needs an owner decision — provided the workflow that runs is the trusted
+one (see the residual risk below).
 
 ## CI trust boundary
 
@@ -155,7 +163,8 @@ branch). This change does not modify rulesets.
   `REJECTED_AS_EXPECTED` only when the run is non-PASS and every pre-declared rejection mechanism fired.
 - `aipet_gate.py revalidate` re-checks a recorded run's evidence. It reports the original execution verdict, the
   revalidation verdict and its explicit scope separately, and the final verdict is never better than the
-  original. Each file (the original `GATE.json` and manifest, the ledger, stdout and stderr) is read once, so the
+  original verdict recorded in `GATE.json` (or the worse verdict its recorded reason codes imply; see *Edited run
+  records* above). Each file (the original `GATE.json` and manifest, the ledger, stdout and stderr) is read once, so the
   bytes that are hash-checked are the bytes that are re-validated. A recorded containment failure is re-derived
   from the manifest. Substituted evidence copies require `--research-control` and are always `NOT_ACCEPTANCE`.
 
