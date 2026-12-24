@@ -21,7 +21,7 @@ Not guaranteed (by design): the tested process can forge its own records (same-p
 nonce and the results path); tests whose assertions are trivially true are not detected; an oracle is not proven
 to match the product contract; pre-build scope checks are not a sandbox; identities are compared before and after
 the run, so a change reverted before the test process exits is not seen; a descendant process that leaves the
-test's session is not contained by the gate.
+test binary's process group (setpgid/setsid) is not contained by the gate.
 """
 import argparse
 import collections
@@ -396,10 +396,10 @@ def validate_evidence(results_raw, stdout_raw, exp, reasons):
             add(reasons, 'EXIT_MISMATCH', f'end verdict {end["verdict"]} but exit={exp["exit_code"]}')
     if exp.get('timed_out'):
         add(reasons, 'TIMEOUT', f'killed after {exp.get("timeout_s")}s')
-    if 'leftover_session_processes' in exp:  # V-G5: a failed containment condition is a non-PASS reason
-        lo = exp['leftover_session_processes']
+    if 'leftover_group_processes' in exp:  # V-G5: a failed containment condition is a non-PASS reason
+        lo = exp['leftover_group_processes']
         if lo is True:
-            add(reasons, 'LEFTOVER_PROCESSES', 'processes of the test session outlived the test binary and were killed')
+            add(reasons, 'LEFTOVER_PROCESSES', "processes in the test binary's process group outlived it and were killed")
         elif lo is not False:
             add(reasons, 'CONTAINMENT_UNVERIFIED', f'leftover-process check returned {lo!r}')
     # stdout channel
@@ -870,7 +870,7 @@ def execute(exe, cand, env, timeout_s, stdout_path, stderr_path):
             rc = None
         leftover = True
         try:
-            os.killpg(p.pid, signal.SIGKILL)  # contain anything the tests left running in their session
+            os.killpg(p.pid, signal.SIGKILL)  # contain anything the tests left running in their process group
         except ProcessLookupError:
             leftover = False
         except PermissionError:
@@ -1032,7 +1032,7 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     child_pid, rc, timed_out, leftover = execute(run_exe, cand, env, timeout_s, os.path.join(a.out, 'stdout.txt'),
                                                  os.path.join(a.out, 'stderr.txt'))
     m.update({'executed': True, 'child_pid': child_pid, 'exit_code': rc, 'timed_out': timed_out,
-              'leftover_session_processes': leftover, 'finished_at': now()})
+              'leftover_group_processes': leftover, 'finished_at': now()})
     if nc.get('mutate_resource_after_exit'):
         with open(os.path.join(bin_dir, nc['mutate_resource_after_exit']), 'ab') as f:
             f.write(b'\n')
@@ -1049,7 +1049,7 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     exp = {'nonce': nonce, 'child_pid': child_pid, 'gate_pid': os.getpid(), 'exe_realpath': os.path.realpath(exe),
            'exe_sha256': m['binaries_pre'][policy['test_product']], 'exit_code': rc, 'timed_out': timed_out,
            'timeout_s': timeout_s, 'registered': registered, 'required': required, 'conditional': conditional,
-           'limits': policy['limits'], 'leftover_session_processes': leftover}
+           'limits': policy['limits'], 'leftover_group_processes': leftover}
     m['expectations'] = {k: v for k, v in exp.items() if k not in ('registered', 'required', 'conditional')}
     # each evidence file is read once: the bytes that are validated are the bytes whose hashes are recorded
     ev_raw = {n: read_or_none(os.path.join(a.out, n)) for n in ('results.jsonl', 'stdout.txt', 'stderr.txt')}

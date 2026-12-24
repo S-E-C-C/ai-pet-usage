@@ -683,7 +683,7 @@ class Revalidation(unittest.TestCase):
     def test_containment_failure_is_rederived(self):
         d = os.path.join(self.tmp, 'leftover')
         # the recorded GATE.json carries no reason, but the manifest still records the leftover processes
-        self.make_original(d, {}, leftover_session_processes=True)
+        self.make_original(d, {}, leftover_group_processes=True)
         rc, rv = self.reval(d)
         self.assertIn('LEFTOVER_PROCESSES', rv['reasons'])
         self.assertEqual((rv['final_acceptance_verdict'], rc), ('INCOMPLETE', 1))
@@ -804,9 +804,9 @@ class ExitStatus(unittest.TestCase):
 
 
 class Containment(unittest.TestCase):
-    """V-G5: a process left behind in the test's session is a failed containment condition, never PASS."""
+    """V-G5: a process left behind in the test binary's process group is a failed containment condition, never PASS."""
 
-    def test_leftover_session_process_is_detected_and_classified(self):
+    def test_leftover_group_process_is_detected_and_classified(self):
         d = tempfile.mkdtemp()
         try:
             script = os.path.join(d, 'leave.sh')
@@ -821,9 +821,9 @@ class Containment(unittest.TestCase):
         lines, out, x = make_run()
         for value, code in ((True, 'LEFTOVER_PROCESSES'), (None, 'CONTAINMENT_UNVERIFIED'),
                             ('yes', 'CONTAINMENT_UNVERIFIED')):
-            v, r = evaluate(seal(lines), out, x, leftover_session_processes=value)
+            v, r = evaluate(seal(lines), out, x, leftover_group_processes=value)
             self.assertEqual((v, code in r), ('INCOMPLETE', True), value)
-        self.assertEqual(evaluate(seal(lines), out, x, leftover_session_processes=False)[0], 'PASS')
+        self.assertEqual(evaluate(seal(lines), out, x, leftover_group_processes=False)[0], 'PASS')
 
 
 class PreExecutionScope(unittest.TestCase):

@@ -30,7 +30,7 @@ A `run` verdict of `PASS` means all of the following were checked by the gate fo
    selected executable path and the same executable hash.
 5. **Evidence:** the JSONL ledger and stdout are strictly valid and agree test-by-test (below), the exit code
    matches the terminal record, the bound binaries, resource bundles and tracked tree are identical before and
-   after the run, and no process of the test's session outlived the test binary.
+   after the run, and no process in the test binary's process group outlived it.
 6. **Accounting:** every required test executed and passed with at least one assertion.
 
 ## What it does not guarantee
@@ -46,8 +46,9 @@ A `run` verdict of `PASS` means all of the following were checked by the gate fo
   artifact it actually executed; hashing the source tree alone does not prove every build input.
 - **Changes reverted within the run.** Identities are compared before and after the run. A file that is changed
   and restored while the test process runs is not seen — the same trust class as same-process forgery.
-- **Escaped descendants.** The gate kills and flags (`LEFTOVER_PROCESSES`) any process left in the test's own
-  session. A descendant that starts its own session is outside that check; the containment boundary for untrusted
+- **Escaped descendants.** The gate kills and flags (`LEFTOVER_PROCESSES`) any process left in the test binary's
+  process group (the binary runs as a new session and process-group leader). A descendant that moves to another
+  process group or session (`setpgid`, `setsid`) is outside that check; the containment boundary for untrusted
   code is the disposable CI runner.
 - **Nested-type suites.** A suite must be a top-level type registered under its own name. Registering a nested type
   (`runSuite("Outer.Inner", …)`) is not supported and fails closed (`REGISTRATION_UNPARSED` or
@@ -64,7 +65,7 @@ A `run` verdict of `PASS` means all of the following were checked by the gate fo
 | Required test never reached | `INCOMPLETE` (`REQUIRED_NOT_EXECUTED`) |
 | Test registered in the base is missing, renamed or moved to another type | `FAIL`, stopped before the build |
 | `test*()` method in the binary that is not registered | `FAIL` (`UNREGISTERED_DECLARED_TEST`), not executed |
-| A process of the test's session is still running when the test binary exits | `INCOMPLETE` (`LEFTOVER_PROCESSES`) |
+| A process in the test binary's process group is still running when the binary exits | `INCOMPLETE` (`LEFTOVER_PROCESSES`) |
 | Output line containing a skip word (`skip`, `skipped`, `skipping` in any case, `略過`, `跳過`) other than the harness's own result lines | `INCOMPLETE` (`IMPLICIT_SKIP_MARKER`) |
 | Conditional test skipped for its declared precondition | shown as `CONDITIONAL_SKIPPED`, never counted as executed |
 
