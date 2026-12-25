@@ -1,0 +1,37 @@
+# pricing-refresh.yml 發布路徑的 regression(Scripts/test-pricing-refresh-lifecycle.sh):
+# 從 workflow 抽出真實 bash,對臨時的本機 git remote 執行;gh 為 stub,不觸及 GitHub、不推送任何東西。
+# 用 ubuntu-latest = 正式 refresh job 的 runner image(同一套 bash / git / jq 版本)。
+#
+# 刻意不是 required check:path filter 會讓無關 PR 的 required check 永遠 pending(見 swift-tests.yml)。
+# main 的 required check 仍只有 swift-tests。
+name: pricing-lifecycle-tests
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pricing-refresh.yml'
+      - '.github/workflows/pricing-lifecycle-tests.yml'
+      - 'Scripts/test-pricing-refresh-lifecycle.sh'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pricing-refresh.yml'
+      - '.github/workflows/pricing-lifecycle-tests.yml'
+      - 'Scripts/test-pricing-refresh-lifecycle.sh'
+
+jobs:
+  lifecycle:
+    name: pricing-lifecycle-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: bash --version | head -1; git --version; jq --version
+      - name: Lifecycle regression
+        run: bash Scripts/test-pricing-refresh-lifecycle.sh

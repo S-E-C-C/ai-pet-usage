@@ -1,67 +1,81 @@
 #!/usr/bin/env bash
-# Regression harness for the evergreen "Open pull request" DECISION in
-# .github/workflows/pricing-refresh.yml — the stale-base livelock fix and the
-# push/skip/rebase/lease behaviours around it.
+# Regression harness for the evergreen publish path in
+# .github/workflows/pricing-refresh.yml: the stale-base livelock fix, the
+# explicit-lease / create-only push, and the rule that an operational error from
+# git or gh stops publication instead of being read as an answer.
 #
-# SCOPE: this exercises the "Open pull request" step's decision matrix only. The
-# separate "Reconcile stale evergreen PR" step (the changed==false / validate-
-# failed close path) is NOT touched by this fix and is NOT exercised here; the two
-# steps are mutually exclusive per run via the `changed` gate, so the stale-base
-# fix cannot interact with the reconcile path within one run.
+# WHY THIS SHAPE: apart from two extraction guards it does NOT assert on workflow
+# text. It EXTRACTS the actual bash of the Seed, Detect, "Open pull request" and
+# Reconcile steps, substitutes only the GitHub expressions they contain, and RUNS
+# that bash against throwaway local git remotes. Assertions are on the resulting
+# remote refs and on the recorded gh/git calls. Two commands are wrapped:
+#   gh  — a stub (PR lookup result or failure; every other call is recorded as a
+#         PR write). It cannot run `gh -q`'s jq, so the same-repo fork filter is
+#         covered separately by c9, which runs the workflow's real jq expression.
+#   git — a pass-through to the real git that logs pushes and can force one
+#         subcommand to exit with an operational error.
 #
-# WHY THIS SHAPE: it does NOT assert on workflow text. It EXTRACTS the actual
-# bash of the "Open pull request" step from pricing-refresh.yml, substitutes the
-# two GitHub expressions it uses (${{ steps.seed.outputs.branch_sha }} and
-# ${{ github.token }}), stubs only `gh` (PR existence / create / comment / close),
-# and RUNS that real bash against throwaway local git remotes. Assertions are on
-# the resulting remote-branch git state (was it skipped? rebased onto current
-# main? lease-rejected?). A guard aborts if extraction did not capture the two
-# predicates the fix depends on, so a reformat that breaks extraction fails loud.
-# The `gh` stub cannot run `gh -q`'s jq, so the same-repo fork filter is covered
-# SEPARATELY by c9, which runs the workflow's actual jq expression through `jq`.
+# NOT COVERED: step `if:` conditions (evaluated by GitHub, not by bash), the price
+# generator and the validator (see test-pricing-dispositions.py).
 #
 # Run:  bash Scripts/test-pricing-refresh-lifecycle.sh
-# Exit: 0 = all cases pass; 1 = any failure (reasons printed).
+# Exit: 0 = every expected case passed; 1 = a failure or a missing case; 2 = the
+#       steps could not be extracted from the workflow.
 #
 # bash 3.2 compatible (stock macOS). No associative arrays.
 
 WF="$(cd "$(dirname "$0")/.." && pwd)/.github/workflows/pricing-refresh.yml"
 GEN="Sources/UsageCore/Resources/model-prices-generated.json"
 GENDIR="Sources/UsageCore/Resources"
-ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pricing-lifecycle.XXXXXX")"
-EXTRACTED="$ROOT/open-pr-step.sh"
+EVERGREEN="chore/pricing-auto"
+EXPECTED_PASS=31   # bump when adding a case; a case that silently stops running is a failure
+ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pricing-lifecycle.XXXXXX")" || exit 2
+trap 'rm -rf "$ROOT"' EXIT
+REAL_GIT="$(command -v git)"
 PASS=0; FAIL=0
+# Hermetic git. An inherited GIT_DIR (set when run from a git hook) overrides `git -C` and
+# would send the pushes below to that REAL repository's origin, so drop all such variables;
+# also ignore the developer's own config (hooks path, signing, push.default…).
+# shellcheck disable=SC2046  # one variable name per word is intended
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 say() { printf '%s\n' "$*"; }
 ok()   { PASS=$((PASS+1)); say "  PASS: $1"; }
 bad()  { FAIL=$((FAIL+1)); say "  FAIL: $1"; }
+# Failure detail shared by the f*/e* cases.
+state() { printf 'RC=%s refs=<%s> pushes=<%s> gh=<%s> out=<%s>' \
+            "$RC" "$(refs)" "$(cat "$PUSH_LOG")" "$(cat "$GH_LOG")" "$OUT"; }
 
-# ---- extract the real "Open pull request" run-block body -------------------
-extract_step() {
-  awk '
-    /^      - name: Open pull request/      { instep=1 }
-    instep && /^      - name: Reconcile stale evergreen PR/ { instep=0 }
-    instep && started && /^      - name:/   { started=0 }
-    instep && started                       { print }
-    instep && /^        run: \|/            { started=1 }
+# ---- extract the real run-block body of a named step ------------------------
+extract_step() {  # $1 = exact step name, $2 = output file
+  awk -v want="      - name: $1" '
+    $0 == want                    { instep=1; next }
+    instep && /^      - /         { instep=0; started=0 }
+    instep && started             { print }
+    instep && /^        run: [|]$/ { started=1 }
   ' "$WF" | sed 's/^          //' \
     | sed 's/\${{ steps.seed.outputs.branch_sha }}/${BRANCH_SHA}/g' \
-    | sed 's/\${{ github.token }}/dummy-token/g' > "$EXTRACTED"
-  # Fidelity guard: the fix's two predicates must be present, or extraction/fix drifted.
-  grep -q 'merge-base --is-ancestor HEAD "${BRANCH_SHA}"' "$EXTRACTED" \
-    || { say "EXTRACTION GUARD FAILED: base-freshness predicate not found"; exit 2; }
-  grep -q 'force-with-lease="\$BRANCH:${BRANCH_SHA}"' "$EXTRACTED" \
-    || { say "EXTRACTION GUARD FAILED: explicit-lease predicate not found"; exit 2; }
-  grep -q 'git merge-base --is-ancestor' "$EXTRACTED" || { say "guard: no merge-base"; exit 2; }
+    | sed 's/\${{ steps.validate.outcome }}/${VALIDATE_OUTCOME}/g' > "$2"
+  # A reformat or a new expression must fail loudly, not run an empty or half-real body.
+  [ -s "$2" ]             || { say "EXTRACTION GUARD FAILED: no run block for step '$1'"; exit 2; }
+  ! grep -q '\${{' "$2"   || { say "EXTRACTION GUARD FAILED: unsubstituted expression in step '$1'"; exit 2; }
+  bash -n "$2"            || { say "EXTRACTION GUARD FAILED: step '$1' does not parse"; exit 2; }
 }
 
-# ---- gh stub: PR existence via STUB_PR; record create/comment/close ---------
-write_gh_stub() {
+# ---- gh stub: lookup via STUB_PR; anything but a lookup is logged as a write -
+write_stubs() {
   mkdir -p "$ROOT/bin"
   cat > "$ROOT/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-echo "gh $*" >> "$GH_LOG"
+{ printf 'gh'; printf ' %q' "$@"; printf '\n'; } >> "$GH_LOG"   # one line per call
 if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  n="$(grep -c '^gh pr list ' "$GH_LOG")"                       # this call's ordinal
+  if [ "${STUB_LIST_FAIL_ON:-}" = "$n" ]; then
+    printf '%s' "${STUB_LIST_FAIL_STDOUT:-}"
+    echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2
+    exit "$STUB_LIST_RC"
+  fi
   if [ -n "${STUB_PR:-}" ]; then echo "$STUB_PR"; fi
   exit 0
 fi
@@ -69,103 +83,160 @@ fi
 if [ "$1" = "pr" ] && [ "$2" = "create" ]; then echo "https://example/pr/999"; fi
 exit 0
 STUB
-  chmod +x "$ROOT/bin/gh"
+  cat > "$ROOT/bin/git" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = "push" ]; then echo "git $*" >> "$PUSH_LOG"; fi
+if [ -n "${GIT_FAULT:-}" ] && [ "$1 ${2:-}" = "$GIT_FAULT" ]; then
+  echo "git $*" >> "$FAULT_LOG"
+  echo "fatal: injected operational error" >&2
+  exit "$GIT_FAULT_RC"
+fi
+exec "$REAL_GIT" "$@"
+STUB
+  chmod +x "$ROOT/bin/gh" "$ROOT/bin/git"
 }
 
-# ---- git helpers ------------------------------------------------------------
-gc() { git -C "$1" "${@:2}"; }   # git-in-dir
+# ---- case setup -------------------------------------------------------------
+gc() { git -C "$1" "${@:2}"; }   # git-in-dir (the harness's own git; never the wrapper)
 
+# Start a case. Resets every knob so nothing leaks in from the previous case.
+begin() {
+  CASE="$1"; CASEDIR="$ROOT/$CASE"; mkdir -p "$CASEDIR"
+  STUB_PR=""; STUB_LIST_FAIL_ON=""; STUB_LIST_FAIL_STDOUT=""; STUB_LIST_RC=4
+  GIT_FAULT=""; GIT_FAULT_RC=128
+  BRANCH_SHA=""; VALIDATE_OUTCOME=""; CHANGED=""
+  GH_LOG="$CASEDIR/gh.log"; PUSH_LOG="$CASEDIR/push.log"; FAULT_LOG="$CASEDIR/fault.log"
+  : > "$GH_LOG"; : > "$PUSH_LOG"; : > "$FAULT_LOG"
+}
 # Build a fresh origin (bare) + a seed clone; return via globals.
-# $1 = main GEN content.  Sets ORIGIN, SEED, MAIN_BASE.
+# $1 = main GEN content.  Sets ORIGIN, SEED, MAIN_BASE, MAIN_NOW.
 new_origin() {
-  CASEDIR="$ROOT/$CASE"; rm -rf "$CASEDIR"; mkdir -p "$CASEDIR"
   ORIGIN="$CASEDIR/origin.git"; SEED="$CASEDIR/seed"
-  git init -q --bare "$ORIGIN"
+  git init -q --bare "$ORIGIN"; gc "$ORIGIN" symbolic-ref HEAD refs/heads/main
   # Seed as a normal repo with origin added (avoids the "cloned an empty repository"
   # warning that a clone of a still-empty bare would print on every case).
   git init -q "$SEED"; gc "$SEED" symbolic-ref HEAD refs/heads/main
   gc "$SEED" config user.email t@t.t; gc "$SEED" config user.name t
   mkdir -p "$SEED/$GENDIR"; printf '%s\n' "$1" > "$SEED/$GEN"
   gc "$SEED" add -A; gc "$SEED" commit -qm "main base"
-  MAIN_BASE="$(gc "$SEED" rev-parse HEAD)"
+  MAIN_BASE="$(gc "$SEED" rev-parse HEAD)"; MAIN_NOW="$MAIN_BASE"
   gc "$SEED" remote add origin "$ORIGIN"
   gc "$SEED" push -q origin HEAD:main
 }
 # Create evergreen branch off $1 (a main sha) with GEN content $2. Sets BRANCH_SHA.
 new_branch() {
-  gc "$SEED" checkout -q -b chore/pricing-auto "$1"
+  gc "$SEED" checkout -q -b "$EVERGREEN" "$1"
   printf '%s\n' "$2" > "$SEED/$GEN"; gc "$SEED" add -A; gc "$SEED" commit -qm "pricing change"
   BRANCH_SHA="$(gc "$SEED" rev-parse HEAD)"
-  gc "$SEED" push -q origin HEAD:chore/pricing-auto
+  gc "$SEED" push -q origin "HEAD:$EVERGREEN"
   gc "$SEED" checkout -q main
 }
 # Advance main by a docs-only commit (GEN unchanged). Sets MAIN_NOW.
 advance_main_docs() {
   gc "$SEED" checkout -q main
-  printf 'docs\n' > "$SEED/docs-$RANDOM.md"; gc "$SEED" add -A; gc "$SEED" commit -qm "docs (#168-like)"
+  printf 'docs\n' > "$SEED/docs.md"; gc "$SEED" add -A; gc "$SEED" commit -qm "docs (#168-like)"
   MAIN_NOW="$(gc "$SEED" rev-parse HEAD)"; gc "$SEED" push -q origin HEAD:main
 }
-# Make the runner work-clone at current origin/main, pre-fetch the branch (as the
-# Seed step does), and set the regenerated working GEN to $1. Sets WORK.
-make_work() {
+# The runner's checkout at current origin/main, before any step ran. Sets WORK.
+make_clone() {
   WORK="$CASEDIR/work"; rm -rf "$WORK"; git clone -q "$ORIGIN" "$WORK"
   gc "$WORK" config user.email t@t.t; gc "$WORK" config user.name t
-  gc "$WORK" fetch -q origin
   gc "$WORK" reset -q --hard origin/main
-  if gc "$WORK" ls-remote --exit-code -q origin refs/heads/chore/pricing-auto >/dev/null 2>&1; then
-    gc "$WORK" fetch -q "origin" "+refs/heads/chore/pricing-auto:refs/remotes/origin/chore/pricing-auto"
-  fi
-  printf '%s\n' "$1" > "$WORK/$GEN"   # "regenerated" content
 }
-# Run the extracted step in WORK. Sets RC, OUT.
-run_step() {
-  GH_LOG="$CASEDIR/gh.log"; : > "$GH_LOG"
-  # Invoke with -eo pipefail to mirror GitHub Actions' shell exactly
-  # (`bash --noprofile --norc -eo pipefail {0}`). The extracted block ALSO
-  # self-enables `set -euo pipefail` on its first line, so errexit is active from
-  # the start either way (c7/c8/c10 go red precisely because it propagates) — this
-  # just makes the harness's invocation identical to the real runner's.
-  OUT="$( cd "$WORK" && PATH="$ROOT/bin:$PATH" GH_LOG="$GH_LOG" GH_TOKEN=x \
-          STUB_PR="${STUB_PR:-}" BRANCH_SHA="${BRANCH_SHA:-}" bash -eo pipefail "$EXTRACTED" 2>&1 )"
+regenerate() { printf '%s\n' "$1" > "$WORK/$GEN"; }   # stands in for update-price-list.py
+# Shortcut for cases that set BRANCH_SHA themselves instead of running the Seed step:
+# clone, pre-fetch the branch (as Seed does), and set the regenerated content to $1.
+make_work() {
+  make_clone
+  if gc "$WORK" ls-remote --exit-code -q origin "refs/heads/$EVERGREEN" >/dev/null 2>&1; then
+    gc "$WORK" fetch -q origin "+refs/heads/$EVERGREEN:refs/remotes/origin/$EVERGREEN"
+  fi
+  regenerate "$1"
+}
+
+# ---- run extracted step bodies ----------------------------------------------
+# pricing-refresh.yml sets no `shell:`, so the runner invokes `bash -e {0}` (no
+# pipefail). Mirror exactly that: a step that needs more must enable it itself.
+run_body() {  # $1 = extracted body. Sets RC, OUT.
+  OUT="$( cd "$WORK" && PATH="$ROOT/bin:$PATH" REAL_GIT="$REAL_GIT" GH_TOKEN=x \
+          GH_LOG="$GH_LOG" PUSH_LOG="$PUSH_LOG" FAULT_LOG="$FAULT_LOG" \
+          STUB_PR="$STUB_PR" STUB_LIST_FAIL_ON="$STUB_LIST_FAIL_ON" \
+          STUB_LIST_FAIL_STDOUT="$STUB_LIST_FAIL_STDOUT" STUB_LIST_RC="$STUB_LIST_RC" \
+          GIT_FAULT="$GIT_FAULT" GIT_FAULT_RC="$GIT_FAULT_RC" \
+          BRANCH_SHA="$BRANCH_SHA" VALIDATE_OUTCOME="$VALIDATE_OUTCOME" \
+          RUNNER_TEMP="$CASEDIR" GITHUB_ENV="$CASEDIR/env" GITHUB_OUTPUT="$CASEDIR/output" \
+          bash -e "$1" 2>&1 )"
   RC=$?
 }
-remote_branch_sha() { gc "$ORIGIN" rev-parse refs/heads/chore/pricing-auto 2>/dev/null; }
-remote_branch_parent() { gc "$ORIGIN" rev-parse "refs/heads/chore/pricing-auto^" 2>/dev/null; }
-remote_branch_gen() { gc "$ORIGIN" show "refs/heads/chore/pricing-auto:$GEN" 2>/dev/null; }
+run_step() { run_body "$ROOT/open-pr.sh"; }
+run_seed() {    # real Seed step. Sets BRANCH_SHA from the step's own output.
+  : > "$CASEDIR/output"; run_body "$ROOT/seed.sh"
+  BRANCH_SHA="$(sed -n 's/^branch_sha=//p' "$CASEDIR/output")"
+}
+run_detect() {  # real Detect step. Sets CHANGED ("" = the step wrote no answer).
+  : > "$CASEDIR/output"; run_body "$ROOT/detect.sh"
+  CHANGED="$(sed -n 's/^changed=//p' "$CASEDIR/output")"
+}
+
+# ---- observations -----------------------------------------------------------
+remote_branch_sha() { gc "$ORIGIN" rev-parse -q --verify "refs/heads/$EVERGREEN" 2>/dev/null; }
+remote_branch_parent() { gc "$ORIGIN" rev-parse -q --verify "refs/heads/$EVERGREEN^" 2>/dev/null; }
+remote_branch_gen() { gc "$ORIGIN" show "refs/heads/$EVERGREEN:$GEN" 2>/dev/null; }
+refs() { gc "$ORIGIN" for-each-ref --format='%(refname)=%(objectname)'; }   # every remote ref
+# A publish touched nothing but the evergreen branch: main unmoved, no other ref created.
+only_evergreen_written() { [ "$(refs | grep -v "^refs/heads/$EVERGREEN=")" = "refs/heads/main=$MAIN_NOW" ]; }
+pushes() { grep -c . "$PUSH_LOG"; }
+pr_writes() { grep -v '^gh pr list ' "$GH_LOG"; }   # fail-closed: any non-lookup gh call is a write
+only_pr_create() { [ "$(pr_writes | grep -c .)" -eq 1 ] && pr_writes | grep -q '^gh pr create '; }
+# The step stopped on an operational error BEFORE publishing: exit code $1 propagated,
+# an ::error:: line naming $2, every remote ref identical to $3, no push even
+# attempted, no PR write.
+stopped_before_publish() {
+  [ "$RC" -eq "$1" ] && printf '%s\n' "$OUT" | grep '^::error::' | grep -qF -- "$2" \
+    && [ "$(refs)" = "$3" ] && [ "$(pushes)" -eq 0 ] && [ -z "$(pr_writes)" ]
+}
 
 # ============================ BOOTSTRAP =====================================
-extract_step
-write_gh_stub
+extract_step "Seed generated state from open evergreen branch" "$ROOT/seed.sh"
+extract_step "Detect changes"                                  "$ROOT/detect.sh"
+extract_step "Open pull request"                               "$ROOT/open-pr.sh"
+extract_step "Reconcile stale evergreen PR"                    "$ROOT/reconcile.sh"
+write_stubs
+# Extraction fidelity: the captured body must contain the two predicates the fix relies
+# on. Reported as a failure (not an abort) so the behavioural cases below still run.
+grep -q 'git merge-base --is-ancestor HEAD ' "$ROOT/open-pr.sh" || bad "guard: base-freshness predicate not extracted"
+grep -q -- 'git push --force-with-lease="\$BRANCH:' "$ROOT/open-pr.sh" || bad "guard: explicit-lease push not extracted"
 
 # ============================ CASES =========================================
+say "-- decision matrix"
 
 # Case 1 — fresh base, identical content, PR open  => SKIP, no churn (regression).
-CASE=c1; STUB_PR=160
+begin c1; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'     # branch based on CURRENT main (no advance)
 make_work '[EVERGREEN]'                    # regenerated == branch content
-before="$(remote_branch_sha)"
+before="$(refs)"
 run_step
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "nothing to push" \
-   && [ "$(remote_branch_sha)" = "$before" ]; then
+   && [ "$(refs)" = "$before" ] && [ "$(pushes)" -eq 0 ] && [ -z "$(pr_writes)" ]; then
   ok "c1 fresh+identical+PR-open => skip, branch untouched, no churn"
-else bad "c1 expected skip; RC=$RC branch moved? out=<$OUT>"; fi
+else bad "c1 expected skip; $(state)"; fi
 
 # Case 2 — THE LIVELOCK: stale base, identical content, PR open => rebase onto main.
-CASE=c2; STUB_PR=160
+begin c2; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'     # branch based on OLD main
 advance_main_docs                          # main -> MAIN_NOW (docs only; GEN unchanged)
 make_work '[EVERGREEN]'                    # regenerated == branch content (upstream unchanged)
 run_step
 np="$(remote_branch_parent)"; ng="$(remote_branch_gen)"
-if [ "$RC" -eq 0 ] && [ "$np" = "$MAIN_NOW" ] && [ "$ng" = '[EVERGREEN]' ] \
-   && printf '%s' "$OUT" | grep -q "branch updated in place"; then
+if [ "$RC" -eq 0 ] && [ "$np" = "$MAIN_NOW" ] && [ "$ng" = '[EVERGREEN]' ] && only_evergreen_written \
+   && printf '%s' "$OUT" | grep -q "branch updated in place" && [ -z "$(pr_writes)" ]; then
   ok "c2 stale base + identical content => branch rebased onto current main (parent==MAIN_NOW)"
-else bad "c2 LIVELOCK not fixed; RC=$RC parent=$np want=$MAIN_NOW gen=$ng out=<$OUT>"; fi
+else bad "c2 LIVELOCK not fixed; want parent=$MAIN_NOW; $(state)"; fi
 
 # Case 3 — stale base, identical content, PR open, SECOND run => now skip (no loop).
-CASE=c3; STUB_PR=160
+begin c3; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'
 advance_main_docs
@@ -175,123 +246,389 @@ run_step                                   # first run: rebases (as c2)
 BRANCH_SHA="$(remote_branch_sha)"
 make_work '[EVERGREEN]'
 run_step
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "nothing to push"; then
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "nothing to push" \
+   && [ "$(pushes)" -eq 1 ] && [ "$(remote_branch_sha)" = "$BRANCH_SHA" ] \
+   && only_evergreen_written && [ -z "$(pr_writes)" ]; then
   ok "c3 after rebase, identical content + fresh base => skip (one-time rebase, not a loop)"
-else bad "c3 expected skip on 2nd run; RC=$RC out=<$OUT>"; fi
+else bad "c3 expected skip on 2nd run; $(state)"; fi
 
 # Case 4 — content differs, PR open => push update in place (existing behaviour).
-CASE=c4; STUB_PR=160
+begin c4; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'
 make_work '[EVERGREEN-v2]'                  # regenerated differs from branch
 run_step
-if [ "$RC" -eq 0 ] && [ "$(remote_branch_gen)" = '[EVERGREEN-v2]' ] \
-   && printf '%s' "$OUT" | grep -q "branch updated in place"; then
+if [ "$RC" -eq 0 ] && [ "$(remote_branch_gen)" = '[EVERGREEN-v2]' ] && only_evergreen_written \
+   && printf '%s' "$OUT" | grep -q "branch updated in place" && [ -z "$(pr_writes)" ]; then
   ok "c4 content differs + PR open => branch updated in place"
-else bad "c4 expected in-place update; RC=$RC gen=$(remote_branch_gen) out=<$OUT>"; fi
+else bad "c4 expected in-place update; $(state)"; fi
 
 # Case 5 — identical content, fresh base, but NO PR open => push + create PR
 #          (silent-green-deadlock avoidance: must not skip when no PR exists).
-CASE=c5; STUB_PR=""
+begin c5; STUB_PR=""
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'
 make_work '[EVERGREEN]'
 run_step
-if [ "$RC" -eq 0 ] && grep -q "pr create" "$CASEDIR/gh.log"; then
+if [ "$RC" -eq 0 ] && only_pr_create && only_evergreen_written; then
   ok "c5 identical content but NO open PR => does not skip; creates PR"
-else bad "c5 expected pr create; RC=$RC gh.log=$(cat "$CASEDIR/gh.log") out=<$OUT>"; fi
+else bad "c5 expected pr create; $(state)"; fi
 
-# Case 6 — branch absent (first evergreen) => plain push creates branch + PR.
-CASE=c6; STUB_PR=""; BRANCH_SHA=""
+# Case 6 — branch absent (first evergreen) => create-only push creates branch + PR.
+begin c6; STUB_PR=""; BRANCH_SHA=""
 new_origin '[MAIN]'
 make_work '[EVERGREEN]'                      # no branch exists
 run_step
 if [ "$RC" -eq 0 ] && [ "$(remote_branch_gen)" = '[EVERGREEN]' ] \
-   && grep -q "pr create" "$CASEDIR/gh.log"; then
-  ok "c6 no branch => created branch + PR (plain push, no lease)"
-else bad "c6 expected branch create; RC=$RC gen=$(remote_branch_gen) out=<$OUT>"; fi
+   && [ "$(remote_branch_parent)" = "$MAIN_BASE" ] && only_pr_create && only_evergreen_written; then
+  ok "c6 no branch => created branch on current main + PR"
+else bad "c6 expected branch create; $(state)"; fi
 
 # Case 7 — main moves DURING the run => abort red before push (TOCTOU, existing).
-CASE=c7; STUB_PR=160
+begin c7; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'
 make_work '[EVERGREEN-v2]'                    # content differs so we'd otherwise push
-beforesha="$(remote_branch_sha)"
 advance_main_docs                              # origin/main moves AFTER work pinned HEAD
+before="$(refs)"
 run_step
 if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "origin/main .*移動" \
-   && [ "$(remote_branch_sha)" = "$beforesha" ]; then
+   && [ "$(refs)" = "$before" ] && [ "$(pushes)" -eq 0 ] && [ -z "$(pr_writes)" ]; then
   ok "c7 main moved mid-run => aborts red, branch untouched"
-else bad "c7 expected abort; RC=$RC branch moved? out=<$OUT>"; fi
+else bad "c7 expected abort; $(state)"; fi
 
 # Case 8 — branch moved since observation (lease mismatch) => push rejected red.
-CASE=c8; STUB_PR=160
+begin c8; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'          # BRANCH_SHA = observed tip
 make_work '[EVERGREEN-v2]'                      # content differs => reaches push
 # another writer force-updates the remote branch after observation:
-gc "$SEED" checkout -q chore/pricing-auto
+gc "$SEED" checkout -q "$EVERGREEN"
 printf '%s\n' '[OTHER-WRITER]' > "$SEED/$GEN"; gc "$SEED" add -A; gc "$SEED" commit -qm "other"
-gc "$SEED" push -q -f origin chore/pricing-auto; gc "$SEED" checkout -q main
-other="$(remote_branch_sha)"
+gc "$SEED" push -q -f origin "$EVERGREEN"; gc "$SEED" checkout -q main
+before="$(refs)"
 run_step
-if [ "$RC" -ne 0 ] && [ "$(remote_branch_sha)" = "$other" ]; then
+if [ "$RC" -ne 0 ] && [ "$(pushes)" -eq 1 ] && [ "$(refs)" = "$before" ] && [ -z "$(pr_writes)" ]; then
   ok "c8 branch moved since observation => explicit lease rejects push, no clobber"
-else bad "c8 expected lease rejection; RC=$RC remote=$(remote_branch_sha) other=$other out=<$OUT>"; fi
+else bad "c8 expected lease rejection; $(state)"; fi
 
 # Case 9 — the same-repo fork filter is REAL (not a stubbed echo). The `gh` stub in
 #   the other cases cannot run `gh -q`'s jq, so removing the filter would not be
-#   caught there. Here we EXTRACT the actual jq expression from evergreen_pr() in
-#   the workflow and run it through `jq` against same-repo + cross-repo fixtures:
+#   caught there. Here we take the actual jq expression out of EACH step that looks up
+#   the evergreen PR (publish and reconcile, checked separately so that one cannot stand
+#   in for the other) and run it through `jq` against same-repo + cross-repo fixtures:
 #   it must keep the same-repo PR and drop a fork-only PR to empty. This FAILS if
-#   `select(.isCrossRepository | not)` is ever removed or weakened.
-CASE=c9
-JQ_EXPR="$(grep -F 'select(.isCrossRepository | not)' "$WF" | grep -F -- "-q '" | head -1 | sed "s/.*-q '//; s/'.*//")"
-if [ -z "$JQ_EXPR" ]; then
-  bad "c9 could not extract evergreen_pr jq expression from workflow"
-elif ! command -v jq >/dev/null 2>&1; then
+#   `select(.isCrossRepository | not)` is ever removed or weakened in either place.
+begin c9
+if ! command -v jq >/dev/null 2>&1; then
   bad "c9 requires jq but it is not installed — fork-filter coverage is MANDATORY, not skippable"
 else
-  r_both="$(printf '%s' '[{"number":160,"isCrossRepository":false},{"number":77,"isCrossRepository":true}]' | jq -r "$JQ_EXPR")"
-  r_fork="$(printf '%s' '[{"number":77,"isCrossRepository":true}]' | jq -r "$JQ_EXPR")"
-  r_same="$(printf '%s' '[{"number":160,"isCrossRepository":false}]' | jq -r "$JQ_EXPR")"
-  if [ "$r_both" = "160" ] && [ -z "$r_fork" ] && [ "$r_same" = "160" ]; then
-    ok "c9 evergreen_pr jq filter keeps same-repo (160), drops fork-only (empty) [real filter expr]"
-  else bad "c9 fork filter wrong: both=<$r_both> fork=<$r_fork> same=<$r_same> expr=<$JQ_EXPR>"; fi
+  wrong=""
+  for step in open-pr reconcile; do
+    JQ_EXPR="$(grep -F -- "-q '" "$ROOT/$step.sh" | sed "s/.*-q '//; s/'.*//")"   # two lookups => invalid jq => fails
+    r_both="$(printf '%s' '[{"number":77,"isCrossRepository":true},{"number":160,"isCrossRepository":false}]' | jq -r "$JQ_EXPR" 2>&1)"
+    r_fork="$(printf '%s' '[{"number":77,"isCrossRepository":true}]' | jq -r "$JQ_EXPR" 2>&1)"
+    r_same="$(printf '%s' '[{"number":160,"isCrossRepository":false}]' | jq -r "$JQ_EXPR" 2>&1)"
+    r_none="$(printf '%s' '[]' | jq -r "$JQ_EXPR" 2>&1)"
+    if [ -z "$JQ_EXPR" ] || [ "$r_both" != "160" ] || [ -n "$r_fork" ] || [ "$r_same" != "160" ] || [ -n "$r_none" ]; then
+      wrong="$wrong [$step: both=<$r_both> fork=<$r_fork> same=<$r_same> none=<$r_none> expr=<$JQ_EXPR>]"
+    fi
+  done
+  if [ -z "$wrong" ]; then
+    ok "c9 both lookups' jq filters keep the same-repo PR (160), drop a fork-only PR to empty [real filter exprs]"
+  else bad "c9 fork filter wrong:$wrong"; fi
 fi
 
-# Case 10 — fail-closed: a bad/absent branch_sha makes `merge-base --is-ancestor`
-#   exit 128 (the error code the other cases never force). The gate must NOT
-#   silently skip (that would be a livelock); it must fall through, and the
-#   explicit lease then rejects the bogus expect — loud red, no clobber.
-CASE=c10; STUB_PR=160
+# Case 10 — a GENUINE merge-base error (no injection): branch_sha is well-formed but its
+#   object is absent, so git itself exits 128. Must not silently skip (livelock) and must
+#   not reach the push at all — the operational error is what stops it, not the lease.
+begin c10; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'
 make_work '[EVERGREEN]'                        # would otherwise be the c1 skip
 BRANCH_SHA=1234567890123456789012345678901234567890   # valid-format but absent object
-before="$(remote_branch_sha)"
+before="$(refs)"
 run_step
 if printf '%s' "$OUT" | grep -q "nothing to push"; then
   bad "c10 SILENTLY SKIPPED on bad branch_sha (merge-base=128 not fail-closed => livelock risk)"
-elif [ "$RC" -ne 0 ] && [ "$(remote_branch_sha)" = "$before" ]; then
-  ok "c10 bad branch_sha (merge-base=128) => does NOT skip; fails loud; branch not clobbered (fail-closed)"
-else bad "c10 unexpected: RC=$RC branch moved? out=<$OUT>"; fi
+elif stopped_before_publish 128 "git merge-base --is-ancestor" "$before"; then
+  ok "c10 bad branch_sha (merge-base=128) => does NOT skip; stops before push; branch not clobbered"
+else bad "c10 unexpected; $(state)"; fi
 
 # Case 11 — stale base AND content differs => rebuild on current main with the new
-#   content (the combined path: both the is-ancestor and the diff conjuncts fail).
-CASE=c11; STUB_PR=160
+#   content (the combined path: neither "fresh" nor "same" holds).
+begin c11; STUB_PR=160
 new_origin '[MAIN]'
 new_branch "$MAIN_BASE" '[EVERGREEN]'
 advance_main_docs
 make_work '[EVERGREEN-v3]'                     # base stale AND regenerated content changed
 run_step
 np="$(remote_branch_parent)"; ng="$(remote_branch_gen)"
-if [ "$RC" -eq 0 ] && [ "$np" = "$MAIN_NOW" ] && [ "$ng" = '[EVERGREEN-v3]' ] \
-   && printf '%s' "$OUT" | grep -q "branch updated in place"; then
+if [ "$RC" -eq 0 ] && [ "$np" = "$MAIN_NOW" ] && [ "$ng" = '[EVERGREEN-v3]' ] && only_evergreen_written \
+   && printf '%s' "$OUT" | grep -q "branch updated in place" && [ -z "$(pr_writes)" ]; then
   ok "c11 stale base + different content => rebased onto current main with new content"
-else bad "c11: RC=$RC parent=$np want=$MAIN_NOW gen=$ng out=<$OUT>"; fi
+else bad "c11 want parent=$MAIN_NOW; $(state)"; fi
+
+# ---------------------------------------------------------------------------
+say "-- F1: branch absent at Seed => create-only"
+
+# f1a — the discriminating race: the branch appears AT CURRENT MAIN after the real Seed
+#   step saw none. Our commit is a fast-forward of it, so a plain push would advance it.
+begin f1a
+new_origin '[MAIN]'; make_clone
+run_seed; seen="$RC:$BRANCH_SHA"
+regenerate '[EVERGREEN]'
+gc "$SEED" push -q origin "$MAIN_BASE:refs/heads/$EVERGREEN"
+before="$(refs)"
+run_step
+if [ "$seen" = "0:" ] && [ "$RC" -ne 0 ] && [ "$(pushes)" -eq 1 ] \
+   && [ "$(refs)" = "$before" ] && [ -z "$(pr_writes)" ]; then
+  ok "f1a concurrently created at main tip (fast-forwardable) => push rejected, ref identical"
+else bad "f1a concurrently created branch was updated? seed=<$seen>; $(state)"; fi
+
+# f1b — same race, but the other writer's branch has its own commit.
+begin f1b
+new_origin '[MAIN]'; make_clone
+run_seed; seen="$RC:$BRANCH_SHA"
+regenerate '[EVERGREEN]'
+new_branch "$MAIN_BASE" '[OTHER-WRITER]'; BRANCH_SHA=""   # created after Seed observed absence
+before="$(refs)"
+run_step
+if [ "$seen" = "0:" ] && [ "$RC" -ne 0 ] && [ "$(pushes)" -eq 1 ] \
+   && [ "$(refs)" = "$before" ] && [ -z "$(pr_writes)" ]; then
+  ok "f1b concurrently created with other content => push rejected, ref identical"
+else bad "f1b concurrently created branch was updated? seed=<$seen>; $(state)"; fi
+
+# f1c — the narrowest window: created after our push read the remote's refs but before the
+#   update is sent (git runs pre-push exactly there). The server-side create must lose.
+begin f1c
+new_origin '[MAIN]'; make_clone
+run_seed; seen="$RC:$BRANCH_SHA"
+regenerate '[EVERGREEN]'
+mkdir -p "$WORK/.git/hooks"
+printf '#!/bin/sh\n"%s" --git-dir="%s" update-ref "refs/heads/%s" %s\n' \
+  "$REAL_GIT" "$ORIGIN" "$EVERGREEN" "$MAIN_BASE" > "$WORK/.git/hooks/pre-push"
+chmod +x "$WORK/.git/hooks/pre-push"
+run_step
+if [ "$seen" = "0:" ] && [ "$RC" -ne 0 ] && [ "$(pushes)" -eq 1 ] \
+   && [ "$(remote_branch_sha)" = "$MAIN_BASE" ] && [ -z "$(pr_writes)" ]; then
+  ok "f1c created between ref advertisement and update => server rejects, ref identical"
+else bad "f1c concurrently created branch was updated? seed=<$seen>; $(state)"; fi
+
+# f1d — the mirror image: present at Seed, deleted before the push => not resurrected.
+begin f1d; STUB_PR=""
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN-v2]'
+gc "$SEED" push -q origin ":refs/heads/$EVERGREEN"
+before="$(refs)"
+run_step
+if [ "$RC" -ne 0 ] && [ "$(pushes)" -eq 1 ] && [ "$(refs)" = "$before" ] \
+   && [ -z "$(remote_branch_sha)" ] && [ -z "$(pr_writes)" ]; then
+  ok "f1d branch deleted since observation => push rejected, not resurrected"
+else bad "f1d deleted branch was resurrected? $(state)"; fi
+
+# f1e — create-only rests on Seed having really observed absence, so a FAILED ls-remote
+#   must not be reported as an absent branch.
+begin f1e; GIT_FAULT="ls-remote --exit-code"
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_clone
+before="$(refs)"
+run_seed
+if stopped_before_publish 128 "git ls-remote" "$before" && ! grep -q '^branch_sha=' "$CASEDIR/output"; then
+  ok "f1e seed: ls-remote error => red, not reported as 'branch absent'"
+else bad "f1e output=<$(cat "$CASEDIR/output")>; $(state)"; fi
+
+# ---------------------------------------------------------------------------
+say "-- F2: a failed PR lookup is not 'no PR'"
+# (The successful-but-empty lookup is c5/c6: it creates exactly one PR.)
+
+# f2a — state that would be a clean skip; the lookup fails.
+begin f2a; STUB_PR=160; STUB_LIST_FAIL_ON=1
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN]'
+before="$(refs)"
+run_step
+if stopped_before_publish 4 "gh pr list" "$before"; then
+  ok "f2a lookup fails (identical content, PR really open) => stops; no push, no PR write"
+else bad "f2a; $(state)"; fi
+
+# f2b — content differs, so the push does not depend on the lookup; still stop first.
+begin f2b; STUB_PR=160; STUB_LIST_FAIL_ON=1
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN-v2]'
+before="$(refs)"
+run_step
+if stopped_before_publish 4 "gh pr list" "$before"; then
+  ok "f2b lookup fails (content differs) => stops before the push"
+else bad "f2b; $(state)"; fi
+
+# f2c — no branch yet: a failed lookup must not create one.
+begin f2c; STUB_LIST_FAIL_ON=1
+new_origin '[MAIN]'
+make_work '[EVERGREEN]'
+before="$(refs)"
+run_step
+if stopped_before_publish 4 "gh pr list" "$before" && [ -z "$(remote_branch_sha)" ]; then
+  ok "f2c lookup fails (no branch) => no branch created, no PR write"
+else bad "f2c; $(state)"; fi
+
+# f2d — gh printed a number and THEN failed: partial output is not an answer, so this must
+#   not turn into a green skip.
+begin f2d; STUB_PR=160; STUB_LIST_FAIL_ON=1; STUB_LIST_FAIL_STDOUT=160
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN]'
+before="$(refs)"
+run_step
+if stopped_before_publish 4 "gh pr list" "$before"; then
+  ok "f2d lookup fails after partial output => stops red, not a green skip"
+else bad "f2d; $(state)"; fi
+
+# f2e — first lookup succeeds (no PR), branch is published, SECOND lookup fails: must not
+#   fall into `gh pr create`. The next run, with a working lookup, opens the one PR.
+begin f2e; STUB_PR=""; STUB_LIST_FAIL_ON=2
+new_origin '[MAIN]'
+make_work '[EVERGREEN]'
+run_step
+first=no
+if [ "$RC" -eq 4 ] && printf '%s\n' "$OUT" | grep '^::error::' | grep -qF "gh pr list" \
+   && [ "$(pushes)" -eq 1 ] && [ "$(remote_branch_gen)" = '[EVERGREEN]' ] \
+   && [ "$(remote_branch_parent)" = "$MAIN_BASE" ] && only_evergreen_written && [ -z "$(pr_writes)" ]; then
+  first=yes
+fi
+detail="$(state)"
+STUB_LIST_FAIL_ON=""; BRANCH_SHA="$(remote_branch_sha)"
+make_work '[EVERGREEN]'
+run_step
+if [ "$first" = yes ] && [ "$RC" -eq 0 ] && only_pr_create && only_evergreen_written; then
+  ok "f2e lookup fails after the push => stops red, no gh pr create; next run opens the PR"
+else bad "f2e first run: $detail; next run: $(state)"; fi
+
+# f2f/g/h — the Reconcile step does the same lookup before it comments and closes.
+begin f2f; WORK="$CASEDIR"; STUB_PR=160; STUB_LIST_FAIL_ON=1; VALIDATE_OUTCOME=failure
+run_body "$ROOT/reconcile.sh"
+if [ "$RC" -eq 4 ] && [ -z "$(pr_writes)" ]; then
+  ok "f2f reconcile: lookup fails => red, nothing commented or closed"
+else bad "f2f RC=$RC gh=<$(cat "$GH_LOG")> out=<$OUT>"; fi
+begin f2g; WORK="$CASEDIR"; STUB_PR=""; VALIDATE_OUTCOME=failure
+run_body "$ROOT/reconcile.sh"
+if [ "$RC" -eq 0 ] && [ -z "$(pr_writes)" ]; then
+  ok "f2g reconcile: lookup succeeds, no PR => green no-op"
+else bad "f2g RC=$RC gh=<$(cat "$GH_LOG")> out=<$OUT>"; fi
+begin f2h; WORK="$CASEDIR"; STUB_PR=160; VALIDATE_OUTCOME=skipped
+run_body "$ROOT/reconcile.sh"
+if [ "$RC" -eq 0 ] && [ "$(pr_writes | cut -d' ' -f1-4)" = "gh pr comment 160
+gh pr close 160" ]; then
+  ok "f2h reconcile: lookup finds the PR => comments on and closes exactly that PR"
+else bad "f2h RC=$RC gh=<$(cat "$GH_LOG")> out=<$OUT>"; fi
+
+# ---------------------------------------------------------------------------
+say "-- F3: exit 0 / exit 1 are answers, anything else stops publication"
+# (Exit 0 and exit 1 of both commands are c1, c2, c4 and c11.)
+
+# f3a — merge-base fails operationally although the seed SHA is valid and present. The
+#   lease would accept a push here, so only the exit-code check can stop publication.
+begin f3a; STUB_PR=160; GIT_FAULT="merge-base --is-ancestor"
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN]'
+before="$(refs)"
+run_step
+if gc "$WORK" cat-file -e "$BRANCH_SHA^{commit}" && [ "$BRANCH_SHA" = "$(remote_branch_sha)" ] \
+   && [ "$(grep -c . "$FAULT_LOG")" -eq 1 ] \
+   && stopped_before_publish 128 "git merge-base --is-ancestor" "$before"; then
+  ok "f3a valid seed SHA + merge-base error (identical content) => stops; ref identical"
+else bad "f3a fault=<$(cat "$FAULT_LOG")>; $(state)"; fi
+
+# f3b — same fault when there is a genuine change to publish.
+begin f3b; STUB_PR=160; GIT_FAULT="merge-base --is-ancestor"
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN-v2]'
+before="$(refs)"
+run_step
+if gc "$WORK" cat-file -e "$BRANCH_SHA^{commit}" && [ "$(grep -c . "$FAULT_LOG")" -eq 1 ] \
+   && stopped_before_publish 128 "git merge-base --is-ancestor" "$before"; then
+  ok "f3b valid seed SHA + merge-base error (content differs) => stops; ref identical"
+else bad "f3b fault=<$(cat "$FAULT_LOG")>; $(state)"; fi
+
+# f3c — git diff --quiet fails operationally in the publish step.
+begin f3c; STUB_PR=160; GIT_FAULT="diff --quiet"
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN]'
+before="$(refs)"
+run_step
+if [ "$(grep -c . "$FAULT_LOG")" -eq 1 ] && stopped_before_publish 128 "git diff --quiet" "$before"; then
+  ok "f3c valid seed SHA + git diff error => stops; ref identical"
+else bad "f3c fault=<$(cat "$FAULT_LOG")>; $(state)"; fi
+
+# f3d — not just 128: every exit code other than 0/1 is an operational error.
+missed=""
+for fault in "merge-base --is-ancestor" "diff --quiet"; do
+  for code in 2 129 137 255; do
+    begin "f3d-${fault%% *}-$code"; STUB_PR=160; GIT_FAULT="$fault"; GIT_FAULT_RC="$code"
+    new_origin '[MAIN]'
+    new_branch "$MAIN_BASE" '[EVERGREEN]'
+    make_work '[EVERGREEN]'
+    before="$(refs)"
+    run_step
+    stopped_before_publish "$code" "git $fault" "$before" || missed="$missed [git $fault=$code: $(state)]"
+  done
+done
+if [ -z "$missed" ]; then ok "f3d exit 2/129/137/255 from either command => stops, exit code propagated"
+else bad "f3d$missed"; fi
+
+# f3e — the Detect step runs git diff --quiet too. An error there must yield NO answer:
+#   "true" would publish, "false" would make Reconcile close the PR.
+begin f3e; STUB_PR=160; GIT_FAULT="diff --quiet"
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_clone; run_seed
+regenerate '[EVERGREEN]'
+before="$(refs)"
+run_detect
+if [ -z "$CHANGED" ] && [ "$(grep -c . "$FAULT_LOG")" -eq 1 ] \
+   && stopped_before_publish 128 "git diff --quiet" "$before"; then
+  ok "f3e detect: git diff error => red, no 'changed' output (neither publish nor reconcile)"
+else bad "f3e changed=<$CHANGED>; $(state)"; fi
+
+# f3f — and its two real answers still work.
+begin f3f
+new_origin '[MAIN]'; make_clone
+run_detect; same="$RC:$CHANGED"
+regenerate '[EVERGREEN]'
+run_detect; diff="$RC:$CHANGED"
+if [ "$same" = "0:false" ] && [ "$diff" = "0:true" ]; then
+  ok "f3f detect: identical => changed=false; different => changed=true"
+else bad "f3f same=<$same> diff=<$diff> out=<$OUT>"; fi
+
+# ---------------------------------------------------------------------------
+say "-- end to end: Seed -> regenerate -> Detect -> Open pull request"
+
+# e1 — the livelock through the real step chain, so the Seed output that reaches the
+#   publish step is the workflow's own. First run rebuilds on current main; second skips.
+begin e1; STUB_PR=160
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'; tip="$BRANCH_SHA"
+advance_main_docs
+make_clone; run_seed; seen1="$RC:$BRANCH_SHA"
+regenerate '[EVERGREEN]'; run_detect; det1="$RC:$CHANGED"
+run_step; rc1="$RC"; new="$(remote_branch_sha)"; par1="$(remote_branch_parent)"
+make_clone; run_seed; seen2="$RC:$BRANCH_SHA"
+regenerate '[EVERGREEN]'; run_detect; det2="$RC:$CHANGED"
+run_step
+if [ "$seen1" = "0:$tip" ] && [ "$det1" = "0:true" ] && [ "$rc1" -eq 0 ] && [ "$par1" = "$MAIN_NOW" ] \
+   && [ "$seen2" = "0:$new" ] && [ "$det2" = "0:true" ] && [ "$RC" -eq 0 ] \
+   && [ "$(remote_branch_sha)" = "$new" ] && [ "$(pushes)" -eq 1 ] && [ -z "$(pr_writes)" ] \
+   && only_evergreen_written; then
+  ok "e1 stale evergreen => rebuilt once on current main, then skipped; one push, no PR write"
+else bad "e1 seen1=<$seen1> det1=<$det1> rc1=$rc1 par1=$par1 seen2=<$seen2> det2=<$det2>; $(state)"; fi
 
 say ""
-say "lifecycle: $PASS passed, $FAIL failed"
-rm -rf "$ROOT"
-[ "$FAIL" -eq 0 ]
+say "lifecycle: $PASS passed, $FAIL failed (expected $EXPECTED_PASS cases)"
+[ "$FAIL" -eq 0 ] && [ "$PASS" -eq "$EXPECTED_PASS" ]
