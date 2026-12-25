@@ -16,10 +16,12 @@
 #         subcommands to exit with an operational error.
 # Bash never sees how the steps are wired together: their order, the `id:` through which a
 # later step reads a result, and the `if:` that decides whether it still runs after a
-# failure. g1 reads those from the workflow and evaluates the real `if:` expressions.
+# failure. g1 evaluates the real `if:` expressions, and compares every line of the steps
+# that no case runs with a copy, so an edit it does not know about is a failure too.
 #
-# NOT COVERED: GitHub itself (its receive-pack, the API, the runner), the price
-# generator and the validator (see test-pricing-dispositions.py).
+# NOT COVERED: GitHub itself (its receive-pack, the API, the runner); the workflow outside
+# the job's steps (triggers, permissions, concurrency); the price generator and the
+# validator (see test-pricing-dispositions.py).
 #
 # Run:  bash Scripts/test-pricing-refresh-lifecycle.sh
 # Exit: 0 = every expected case passed; 1 = a failure or a missing case; 2 = the
@@ -64,6 +66,7 @@ extract_step() {  # $1 = exact step name, $2 = output file
   [ -s "$2" ]             || { say "EXTRACTION GUARD FAILED: no run block for step '$1'"; exit 2; }
   ! grep -q '\${{' "$2"   || { say "EXTRACTION GUARD FAILED: unsubstituted expression in step '$1'"; exit 2; }
   bash -n "$2"            || { say "EXTRACTION GUARD FAILED: step '$1' does not parse"; exit 2; }
+  printf '      - name: %s\n' "$1" >> "$ROOT/extracted"
 }
 
 # ---- gh stub: lookup via STUB_PR; anything but a lookup is logged as a write -
@@ -212,25 +215,26 @@ stopped_before_publish() {
 # earlier steps succeeded (true|false), $3 = steps.diff.outputs.changed, $4 =
 # steps.validate.outcome. Prints 1, 0, or ? (a missing step, or an expression this does not
 # understand: a failure, never a guess).
-# Understood: the status functions, and those two values compared with a quoted string, joined
-# by && || ( ). There jq agrees with GitHub once case is folded (GitHub ignores case). It does
-# not beyond that: GitHub coerces types, so an empty output == 0, == null and == false.
+# Understood: success(), failure(), always(), and those two values compared with a quoted
+# string, joined by && || ( ). There jq agrees with GitHub once case is folded (GitHub ignores
+# case; the values passed in are lower case already). It does not beyond that: GitHub coerces
+# types, so an empty output == 0, == null and == false.
 step_runs() {
   local e rest
   grep -qxF "      - name: $1" "$WF" || { printf '?'; return; }
   e="$(awk -v want="      - name: $1" '
     $0 == want { s=1; next } s && /^      - / { exit } s && sub(/^        if: /, "") { print tolower($0); exit }' "$WF")"
   rest="$(printf '%s' "$e" | sed -E "s/steps\.(diff\.outputs\.changed|validate\.outcome) *[!=]= *'[a-z]*'//g
-    s/(success|failure|always|cancelled)\(\)//g; s/&&//g; s/\|\|//g; s/[() ]//g")"
+    s/(success|failure|always)\(\)//g; s/&&//g; s/\|\|//g; s/[() ]//g")"
   [ -z "$rest" ] || { printf '?'; return; }
   # GitHub applies a default success() unless the condition itself has a status function.
   case "$e" in
     "") e='success()' ;;
-    *"success()"*|*"failure()"*|*"always()"*|*"cancelled()"*) ;;
+    *"success()"*|*"failure()"*|*"always()"*) ;;
     *) e="success() && ($e)" ;;
   esac
   e="$(printf '%s' "$e" | sed "s/'/\"/g; s/&&/and/g; s/||/or/g
-    s/success()/\$ok/g; s/failure()/(\$ok|not)/g; s/always()/true/g; s/cancelled()/false/g
+    s/success()/\$ok/g; s/failure()/(\$ok|not)/g; s/always()/true/g
     s/steps\.diff\.outputs\.changed/\$changed/g; s/steps\.validate\.outcome/\$validate/g")"
   case "$(jq -n --argjson ok "$2" --arg changed "$3" --arg validate "$4" "$e" 2>/dev/null)" in
     true) printf 1 ;; false) printf 0 ;; *) printf '?' ;;
@@ -716,13 +720,53 @@ else bad "f3g fault=<$(cat "$FAULT_LOG")>; $(state)"; fi
 say "-- step conditions: what still runs after an error"
 
 # g1 — a step that stops only protects anything if the steps after it do not run. That takes
-#   the right order (Validate before the publish step), the right `id:` (with a wrong one the
-#   result reads as empty: a green run that never publishes) and the right `if:`. Columns:
-#   Regenerate, Detect, Validate, Open pull request, Reconcile.
+#   the right `if:` (evaluated below), order and `id:`, and no other step that writes a result
+#   or runs regardless. So every line of the steps that no case runs is compared with a copy:
+#   all but the bodies extracted above, comments, and the commit an action is pinned to.
+#   Changing one is fine once it is clear that nothing publishes, and Reconcile does not run,
+#   after an error; then update the copy.
 begin g1
-wiring="$(sed -nE 's/^      - name: (Sync|Seed|Regenerate|Detect|Validate|Open|Reconcile) .*/\1/p
-  s/^        id: (seed|diff|validate)$/=\1/p' "$WF" | tr '\n' ' ')"
+cat > "$ROOT/steps.want" <<'STEPS'
+      - uses: actions/checkout
+        with:
+          fetch-depth: 0
+      - name: Sync to live origin/main
+        run: |
+          git fetch -q origin main
+          git reset --hard origin/main
+      - name: Seed generated state from open evergreen branch
+        id: seed
+        run: |
+      - name: Regenerate generated price list from OpenRouter
+        run: python3 Scripts/update-price-list.py
+      - name: Detect changes
+        id: diff
+        run: |
+      - name: Validate (schema + drift vs HEAD)
+        id: validate
+        if: steps.diff.outputs.changed == 'true'
+        run: python3 Scripts/validate-price-list.py --base HEAD
+      - name: Open pull request
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+      - name: Reconcile stale evergreen PR
+        if: always() && (steps.validate.outcome == 'failure' || steps.diff.outputs.changed == 'false')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+STEPS
+steps_diff="$(awk '
+  NR == FNR                    { extracted[$0] = 1; next }
+  /^ *$/ || (body && /^         /) { next }            # blank, or still inside an extracted body
+  /^    steps:$/               { on = 1; next }
+  !on || /^ *#/                { next }
+  /^      -/                   { runs = ($0 in extracted) }
+  { body = (runs && /^        run: [|]$/); sub(/ +#.*/, ""); if (/uses:/) sub(/@[0-9a-f]+$/, ""); print }
+' "$ROOT/extracted" "$WF" | diff "$ROOT/steps.want" - 2>&1)"; steps_rc=$?   # 0 = same; an error is not
 got=""
+# Columns: Regenerate, Detect, Validate, Open pull request, Reconcile.
 while IFS='|' read -r ok_so_far changed validate; do
   row=""
   for step in "Regenerate generated price list from OpenRouter" "Detect changes" \
@@ -739,10 +783,9 @@ false|true|success
 SCENARIOS
 # In order: an error up to and including Detect (nothing may run, Reconcile included); no
 # change; a validated change; validation rejected it; the publish step itself stopped.
-if [ "$got" = " 00000 11001 11110 00001 00000" ] \
-   && [ "$wiring" = "Sync Seed =seed Regenerate Detect =diff Validate =validate Open Reconcile " ]; then
+if [ "$got" = " 00000 11001 11110 00001 00000" ] && [ "$steps_rc" -eq 0 ]; then
   ok "g1 after an error neither publish nor reconcile runs; the regular paths still do"
-else bad "g1 want=< 00000 11001 11110 00001 00000> got=<$got> wiring=<$wiring>"; fi
+else bad "g1 want=< 00000 11001 11110 00001 00000> got=<$got>; steps that changed: <$steps_diff>"; fi
 
 # ---------------------------------------------------------------------------
 say "-- end to end: Seed -> regenerate -> Detect -> Open pull request"
