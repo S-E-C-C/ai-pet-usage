@@ -4,7 +4,7 @@
 # explicit-lease / create-only push, and the rule that an operational error from
 # git or gh stops publication instead of being read as an answer.
 #
-# WHY THIS SHAPE: apart from the extraction guards it does NOT assert on workflow
+# WHY THIS SHAPE: apart from the extraction guards and g1 it does NOT assert on workflow
 # text. It EXTRACTS the actual bash of the Seed, Detect, "Open pull request" and
 # Reconcile steps, substitutes only the GitHub expressions they contain, and RUNS
 # that bash against throwaway local git remotes. Assertions are on the resulting
@@ -14,8 +14,9 @@
 #         jq, so c9 runs the workflow's real jq expressions separately.
 #   git — a pass-through to the real git that logs pushes and can force chosen
 #         subcommands to exit with an operational error.
-# Whether a later step runs at all after a failure is decided by its `if:`, which bash
-# never sees; g1 evaluates the workflow's real `if:` expressions.
+# Bash never sees how the steps are wired together: their order, the `id:` through which a
+# later step reads a result, and the `if:` that decides whether it still runs after a
+# failure. g1 reads those from the workflow and evaluates the real `if:` expressions.
 #
 # NOT COVERED: GitHub itself (its receive-pack, the API, the runner), the price
 # generator and the validator (see test-pricing-dispositions.py).
@@ -207,15 +208,21 @@ stopped_before_publish() {
 }
 
 # ---- step conditions --------------------------------------------------------
-# Would GitHub run this step? Evaluates its real `if:` with jq, whose ==/and/or have the same
-# meaning and precedence. $1 = step name, $2 = have all earlier steps succeeded (true|false),
-# $3 = steps.diff.outputs.changed, $4 = steps.validate.outcome. Prints 1, 0, or ? (a missing
-# step, or an expression this does not understand: a failure, never a guess).
+# Would GitHub run this step? Evaluates its real `if:` with jq. $1 = step name, $2 = have all
+# earlier steps succeeded (true|false), $3 = steps.diff.outputs.changed, $4 =
+# steps.validate.outcome. Prints 1, 0, or ? (a missing step, or an expression this does not
+# understand: a failure, never a guess).
+# Understood: the status functions, and those two values compared with a quoted string, joined
+# by && || ( ). There jq agrees with GitHub once case is folded (GitHub ignores case). It does
+# not beyond that: GitHub coerces types, so an empty output == 0, == null and == false.
 step_runs() {
-  local e
+  local e rest
   grep -qxF "      - name: $1" "$WF" || { printf '?'; return; }
   e="$(awk -v want="      - name: $1" '
-    $0 == want { s=1; next } s && /^      - / { exit } s && sub(/^        if: /, "") { print; exit }' "$WF")"
+    $0 == want { s=1; next } s && /^      - / { exit } s && sub(/^        if: /, "") { print tolower($0); exit }' "$WF")"
+  rest="$(printf '%s' "$e" | sed -E "s/steps\.(diff\.outputs\.changed|validate\.outcome) *[!=]= *'[a-z]*'//g
+    s/(success|failure|always|cancelled)\(\)//g; s/&&//g; s/\|\|//g; s/[() ]//g")"
+  [ -z "$rest" ] || { printf '?'; return; }
   # GitHub applies a default success() unless the condition itself has a status function.
   case "$e" in
     "") e='success()' ;;
@@ -708,9 +715,13 @@ else bad "f3g fault=<$(cat "$FAULT_LOG")>; $(state)"; fi
 # ---------------------------------------------------------------------------
 say "-- step conditions: what still runs after an error"
 
-# g1 — a step that stops only protects anything if the steps after it do not run. Columns:
+# g1 — a step that stops only protects anything if the steps after it do not run. That takes
+#   the right order (Validate before the publish step), the right `id:` (with a wrong one the
+#   result reads as empty: a green run that never publishes) and the right `if:`. Columns:
 #   Regenerate, Detect, Validate, Open pull request, Reconcile.
 begin g1
+wiring="$(sed -nE 's/^      - name: (Sync|Seed|Regenerate|Detect|Validate|Open|Reconcile) .*/\1/p
+  s/^        id: (seed|diff|validate)$/=\1/p' "$WF" | tr '\n' ' ')"
 got=""
 while IFS='|' read -r ok_so_far changed validate; do
   row=""
@@ -728,9 +739,10 @@ false|true|success
 SCENARIOS
 # In order: an error up to and including Detect (nothing may run, Reconcile included); no
 # change; a validated change; validation rejected it; the publish step itself stopped.
-if [ "$got" = " 00000 11001 11110 00001 00000" ]; then
+if [ "$got" = " 00000 11001 11110 00001 00000" ] \
+   && [ "$wiring" = "Sync Seed =seed Regenerate Detect =diff Validate =validate Open Reconcile " ]; then
   ok "g1 after an error neither publish nor reconcile runs; the regular paths still do"
-else bad "g1 want=< 00000 11001 11110 00001 00000> got=<$got>"; fi
+else bad "g1 want=< 00000 11001 11110 00001 00000> got=<$got> wiring=<$wiring>"; fi
 
 # ---------------------------------------------------------------------------
 say "-- end to end: Seed -> regenerate -> Detect -> Open pull request"
