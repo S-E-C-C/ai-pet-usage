@@ -4,18 +4,20 @@
 # explicit-lease / create-only push, and the rule that an operational error from
 # git or gh stops publication instead of being read as an answer.
 #
-# WHY THIS SHAPE: apart from two extraction guards it does NOT assert on workflow
+# WHY THIS SHAPE: apart from the extraction guards it does NOT assert on workflow
 # text. It EXTRACTS the actual bash of the Seed, Detect, "Open pull request" and
 # Reconcile steps, substitutes only the GitHub expressions they contain, and RUNS
 # that bash against throwaway local git remotes. Assertions are on the resulting
 # remote refs and on the recorded gh/git calls. Two commands are wrapped:
-#   gh  — a stub (PR lookup result or failure; every other call is recorded as a
-#         PR write). It cannot run `gh -q`'s jq, so the same-repo fork filter is
-#         covered separately by c9, which runs the workflow's real jq expression.
-#   git — a pass-through to the real git that logs pushes and can force one
-#         subcommand to exit with an operational error.
+#   gh  — a stub. It answers only the exact evergreen PR lookup (or fails it on
+#         demand) and records every other call as a PR write. It cannot run `gh -q`'s
+#         jq, so c9 runs the workflow's real jq expressions separately.
+#   git — a pass-through to the real git that logs pushes and can force chosen
+#         subcommands to exit with an operational error.
+# Whether a later step runs at all after a failure is decided by its `if:`, which bash
+# never sees; g1 evaluates the workflow's real `if:` expressions.
 #
-# NOT COVERED: step `if:` conditions (evaluated by GitHub, not by bash), the price
+# NOT COVERED: GitHub itself (its receive-pack, the API, the runner), the price
 # generator and the validator (see test-pricing-dispositions.py).
 #
 # Run:  bash Scripts/test-pricing-refresh-lifecycle.sh
@@ -28,7 +30,7 @@ WF="$(cd "$(dirname "$0")/.." && pwd)/.github/workflows/pricing-refresh.yml"
 GEN="Sources/UsageCore/Resources/model-prices-generated.json"
 GENDIR="Sources/UsageCore/Resources"
 EVERGREEN="chore/pricing-auto"
-EXPECTED_PASS=31   # bump when adding a case; a case that silently stops running is a failure
+EXPECTED_PASS=35   # bump when adding a case; a case that silently stops running is a failure
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pricing-lifecycle.XXXXXX")" || exit 2
 trap 'rm -rf "$ROOT"' EXIT
 REAL_GIT="$(command -v git)"
@@ -70,6 +72,12 @@ write_stubs() {
 #!/usr/bin/env bash
 { printf 'gh'; printf ' %q' "$@"; printf '\n'; } >> "$GH_LOG"   # one line per call
 if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+  # Answer only the exact lookup (these four options plus -q): a query for another branch,
+  # base or state, or one with an extra filter, must not be handed this PR.
+  for want in "--head $EVERGREEN" "--base main" "--state open" "--json number,isCrossRepository"; do
+    case " $* " in *" $want "*) ;; *) echo "gh stub: lookup without '$want'" >&2; exit 64 ;; esac
+  done
+  [ "$#" -eq 12 ] || { echo "gh stub: unexpected lookup arguments" >&2; exit 64; }
   n="$(grep -c '^gh pr list ' "$GH_LOG")"                       # this call's ordinal
   if [ "${STUB_LIST_FAIL_ON:-}" = "$n" ]; then
     printf '%s' "${STUB_LIST_FAIL_STDOUT:-}"
@@ -86,11 +94,12 @@ STUB
   cat > "$ROOT/bin/git" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1" = "push" ]; then echo "git $*" >> "$PUSH_LOG"; fi
-if [ -n "${GIT_FAULT:-}" ] && [ "$1 ${2:-}" = "$GIT_FAULT" ]; then
+# shellcheck disable=SC2254  # GIT_FAULT is a glob over "<subcommand> <first argument>"
+case "$1 ${2:-}" in ${GIT_FAULT:-no-fault})
   echo "git $*" >> "$FAULT_LOG"
   echo "fatal: injected operational error" >&2
-  exit "$GIT_FAULT_RC"
-fi
+  exit "$GIT_FAULT_RC" ;;
+esac
 exec "$REAL_GIT" "$@"
 STUB
   chmod +x "$ROOT/bin/gh" "$ROOT/bin/git"
@@ -142,6 +151,7 @@ make_clone() {
   WORK="$CASEDIR/work"; rm -rf "$WORK"; git clone -q "$ORIGIN" "$WORK"
   gc "$WORK" config user.email t@t.t; gc "$WORK" config user.name t
   gc "$WORK" reset -q --hard origin/main
+  gc "$WORK" fetch -q origin main   # like actions/checkout: an earlier fetch has left a FETCH_HEAD behind
 }
 regenerate() { printf '%s\n' "$1" > "$WORK/$GEN"; }   # stands in for update-price-list.py
 # Shortcut for cases that set BRANCH_SHA themselves instead of running the Seed step:
@@ -158,7 +168,7 @@ make_work() {
 # pricing-refresh.yml sets no `shell:`, so the runner invokes `bash -e {0}` (no
 # pipefail). Mirror exactly that: a step that needs more must enable it itself.
 run_body() {  # $1 = extracted body. Sets RC, OUT.
-  OUT="$( cd "$WORK" && PATH="$ROOT/bin:$PATH" REAL_GIT="$REAL_GIT" GH_TOKEN=x \
+  OUT="$( cd "$WORK" && PATH="$ROOT/bin:$PATH" REAL_GIT="$REAL_GIT" GH_TOKEN=x EVERGREEN="$EVERGREEN" \
           GH_LOG="$GH_LOG" PUSH_LOG="$PUSH_LOG" FAULT_LOG="$FAULT_LOG" \
           STUB_PR="$STUB_PR" STUB_LIST_FAIL_ON="$STUB_LIST_FAIL_ON" \
           STUB_LIST_FAIL_STDOUT="$STUB_LIST_FAIL_STDOUT" STUB_LIST_RC="$STUB_LIST_RC" \
@@ -187,7 +197,7 @@ refs() { gc "$ORIGIN" for-each-ref --format='%(refname)=%(objectname)'; }   # ev
 only_evergreen_written() { [ "$(refs | grep -v "^refs/heads/$EVERGREEN=")" = "refs/heads/main=$MAIN_NOW" ]; }
 pushes() { grep -c . "$PUSH_LOG"; }
 pr_writes() { grep -v '^gh pr list ' "$GH_LOG"; }   # fail-closed: any non-lookup gh call is a write
-only_pr_create() { [ "$(pr_writes | grep -c .)" -eq 1 ] && pr_writes | grep -q '^gh pr create '; }
+only_pr_create() { [ "$(pr_writes | grep -c .)" -eq 1 ] && pr_writes | grep -q "^gh pr create --base main --head $EVERGREEN "; }
 # The step stopped on an operational error BEFORE publishing: exit code $1 propagated,
 # an ::error:: line naming $2, every remote ref identical to $3, no push even
 # attempted, no PR write.
@@ -196,7 +206,36 @@ stopped_before_publish() {
     && [ "$(refs)" = "$3" ] && [ "$(pushes)" -eq 0 ] && [ -z "$(pr_writes)" ]
 }
 
+# ---- step conditions --------------------------------------------------------
+# Would GitHub run this step? Evaluates its real `if:` with jq, whose ==/and/or have the same
+# meaning and precedence. $1 = step name, $2 = have all earlier steps succeeded (true|false),
+# $3 = steps.diff.outputs.changed, $4 = steps.validate.outcome. Prints 1, 0, or ? (a missing
+# step, or an expression this does not understand: a failure, never a guess).
+step_runs() {
+  local e
+  grep -qxF "      - name: $1" "$WF" || { printf '?'; return; }
+  e="$(awk -v want="      - name: $1" '
+    $0 == want { s=1; next } s && /^      - / { exit } s && sub(/^        if: /, "") { print; exit }' "$WF")"
+  # GitHub applies a default success() unless the condition itself has a status function.
+  case "$e" in
+    "") e='success()' ;;
+    *"success()"*|*"failure()"*|*"always()"*|*"cancelled()"*) ;;
+    *) e="success() && ($e)" ;;
+  esac
+  e="$(printf '%s' "$e" | sed "s/'/\"/g; s/&&/and/g; s/||/or/g
+    s/success()/\$ok/g; s/failure()/(\$ok|not)/g; s/always()/true/g; s/cancelled()/false/g
+    s/steps\.diff\.outputs\.changed/\$changed/g; s/steps\.validate\.outcome/\$validate/g")"
+  case "$(jq -n --argjson ok "$2" --arg changed "$3" --arg validate "$4" "$e" 2>/dev/null)" in
+    true) printf 1 ;; false) printf 0 ;; *) printf '?' ;;
+  esac
+}
+
 # ============================ BOOTSTRAP =====================================
+# run_body and step_runs assume the runner's defaults for a failing command: `bash -e`, and
+# a failed step fails the job. An override would make both of them test something else.
+if grep -nE '^ *(- )?(shell|defaults|continue-on-error):' "$WF"; then
+  say "EXTRACTION GUARD FAILED: the workflow overrides default failure handling (above)"; exit 2
+fi
 extract_step "Seed generated state from open evergreen branch" "$ROOT/seed.sh"
 extract_step "Detect changes"                                  "$ROOT/detect.sh"
 extract_step "Open pull request"                               "$ROOT/open-pr.sh"
@@ -440,6 +479,25 @@ if stopped_before_publish 128 "git ls-remote" "$before" && ! grep -q '^branch_sh
   ok "f1e seed: ls-remote error => red, not reported as 'branch absent'"
 else bad "f1e output=<$(cat "$CASEDIR/output")>; $(state)"; fi
 
+# f1f — nor may a branch that IS there come out as absent because a later git command in the
+#   Seed step failed: an empty branch_sha would turn the lease into create-only.
+missed=""
+for fault in "fetch -q" "restore --worktree" "rev-parse FETCH_HEAD"; do
+  begin "f1f-${fault%% *}"; GIT_FAULT="$fault"
+  new_origin '[MAIN]'
+  new_branch "$MAIN_BASE" '[EVERGREEN]'
+  make_clone
+  before="$(refs)"
+  run_seed
+  if [ "$RC" -ne 128 ] || [ "$(grep -c . "$FAULT_LOG")" -ne 1 ] || [ "$(refs)" != "$before" ] \
+     || grep -q '^branch_sha=' "$CASEDIR/output"; then
+    missed="$missed [git $fault: output=<$(cat "$CASEDIR/output")> $(state)]"
+  fi
+done
+if [ -z "$missed" ]; then
+  ok "f1f seed: branch present but fetch/restore/rev-parse fails => red, not 'branch absent'"
+else bad "f1f$missed"; fi
+
 # ---------------------------------------------------------------------------
 say "-- F2: a failed PR lookup is not 'no PR'"
 # (The successful-but-empty lookup is c5/c6: it creates exactly one PR.)
@@ -526,6 +584,32 @@ gh pr close 160" ]; then
   ok "f2h reconcile: lookup finds the PR => comments on and closes exactly that PR"
 else bad "f2h RC=$RC gh=<$(cat "$GH_LOG")> out=<$OUT>"; fi
 
+# f2i — not just exit 4: any failure of gh is a failed lookup, at each of the three lookups.
+missed=""
+for code in 1 2 127 255; do
+  begin "f2i-first-$code"; STUB_PR=160; STUB_LIST_FAIL_ON=1; STUB_LIST_RC="$code"
+  new_origin '[MAIN]'
+  new_branch "$MAIN_BASE" '[EVERGREEN]'
+  make_work '[EVERGREEN-v2]'
+  before="$(refs)"
+  run_step
+  stopped_before_publish "$code" "gh pr list" "$before" || missed="$missed [before push, exit $code: $(state)]"
+
+  begin "f2i-second-$code"; STUB_LIST_FAIL_ON=2; STUB_LIST_RC="$code"
+  new_origin '[MAIN]'
+  make_work '[EVERGREEN]'
+  run_step
+  { [ "$RC" -eq "$code" ] && [ "$(pushes)" -eq 1 ] && only_evergreen_written && [ -z "$(pr_writes)" ]; } \
+    || missed="$missed [after push, exit $code: $(state)]"
+
+  begin "f2i-reconcile-$code"; WORK="$CASEDIR"; STUB_PR=160; STUB_LIST_FAIL_ON=1; STUB_LIST_RC="$code"; VALIDATE_OUTCOME=failure
+  run_body "$ROOT/reconcile.sh"
+  { [ "$RC" -eq "$code" ] && [ -z "$(pr_writes)" ]; } \
+    || missed="$missed [reconcile, exit $code: RC=$RC gh=<$(cat "$GH_LOG")>]"
+done
+if [ -z "$missed" ]; then ok "f2i lookup exit 1/2/127/255 => red, exit code propagated, no PR write"
+else bad "f2i$missed"; fi
+
 # ---------------------------------------------------------------------------
 say "-- F3: exit 0 / exit 1 are answers, anything else stops publication"
 # (Exit 0 and exit 1 of both commands are c1, c2, c4 and c11.)
@@ -606,6 +690,47 @@ run_detect; diff="$RC:$CHANGED"
 if [ "$same" = "0:false" ] && [ "$diff" = "0:true" ]; then
   ok "f3f detect: identical => changed=false; different => changed=true"
 else bad "f3f same=<$same> diff=<$diff> out=<$OUT>"; fi
+
+# f3g — main HAS moved, but git fails for both sides of the comparison that should notice:
+#   "empty equals empty" must not pass for "main has not moved".
+begin f3g; STUB_PR=160; GIT_FAULT="rev-parse *"
+new_origin '[MAIN]'
+new_branch "$MAIN_BASE" '[EVERGREEN]'
+make_work '[EVERGREEN-v2]'
+advance_main_docs
+before="$(refs)"
+run_step
+if [ "$RC" -eq 128 ] && [ "$(grep -c . "$FAULT_LOG")" -ge 1 ] && [ "$(refs)" = "$before" ] \
+   && [ "$(pushes)" -eq 0 ] && [ -z "$(pr_writes)" ]; then
+  ok "f3g main-moved guard: rev-parse error => stops before publishing"
+else bad "f3g fault=<$(cat "$FAULT_LOG")>; $(state)"; fi
+
+# ---------------------------------------------------------------------------
+say "-- step conditions: what still runs after an error"
+
+# g1 — a step that stops only protects anything if the steps after it do not run. Columns:
+#   Regenerate, Detect, Validate, Open pull request, Reconcile.
+begin g1
+got=""
+while IFS='|' read -r ok_so_far changed validate; do
+  row=""
+  for step in "Regenerate generated price list from OpenRouter" "Detect changes" \
+              "Validate (schema + drift vs HEAD)" "Open pull request" "Reconcile stale evergreen PR"; do
+    row="$row$(step_runs "$step" "$ok_so_far" "$changed" "$validate")"
+  done
+  got="$got $row"
+done <<'SCENARIOS'
+false||skipped
+true|false|skipped
+true|true|success
+false|true|failure
+false|true|success
+SCENARIOS
+# In order: an error up to and including Detect (nothing may run, Reconcile included); no
+# change; a validated change; validation rejected it; the publish step itself stopped.
+if [ "$got" = " 00000 11001 11110 00001 00000" ]; then
+  ok "g1 after an error neither publish nor reconcile runs; the regular paths still do"
+else bad "g1 want=< 00000 11001 11110 00001 00000> got=<$got>"; fi
 
 # ---------------------------------------------------------------------------
 say "-- end to end: Seed -> regenerate -> Detect -> Open pull request"

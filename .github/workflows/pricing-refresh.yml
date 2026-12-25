@@ -92,7 +92,10 @@ jobs:
           if git ls-remote --exit-code -q origin refs/heads/chore/pricing-auto >/dev/null 2>&1; then
             git fetch -q origin chore/pricing-auto
             git restore --worktree --source FETCH_HEAD -- "$GEN"
-            echo "branch_sha=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+            # 先獨立賦值:寫成 echo "branch_sha=$(git …)" 時 bash -e 看不到 git 的失敗,會綠燈輸出
+            # 空值 = 「分支不存在」,讓後面的 lease 誤成 create-only、把已刪除的分支復活。
+            SEED_SHA="$(git rev-parse FETCH_HEAD)"
+            echo "branch_sha=$SEED_SHA" >> "$GITHUB_OUTPUT"
             echo "seeded from evergreen $(git rev-parse --short FETCH_HEAD)"
           else
             rc=$?
@@ -151,7 +154,10 @@ jobs:
           # (r3 luna-ultra #5)。視窗縮到秒級但無法歸零 —— GitHub 沒有「以 main
           # 未動為前提」的原子推送;移動即明確紅,下次排程以新基準收斂。
           git fetch -q origin main
-          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+          # 先獨立賦值(理由同 Seed):兩個 rev-parse 都失敗時,不得因「空 == 空」而放行。
+          MAIN_SHA="$(git rev-parse origin/main)"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [ "$MAIN_SHA" != "$HEAD_SHA" ]; then
             echo "::error::origin/main 在本 run 期間移動(可能剛合併 evergreen PR);中止本次推送,下次排程重跑"
             exit 1
           fi
@@ -217,9 +223,9 @@ jobs:
           git checkout -b "$BRANCH"
           git add "$GEN"
           git commit -m "chore(pricing): refresh generated price list (${DATE})"
-          # 顯式 lease,expected = Seed 觀測值(勿改回隱式 lease 或普通 push):
-          #   SEED_SHA 非空 → 遠端 tip 必須仍是該值;期間被他人改動或刪除 → 拒絕,不覆蓋、不復活。
-          #   SEED_SHA 為空 → 「BRANCH:」的 expected 為空 = 遠端必須仍不存在(create-only)。
+          # 顯式 lease,expected = Seed 觀測值;比對的是「更新當下」的遠端值(勿改回隱式 lease 或普通 push):
+          #   SEED_SHA 非空 → 遠端 tip 必須等於該值,否則拒絕(已被改動 → 不覆蓋;已被刪除 → 不復活)。
+          #   SEED_SHA 為空 → 「BRANCH:」的 expected 為空 = 遠端必須不存在(create-only)。
           #     普通 push 不等價:並行者若把分支建在當前 main,本 commit 是它的 fast-forward,會被直接推進。
           git push --force-with-lease="$BRANCH:$SEED_SHA" origin "$BRANCH"
           # 推送後重查(PR 可能在本 run 期間被開或關);失敗同樣中止,不得落入 gh pr create。
