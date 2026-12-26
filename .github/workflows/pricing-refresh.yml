@@ -92,7 +92,10 @@ jobs:
           if git ls-remote --exit-code -q origin refs/heads/chore/pricing-auto >/dev/null 2>&1; then
             git fetch -q origin chore/pricing-auto
             git restore --worktree --source FETCH_HEAD -- "$GEN"
-            echo "branch_sha=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+            # 先獨立賦值:寫成 echo "branch_sha=$(git …)" 時 bash -e 看不到 git 的失敗,會綠燈輸出
+            # 空值 = 「分支不存在」,讓後面的 lease 誤成 create-only、把已刪除的分支復活。
+            SEED_SHA="$(git rev-parse FETCH_HEAD)"
+            echo "branch_sha=$SEED_SHA" >> "$GITHUB_OUTPUT"
             echo "seeded from evergreen $(git rev-parse --short FETCH_HEAD)"
           else
             rc=$?
@@ -111,13 +114,24 @@ jobs:
         id: diff
         run: |
           GEN="Sources/UsageCore/Resources/model-prices-generated.json"
-          if git diff --quiet -- "$GEN"; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No pricing changes; nothing to do."
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            git --no-pager diff --stat -- "$GEN"
-          fi
+          # git diff --quiet 是三態:0=相同、1=有差異、其他=git 操作錯誤。錯誤不得當成「有變更」
+          # 往下發布,也不得當成「無變更」觸發 reconcile 關 PR → 不寫 changed,直接紅。
+          rc=0
+          git diff --quiet -- "$GEN" || rc=$?
+          case "$rc" in
+            0)
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              echo "No pricing changes; nothing to do."
+              ;;
+            1)
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              git --no-pager diff --stat -- "$GEN"
+              ;;
+            *)
+              echo "::error::git diff --quiet 操作錯誤(rc=${rc});無法判定是否有變更,中止(不發布、不 reconcile)"
+              exit "$rc"
+              ;;
+          esac
 
       - name: Validate (schema + drift vs HEAD)
         id: validate
@@ -134,11 +148,16 @@ jobs:
           # 固定分支名 = 單一 evergreen PR:已開就原地更新,不逐日堆積。
           BRANCH="chore/pricing-auto"
           GEN="Sources/UsageCore/Resources/model-prices-generated.json"
+          # Seed 步驟實際觀測到的遠端 evergreen tip;空字串 = 當時分支不存在。
+          SEED_SHA="${{ steps.seed.outputs.branch_sha }}"
           # push 前重驗 main 未移動:sync 與此處之間 owner 可能恰好合併 evergreen
           # (r3 luna-ultra #5)。視窗縮到秒級但無法歸零 —— GitHub 沒有「以 main
           # 未動為前提」的原子推送;移動即明確紅,下次排程以新基準收斂。
           git fetch -q origin main
-          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+          # 先獨立賦值(理由同 Seed):兩個 rev-parse 都失敗時,不得因「空 == 空」而放行。
+          MAIN_SHA="$(git rev-parse origin/main)"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [ "$MAIN_SHA" != "$HEAD_SHA" ]; then
             echo "::error::origin/main 在本 run 期間移動(可能剛合併 evergreen PR);中止本次推送,下次排程重跑"
             exit 1
           fi
@@ -150,12 +169,53 @@ jobs:
               --json number,isCrossRepository \
               -q '[.[] | select(.isCrossRepository | not)][0].number // empty'
           }
-          # 內容與分支現狀完全一致且 PR 已開 → 無事可做,不做每日空 force-push
-          # (r2 luna-max L1 的後半:昨日已推的變更今日重推只剩 commit 時戳差)。
-          if [ -n "${{ steps.seed.outputs.branch_sha }}" ] \
-             && git diff --quiet "${{ steps.seed.outputs.branch_sha }}" -- "$GEN" \
-             && [ -n "$(evergreen_pr)" ]; then
-            echo "Evergreen PR already holds exactly this content; nothing to push."
+          # 查詢並寫入 OPEN_PR。成功但空 = 「查無 PR」;gh/API 失敗 = 狀態未知,絕不當成查無
+          # (否則會重推分支、重複建 PR)→ 直接紅。須以敘述句呼叫,勿包進 $(...)(exit 只會離開 subshell)。
+          require_pr_lookup() {
+            local rc=0
+            OPEN_PR="$(evergreen_pr)" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::evergreen PR 查詢失敗(gh pr list rc=${rc});查詢失敗 ≠ 查無 PR,中止($1)"
+              exit "$rc"
+            fi
+          }
+          # 「無事可做」須同時成立:分支存在、基準 == 當前 main、內容相同、PR 已開。內容相同時不做
+          # 每日空 force-push(r2 luna-max L1 的後半:昨日已推的變更今日重推只剩時戳差)。
+          #
+          # 基準新鮮度(2026-12 stale-base livelock 修正):只比內容的話,main 因無關 commit 推進後
+          # 內容仍恆等 → 永遠跳過 → 分支基準永遠落後 → verify routine 的「B == M」閘門永遠拒絕,
+          # 每次 refresh 卻都是綠色 no-op。HEAD 即上方剛重驗過的 origin/main,故 HEAD 是 SEED_SHA 的
+          # 祖先 ⇔ 基準新鮮;過期則於當前 main 重建一次,之後同內容的 run 仍跳過(非每日 churn)。
+          #
+          # 下面兩個 git 指令只有 exit 0 / 1 是答案;其他 exit code 是操作錯誤 = 狀態未知 → 直接紅,
+          # 不猜成「過期」或「有差異」去推送,也不靜默跳過。
+          BASE_FRESH=false
+          CONTENT_SAME=false
+          if [ -n "$SEED_SHA" ]; then
+            rc=0
+            git merge-base --is-ancestor HEAD "$SEED_SHA" || rc=$?
+            case "$rc" in
+              0) BASE_FRESH=true ;;
+              1) ;;  # 基準過期
+              *)
+                echo "::error::git merge-base --is-ancestor 操作錯誤(rc=${rc});分支基準狀態未知,中止發布"
+                exit "$rc"
+                ;;
+            esac
+            rc=0
+            git diff --quiet "$SEED_SHA" -- "$GEN" || rc=$?
+            case "$rc" in
+              0) CONTENT_SAME=true ;;
+              1) ;;  # 內容有差異
+              *)
+                echo "::error::git diff --quiet 操作錯誤(rc=${rc});內容比對結果未知,中止發布"
+                exit "$rc"
+                ;;
+            esac
+          fi
+          require_pr_lookup "尚未推送任何變更"
+          if [ "$BASE_FRESH" = true ] && [ "$CONTENT_SAME" = true ] && [ -n "$OPEN_PR" ]; then
+            echo "Evergreen PR already holds exactly this content and is based on current main; nothing to push."
             exit 0
           fi
           git config user.name  "github-actions[bot]"
@@ -163,8 +223,14 @@ jobs:
           git checkout -b "$BRANCH"
           git add "$GEN"
           git commit -m "chore(pricing): refresh generated price list (${DATE})"
-          git push --force-with-lease origin "$BRANCH"
-          if [ -n "$(evergreen_pr)" ]; then
+          # 顯式 lease,expected = Seed 觀測值;比對的是「更新當下」的遠端值(勿改回隱式 lease 或普通 push):
+          #   SEED_SHA 非空 → 遠端 tip 必須等於該值,否則拒絕(已被改動 → 不覆蓋;已被刪除 → 不復活)。
+          #   SEED_SHA 為空 → 「BRANCH:」的 expected 為空 = 遠端必須不存在(create-only)。
+          #     普通 push 不等價:並行者若把分支建在當前 main,本 commit 是它的 fast-forward,會被直接推進。
+          git push --force-with-lease="$BRANCH:$SEED_SHA" origin "$BRANCH"
+          # 推送後重查(PR 可能在本 run 期間被開或關);失敗同樣中止,不得落入 gh pr create。
+          require_pr_lookup "分支已推送,未建立 PR;下次排程收斂"
+          if [ -n "$OPEN_PR" ]; then
             echo "PR already open for $BRANCH; branch updated in place."
           else
             # PR 建立失敗維持致命(exit 原始 rc);僅在既有 stderr 之外「加註」診斷,
