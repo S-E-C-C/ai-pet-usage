@@ -13,7 +13,7 @@ and [`docs/DATA_BOUNDARY.md`](docs/DATA_BOUNDARY.md) is a per-data-class checkli
   the usage lines; only the declared usage / metadata fields are pulled out — message content is never
   extracted into the app's data, stored, or shown.) The reviewed exceptions: each opt-in
   monitor you enable (OpenRouter credits, Grok quota) reads one credential narrowly from that CLI's
-  `auth.json` and uses it only as a request header to its one host — see "The network calls" below and
+  `auth.json` and uses it only as a request header to its one host — see "The network checks" below and
   `docs/DATA_BOUNDARY.md` ‡ §.
 - Numbers are honest: provider-reported figures are labelled **high-confidence**, computed ones
   **estimated**, and a reading that is old is labelled **stale**. A genuinely-unknown value is left **blank**,
@@ -53,11 +53,11 @@ the request's `Authorization` header, never stored or shown.
   debugging — but they still show project basenames, plan labels and exact times, so they are convenience
   output, not hardened share artifacts. Prefer `aipet diag` or an HTML report when sharing.)
 
-## The network calls (up to four, each opt-in and off by default)
+## The network checks (three, each optional — none sends usage data)
 
-This app sends nothing over the network unless you turn one of these on — and none of them sends usage data:
+The app itself contacts the network only for these checks — the automatic ones run only if you turn them on, and the update check can also be run manually — and none of them sends usage data:
 
-1. **Update check** (Settings → General): an opt-in check against the GitHub Releases API. The headers the
+1. **Update check** (Settings → General): automatic checks against the GitHub Releases API are off by default (turn them on to check about once a day). The headers the
    app sets are `User-Agent: AIPetUsage/<app-version>` and `Accept: application/vnd.github+json` (the
    GitHub API media type) — no OS string, no usage. A manual "Check for Updates…" makes the same request on
    demand, and "View update…" opens the release page in your browser.
@@ -70,26 +70,27 @@ This app sends nothing over the network unless you turn one of these on — and 
    header over HTTPS (dedicated in-memory session, redirects refused) and is never stored, logged,
    exported, or displayed; the returned credit totals stay in memory and are never written to disk or
    re-sent anywhere. The app deliberately ignores the `OPENROUTER_API_KEY` environment variable.
-3. **Grok quota** (Settings → Providers): an opt-in credit-usage check for grok CLI users. When on, the
+3. **Grok quota** (Settings → Providers): an opt-in quota check for grok CLI users. When on, the
    app reads the session token the **grok CLI** saved in `~/.grok/auth.json` (or `$GROK_HOME/auth.json`;
    the file is read as bytes; from its `issuer::account` entries only the nested `key` field — plus its
    `expires_at`, used only to deterministically pick the active account — is decoded; the refresh token and
    profile fields are never materialized)
-   and calls `https://cli-chat-proxy.grok.com/v1/billing` about every 15 minutes and on manual Refresh.
+   and calls `https://cli-chat-proxy.grok.com/v1/billing?format=credits` about every 15 minutes and on manual Refresh.
    The token is sent **only** to that host as auth headers (plus `User-Agent: AIPetUsage/<app-version>`;
    no OS string, no usage) over HTTPS (dedicated in-memory session, redirects refused) and is never
    stored, logged, exported, displayed, or **refreshed** — on 401 the app only shows a "run grok once"
-   hint and stops calling until the credential file changes or you press Refresh. Returned quota stays
-   in memory. Provider env vars (e.g. `XAI_API_KEY`) are deliberately ignored.
-4. **Codex usage** *(upcoming — approved but not yet shipped)*: will follow the same reviewed pattern
-   for the Codex CLI login; nothing is read or sent until it ships and you opt in.
+   hint and stops calling until the credential file changes or you press Refresh. Only the reply's HTTP status and format are checked. Today no percentage, period, or plan is extracted or shown — a recognized reply shows "no usage data", and other results show a fixed status line (for example, login expired or rate limited) — and nothing from the reply is saved. Provider env vars (e.g. `XAI_API_KEY`) are deliberately ignored.
+
+## The local Codex helper (not a network call by the app)
+
+When the Codex provider is enabled (the default) and the Codex CLI is installed, the app starts the Codex CLI's local helper (`codex app-server`) at most about once a minute to read your official Codex rate limits. From its reply the app keeps only the 5-hour and weekly limit percentages, the window lengths that tell those two apart, their reset times, and a sanitized plan label, stored with your other limit readings. The helper is a program from your installed Codex CLI, not part of this app; this document does not describe the helper's own behavior. Turning off the Codex provider disables further official-limit checks. A check already in progress may continue until its existing completion and cleanup process finishes.
 
 Notes:
 
 - Requests go over the system's standard networking, so — as with any HTTPS call — the contacted host
   receives ordinary connection metadata (such as your IP address) and any system-managed HTTP headers. That
   is not usage telemetry, but it is not zero-metadata.
-- Up to four reviewed outbound integrations are supported — the GitHub update check, the OpenRouter credits check, the Grok quota check, and the Codex usage check (upcoming) — each opt-in and disabled by default. Beyond whichever of these you enable, the app contacts no other host. The bundled price list is generated offline
+- These three checks are the app's only outbound integrations; beyond whichever of them you use, the app itself contacts no other host (the Codex helper above is a separate Codex CLI program). The bundled price list is generated offline
   by the maintainer — the pricing pipeline never runs at runtime, and enabling the credits monitor fetches
   your credit totals only, never prices or model catalogs.
 
