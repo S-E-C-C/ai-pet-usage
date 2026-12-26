@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -434,6 +435,17 @@ class Registrations(unittest.TestCase):
                 G.parse_registrations(src)
             self.assertEqual(cm.exception.code, 'REGISTRATION_UNPARSED', src)
 
+    def test_string_literals_end_where_swift_ends_them(self):
+        """A raw literal that is closed on the line where it opens is a single-line one, even if it starts with three quotes. Taking it for
+        a multi-line one hides the code after it, so an ordinary candidate would be rejected (DISCOVERY_DISAGREEMENT)."""
+        after = 'func testAfter() {}'
+        for literal in ('#""""#', '#"""#', '#"""x"""#', '##"""a"#b"##', '#"\\n"#', '"\\"\\""', '""', '#""#', '"a\\(b("c"))"', '#"a\\#(b("c"))"#', '"""\n  func testInside() {}\n  """',
+                        '#"""\n  func testInside() {} "# \n  """#', '##"""\n  """# func testInside() {}\n  """##'):
+            code = G.strip_swift(f'let x = {literal}\n{after}\n', blank_strings=True)
+            self.assertEqual(re.findall(r'func (\w+)', code), ['testAfter'], literal)
+        regs = G.parse_registrations('let a = A()\nlet quote = #"""#\nrunSuite("A", [("testX", a.testX)])\nlet pair = #""""#\n')
+        self.assertEqual([r['test'] for r in regs], ['testX'])
+
     def reg(self, suite, test, cls, method=None, var='v'):
         return {'suite': suite, 'test': test, 'var': var, 'method': method or test, 'class': cls}
 
@@ -484,6 +496,20 @@ class Policy(unittest.TestCase):
         self.assertEqual(p['record_version'], G.RECORD_VERSION)
         self.assertEqual(len(digest), 64)
 
+    def test_repository_policy_covers_the_trust_inputs(self):
+        p, _ = G.load_policy(os.path.join(HERE, 'policy.json'))
+        self.assertEqual(p['protected_paths'], ['.gitattributes', '.github', 'Scripts/.gitattributes', 'Scripts/verification', 'Sources/.gitattributes',
+                                                'Sources/usagecore-tests/.gitattributes', 'Sources/usagecore-tests/TestHarness.swift'])
+        above = {d for rel in p['protected_paths'] + p['build_inputs'] + [p['test_main']] for d in (rel.rsplit('/', n)[0] if '/' in rel else ''
+                                                                                                  for n in range(1, rel.count('/') + 1))} | {''}
+        self.assertEqual({os.path.join(d, '.gitattributes') for d in above} - set(p['protected_paths']), set())  # they decide what `git archive` extracts
+        self.assertEqual(p['build_inputs'], ['Package.swift', 'Package@swift-*.swift', 'Package.resolved', '.swift-version', '.swiftpm',
+                                             'Scripts/swiftpm.sh'])
+        with open(os.path.join(HERE, '..', '..', 'docs', 'verification', 'VERIFICATION-GATE.md'), encoding='utf-8') as f:
+            doc = f.read()
+        for rel in p['protected_paths'] + p['build_inputs']:
+            self.assertTrue(re.search('`' + re.escape(rel) + '/?`', doc), f'{rel} is not documented')
+
     def test_malformed_policies_rejected(self):
         with open(os.path.join(HERE, 'policy.json'), 'rb') as f:
             good = json.loads(f.read())
@@ -492,6 +518,8 @@ class Policy(unittest.TestCase):
             variants = [dict(good, extra=1), dict(good, timeout_seconds='60'),
                         dict(good, conditional=[{'suite': 'A', 'test': 'testX'}]),
                         dict(good, record_version=1), dict(good, limits={'max_record_bytes': True})]
+            variants += [dict(good, **{k: good[k] + [bad]}) for k in ('build_inputs', 'protected_paths')  # would protect nothing
+                         for bad in ('', 5, '/etc', '../x', 'a//b', '.github/', './x', 'a/*/b')]
             for i, v in enumerate(variants):
                 p = os.path.join(d, f'p{i}.json')
                 with open(p, 'w') as f:
@@ -910,8 +938,156 @@ class Inspection(Hermetic):
             rv = self.inspect(args=['--research-control', '--results', copy])
             self.expect(rv, outcome)
             self.assertEqual((rv['run_class'], rv['substituted_inputs']), ('research-inspection', ['results.jsonl']))
+            self.assertIn('results.jsonl: replaced for this inspection', ' '.join(rv['inspection_scope']['not_checked']))
         with self.assertRaises(SystemExit):
             G.main(['revalidate', '--run-dir', self.dir, '--out', self.tmp + '/x', '--results', copy])
+
+    def facts(self, scope=None, **kw):
+        """An edit that states other facts in every place that repeats them, so the two records still agree with each other."""
+        def edit(g, m):
+            for k, v in kw.items():
+                for doc in (m, g['identity'], m['expectations']):
+                    if k in doc:
+                        doc[k] = v
+            if scope:
+                g['candidate_scope'] = m['candidate_scope'] = scope
+        return edit
+
+    def reasons(self, code, verdict, details=('x',), drop=False):
+        """An edit that adds (or drops) one reason in both records, with verdicts that honestly follow from the result."""
+        def edit(g, m):
+            for d in (g, m):
+                if drop:
+                    del d['reasons'][code]
+                else:
+                    d['reasons'][code] = {'state': G.REASON_STATE[code], 'details': list(details)}
+                d['execution_verdict'] = verdict
+            g['acceptance_verdict'] = G.acceptance_for(m['trust_mode'], verdict)
+        return edit
+
+    def only(self, rv, outcome, code, detail):
+        self.expect(rv, outcome, code, detail=detail)
+        self.assertEqual(sorted(rv['findings']), [code])
+
+    def test_recorded_mutation_cannot_carry_a_pass(self):
+        self.record()  # the exact contradiction: the tree changed, the scope says so, and the verdict is still PASS
+        self.only(self.inspect(self.facts('REJECTED_AFTER_EXECUTION', candidate_unchanged=False)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED',
+                  "not recorded at all ['CANDIDATE_MUTATED']")
+        shutil.rmtree(self.dir), shutil.rmtree(self.dir + '-work'), shutil.rmtree(os.path.join(self.cand, '.build')), shutil.rmtree(os.path.join(self.cand, '.git'))
+        self.record('mutate-tree')
+        rv = self.inspect()  # the honest record of the same event
+        self.expect(rv, 'CONSISTENT')
+        self.assertEqual((rv['original']['execution_verdict'], rv['rederived']['execution_verdict'], rv['reason_basis']),
+                         ('INVALID', 'INVALID', {'evidence': [], 'recorded_facts': ['CANDIDATE_MUTATED'], 'unconfirmed_claims': []}))
+        self.only(self.inspect(self.reasons('CANDIDATE_MUTATED', 'PASS', drop=True)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', 'CANDIDATE_MUTATED')
+        self.only(self.inspect(self.reasons('CANDIDATE_MUTATED', 'INVALID', ['only a comment changed'])), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED',
+                  'CANDIDATE_MUTATED: the recorded details')
+
+    def test_facts_an_executed_run_cannot_have(self):
+        self.record()
+        for edit, detail in (
+                (self.facts('UNDETERMINED', build_executed=False), 'build_executed=False'), (self.facts(build_exit=1), 'build_exit=1'),
+                (self.facts(build_exit=None), 'build_exit=None'), (self.facts(build_exit=False), 'build_exit=False'),
+                (self.facts(bin_dir='/opt/elsewhere'), 'build directory'), (self.facts(discovery={'binary_tests': 2, 'source_test_decls': 1}), 'discovery='),
+                (self.facts(discovery={'binary_tests': 5, 'source_test_decls': 5}), 'with 1 registered tests'), (self.facts(discovery=None), 'discovery=None')):
+            self.only(self.inspect(edit), 'INCONSISTENT', 'RECORDED_FACTS_CONTRADICT', detail)
+
+        def other_ref(g, m):
+            g['trust_mode'] = m['trust_mode'] = 'trusted-ref'
+        self.only(self.inspect(other_ref), 'INCONSISTENT', 'RECORDED_FACTS_CONTRADICT', 'trusted-ref')
+        for edit in (self.facts(timed_out=True), self.facts(exit_code=None)):  # a run has an exit status or a timeout, never both or neither
+            self.expect(self.inspect(edit), 'INCONSISTENT', 'RECORDED_FACTS_CONTRADICT', 'REASONS_NOT_REPRODUCED', detail='timed_out=')
+        for edit in (self.facts(candidate_head='main'), self.facts(candidate_tree=''), self.facts(policy_sha256='x'), self.facts(gate_sha256=None)):
+            self.expect(self.inspect(edit), 'INCONSISTENT', 'ORIGINAL_EVIDENCE_INVALID', detail='is not an object id or hash')
+
+    def test_reasons_without_support_are_rejected(self):
+        self.record()
+        for code, verdict in (('CONDITIONAL_EXECUTED', 'PASS'), ('CONDITIONAL_SKIPPED', 'PASS'), ('REQUIRED_FAILED', 'FAIL'), ('TIMEOUT', 'INCOMPLETE'),
+                              ('CANDIDATE_MUTATED', 'INVALID'), ('BUILD_FAILED', 'INVALID'), ('PROTECTED_PATH_CHANGED', 'INCOMPLETE'),
+                              ('EVIDENCE_MISSING', 'INCOMPLETE'), ('BOOTSTRAP_SELF_INTRODUCED_GATE', 'PASS'), ('BOOTSTRAP_PROTECTED_PATHS', 'PASS')):
+            self.only(self.inspect(self.reasons(code, verdict)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', f"recorded without support ['{code}']")
+        rv = self.inspect(self.reasons('GATE_INTERNAL_ERROR', 'INVALID'))  # nothing can confirm or refute it: reported as a claim
+        self.expect(rv, 'CONSISTENT')
+        self.assertEqual(rv['reason_basis'], {'evidence': [], 'recorded_facts': [], 'unconfirmed_claims': ['GATE_INTERNAL_ERROR']})
+
+    def test_required_reasons_and_their_details_are_rederived(self):
+        self.record('fail')
+        self.assertEqual(self.inspect()['reason_basis']['evidence'], ['REQUIRED_FAILED'])
+        self.expect(self.inspect(self.reasons('REQUIRED_FAILED', 'PASS', drop=True)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED',
+                    detail="not recorded at all ['REQUIRED_FAILED']")
+        self.only(self.inspect(self.reasons('REQUIRED_FAILED', 'FAIL', ['SuiteA.testOther failures=1'])), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED',
+                  'REQUIRED_FAILED: the recorded details')
+
+    def test_bootstrap_record_is_consistent_and_must_name_its_mode(self):
+        shutil.rmtree(os.path.join(self.base, 'Scripts'))
+        self.record('pass', 'run', '--trust-mode', 'bootstrap', '--policy', os.path.join(self.cand, 'Scripts/verification/policy.json'))
+        self.assertEqual((self.rc, self.g['acceptance_verdict'], self.g['candidate_scope']), (3, 'OWNER_ACCEPTANCE_REQUIRED', 'ACCEPTED'))
+        rv = self.inspect()
+        self.expect(rv, 'CONSISTENT')
+        self.assertEqual(rv['reason_basis'], {'evidence': [], 'recorded_facts': ['BOOTSTRAP_SELF_INTRODUCED_GATE'],
+                                              'unconfirmed_claims': ['BOOTSTRAP_PROTECTED_PATHS']})
+        self.only(self.inspect(self.reasons('BOOTSTRAP_SELF_INTRODUCED_GATE', 'PASS', drop=True)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED',
+                  'BOOTSTRAP_SELF_INTRODUCED_GATE')
+        self.only(self.inspect(self.reasons('BOOTSTRAP_SELF_INTRODUCED_GATE', 'PASS', ['approved by the owner'])), 'INCONSISTENT',
+                  'REASONS_NOT_REPRODUCED', 'BOOTSTRAP_SELF_INTRODUCED_GATE: the recorded details')
+
+    def test_every_recorded_value_is_checked_or_listed_as_never_checked(self):
+        """Changes each manifest value alone, in every place that repeats it. What stays CONSISTENT must be on the printed not_checked list."""
+        self.record()
+
+        def other(v):
+            if type(v) is bool:
+                return not v
+            if isinstance(v, int):
+                return v + 1
+            if isinstance(v, str):
+                return ('1' if v[:1] == '0' else '0') + v[1:] if re.fullmatch('[0-9a-f]{32,64}', v) else v + 'x'
+            return 'x'
+
+        def leaves(o, path=()):
+            if not (isinstance(o, (dict, list)) and o):
+                return [path]
+            return [x for k, v in (o.items() if isinstance(o, dict) else enumerate(o)) for x in leaves(v, path + (k,))]
+        silent = set()
+        for path in leaves(self.m):
+            def edit(g, m):
+                top = path[0]
+                copies = [m] + [g] * (top in G.SHARED_KEYS) + [g['identity']] * (top in G.IDENTITY_KEYS) + [m['expectations']] * (top in G.EXPECTATION_KEYS)
+                for doc in copies:
+                    for k in path[:-1]:
+                        doc = doc[k]
+                    doc[path[-1]] = other(doc[path[-1]])
+                m['expectations']['exe_realpath'] = m['executable'] if top == 'executable' else m['expectations']['exe_realpath']
+            if self.inspect(edit)['diagnostic_outcome'] == 'CONSISTENT':
+                silent.add('.'.join(path[:2]) if path[0] in ('expectations', 'inventory') else path[0])
+        said = {'expectations.limits': 'limits', 'build_log_sha256': 'build.log', 'started_at': 'times', 'finished_at': 'times',
+                'base_tree': 'paths', 'cwd': 'paths', 'gate_path': 'paths', 'policy_path': 'paths'}
+        self.assertEqual(silent, set(said) | {'candidate_head', 'candidate_tree', 'base_label', 'gate_sha256', 'policy_sha256', 'label', 'builder', 'env_keys',
+                                              'tools', 'toolchain', 'python', 'timeout_s', 'inventory.base_registered'})
+        listed = ' '.join(G.NOT_CHECKED)
+        self.assertEqual([s for s in sorted(silent) if not re.search(r'(?<![\w.])' + re.escape(said.get(s, s)) + r'(?![\w.]*\w)', listed)], [])
+
+    def test_only_the_steps_that_ran_are_reported(self):
+        self.record()
+        steps = {k: v for k, v in G.STEPS.items()}
+
+        def scope(rv, *not_run):
+            s = rv['inspection_scope']
+            self.assertEqual(s['not_run'], [v for k, v in steps.items() if k in not_run])
+            self.assertEqual(s['checked'], [v for k, v in steps.items() if k not in not_run])
+        scope(self.inspect())
+        scope(self.inspect(self.facts(policy_sha256='x')), 'drift', 'ledger', 'reasons')
+
+        def unsupported(g, m):
+            g['gate_version'] = m['gate_version'] = 'aipet-gate/3'
+        scope(self.inspect(unsupported), 'pair', 'keys', 'facts', 'drift', 'reasons')
+        scope(self.inspect(files={'GATE.json': b'{'}), *steps)
+
+    def test_negative_control_result_must_follow_from_its_record(self):
+        self.record('pass', 'nc-run', '--expect', 'NONCE_MISMATCH', '--nc-override-nonce', 'f' * 32)
+        for change in ({'nc_result': 'NOT_REJECTED'}, {'nc_missing_expected': ['X']}, {'nc_expected': ['TIMEOUT']}, {'nc_expected': None},
+                       {'nc_expected_failed_tests': [1]}):
+            self.only(self.inspect(lambda g, m: g.update(change)), 'INCONSISTENT', 'VERDICT_RECORD_INCONSISTENT', 'nc_result=')
 
     def test_negative_control_relabelled_formal_is_inconsistent(self):
         self.record('pass', 'nc-run', '--expect', 'NONCE_MISMATCH', '--nc-override-nonce', 'f' * 32)
@@ -926,7 +1102,27 @@ class Inspection(Hermetic):
         self.write(self.cand, 'Package.swift', b'// changed\n')
         self.commit()
         self.rc, self.g, self.m, self.dir = self.run_gate('rec')
-        self.expect(self.inspect(), 'NOT_ESTABLISHED', 'NO_EXECUTION_EVIDENCE')
+        rv = self.inspect()
+        self.only(rv, 'NOT_ESTABLISHED', 'NO_EXECUTION_EVIDENCE', 'executed=False')
+        self.assertEqual(rv['inspection_scope']['checked'], [G.STEPS[k] for k in ('schema', 'pair', 'facts')])  # no evidence was inspected
+        self.assertEqual(rv['reason_basis'], {'evidence': [], 'recorded_facts': [], 'unconfirmed_claims': ['BUILD_INPUT_CHANGED']})
+
+        def claims_pass(g, m):
+            for d in (g, m):
+                d.update(reasons={}, execution_verdict='PASS', candidate_scope='UNDETERMINED')
+            g['acceptance_verdict'] = 'PASS'
+        for edit, detail in ((claims_pass, 'no recorded reason ends a run before the build'),
+                             (self.reasons('REQUIRED_FAILED', 'FAIL'), "['REQUIRED_FAILED'] cannot come from"),
+                             (self.reasons('BUILD_FAILED', 'INVALID'), "['BUILD_FAILED'] cannot come from")):
+            self.expect(self.inspect(edit), 'INCONSISTENT', 'RECORDED_FACTS_CONTRADICT', 'NO_EXECUTION_EVIDENCE', detail=detail)
+
+    def test_run_that_stopped_after_the_build_has_nothing_to_inspect(self):
+        self.commit()
+        self.fake_build(script='exit 1')
+        self.rc, self.g, self.m, self.dir = self.run_gate('rec')
+        self.only(self.inspect(), 'NOT_ESTABLISHED', 'NO_EXECUTION_EVIDENCE', 'executed=False')
+        self.expect(self.inspect(self.reasons('BUILD_INPUT_CHANGED', 'INVALID')), 'INCONSISTENT', 'RECORDED_FACTS_CONTRADICT',
+                    detail="['BUILD_INPUT_CHANGED'] cannot come from a run that ended after the build started")
 
 
 class NegativeControlSeparation(unittest.TestCase):
@@ -1166,6 +1362,69 @@ class PreExecutionScope(Hermetic):
                          (True, True, 'ACCEPTED', 'PASS', 0))
 
 
+class TrustInputs(Hermetic):
+    """V-G10 with the repository's own path lists: any difference under a protected directory stops the run before the build,
+    including a file that the base does not have."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(HERE, 'policy.json'), encoding='utf-8') as f:
+            lists = {k: v for k, v in json.load(f).items() if k in ('build_inputs', 'protected_paths')}
+        for root in (self.base, self.cand):
+            for rel in ('.github/workflows/swift-tests.yml', '.github/PULL_REQUEST_TEMPLATE.md', 'Scripts/verification/test_aipet_gate.py',
+                        'Sources/usagecore-tests/TestHarness.swift', 'Scripts/swiftpm.sh', 'Scripts/other.sh'):
+                self.write(root, rel, b'base\n')
+            p = os.path.join(root, 'Scripts/verification/policy.json')
+            with open(p, encoding='utf-8') as f:
+                policy = dict(json.load(f), **lists)
+            self.write(root, 'Scripts/verification/policy.json', json.dumps(policy).encode())
+        self.pristine = self.cand
+
+    def candidate(self, name, files):
+        self.cand = os.path.join(self.tmp, name)
+        shutil.copytree(self.pristine, self.cand)
+        for rel, data in files.items():
+            if data is None:
+                os.remove(os.path.join(self.cand, rel))
+            else:
+                self.write(self.cand, rel, data)
+        self.commit()
+
+    def test_every_change_under_a_trust_input_stops_before_the_build(self):
+        cases = [('PROTECTED_PATH_CHANGED', rel, b'changed\n') for rel in (
+            '.github/workflows/swift-tests.yml', '.github/workflows/another.yml', '.github/actions/local/action.yml', '.github/CODEOWNERS',
+            'Scripts/verification/test_aipet_gate.py', 'Scripts/verification/helper.py', 'Scripts/verification/sub/new.json',
+            'Sources/usagecore-tests/TestHarness.swift', '.gitattributes', 'Scripts/.gitattributes', 'Sources/.gitattributes',
+            'Sources/usagecore-tests/.gitattributes', 'Scripts/verification/.gitattributes')]
+        cases += [('PROTECTED_PATH_CHANGED', '.github/PULL_REQUEST_TEMPLATE.md', None)]
+        cases += [('BUILD_INPUT_CHANGED', rel, b'changed\n') for rel in (
+            'Package.swift', 'Package@swift-6.swift', 'Package@swift-6.1.2.swift', 'package@Swift-6.swift', 'Package.resolved', '.swift-version',
+            '.swiftpm/configuration/mirrors.json', 'Scripts/swiftpm.sh')]
+        for i, (code, rel, data) in enumerate(cases):
+            with self.subTest(rel):
+                self.candidate(f'c{i}', {rel: data})
+                rc, g, m, _ = self.run_gate(f'o{i}')
+                self.assertEqual(m['stopped_before_build'], [code])
+                self.assertEqual([d.split(': ')[0] for d in g['reasons'][code]['details']], [rel])  # the changed file is named
+                self.assertEqual((m['build_executed'], g['candidate_scope'], rc), (False, 'REJECTED_BEFORE_BUILD', 1))
+
+    def test_ordinary_candidates_are_not_affected(self):
+        self.candidate('ordinary', {'T/New.swift': b'// new\n', 'Scripts/other.sh': b'changed\n', 'Scripts/new.sh': b'x\n', 'docs/x.md': b'x\n',
+                                    'Packages.swift': b'// not a manifest name\n', 'github/workflows/x.yml': b'x\n', 'docs/.gitattributes': b'*.md text\n'})
+        self.fake_build()
+        rc, g, m, _ = self.run_gate()
+        self.assertEqual((g['reasons'], g['candidate_scope'], g['acceptance_verdict'], rc), ({}, 'ACCEPTED', 'PASS', 0))
+
+    def test_bootstrap_names_every_protected_file_it_introduces(self):
+        shutil.rmtree(os.path.join(self.base, 'Scripts/verification'))
+        self.candidate('bootstrap', {'.github/workflows/another.yml': b'x\n'})
+        self.fake_build()
+        rc, g, m, _ = self.run_gate('out', 'run', '--trust-mode', 'bootstrap', '--policy', os.path.join(self.cand, 'Scripts/verification/policy.json'))
+        self.assertEqual((g['acceptance_verdict'], rc), ('OWNER_ACCEPTANCE_REQUIRED', 3))
+        self.assertEqual([d.split(': ')[0] for d in g['reasons']['BOOTSTRAP_PROTECTED_PATHS']['details']], ['.github/workflows/another.yml'] +
+                         [f'Scripts/verification/{n}' for n in ('aipet_gate.py', 'policy.json', 'test_aipet_gate.py')])
+
+
 class WorkflowBoundary(unittest.TestCase):
     """The steps after the gate run scripts from the candidate's tree. Each must require the gate's own scope decision."""
 
@@ -1188,6 +1447,48 @@ class WorkflowBoundary(unittest.TestCase):
         for s in steps[:gate[0]]:  # nothing before the decision runs a file from the candidate
             self.assertNotRegex(s, r'Scripts/|swift (?:build|run|test|package)|continue-on-error')
 
+    def test_the_mode_comes_from_the_base_commit_not_from_the_extracted_copy(self):
+        """`git archive` drops what .gitattributes marks export-ignore. A base copy without its gate must not fall back to bootstrap, where the
+        pull request's own gate would run; neither must a git error. This runs the step's own script up to the line that prints the mode."""
+        step = [s for s in self.steps() if 'id: gate' in s][0]
+        script = textwrap.dedent(step[step.index('          set -euo pipefail'):step.index('          rc=0\n')])
+        gate, policy = 'Scripts/verification/aipet_gate.py', 'Scripts/verification/policy.json'
+        for name, base, mode, extracted in (
+                ('gate in base', {gate: 'b', policy: 'b'}, 'base-controlled', True), ('no gate in base', {'x': 'b'}, 'bootstrap', False),
+                ('gate not exported', {gate: 'b', policy: 'b', '.gitattributes': 'Scripts/verification export-ignore'}, 'base-controlled', False),
+                ('git error', {gate: 'b', policy: 'b'}, None, True)):
+            tmp = os.path.realpath(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, tmp)
+            env = {'PATH': G.SAFE_PATH, 'HOME': tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'LANG': 'C', 'GITHUB_EVENT_NAME': 'pull_request', 'RUNNER_TEMP': tmp + '/rt',
+                   'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@invalid', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@invalid'}
+            repo = os.path.join(tmp, 'repo')
+            os.makedirs(repo)
+
+            def git(*args):
+                return subprocess.run(['git', '-c', 'commit.gpgsign=false', *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(files):
+                for rel, data in files.items():
+                    os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+                    with open(os.path.join(repo, rel), 'w', encoding='utf-8') as f:
+                        f.write(data + '\n')
+                git('add', '-A')
+                git('commit', '-q', '-m', 'x')
+                return git('rev-parse', 'HEAD')
+            git('init', '-q')
+            first = commit(base)
+            pull = commit({gate: 'candidate', policy: 'candidate'})
+            git('checkout', '-q', '--detach', git('commit-tree', pull + '^{tree}', '-p', first, '-p', pull, '-m', 'merge'))
+            if mode is None:  # a git that cannot read the tree when the script asks for the gate
+                os.makedirs(tmp + '/bin')
+                with open(tmp + '/bin/git', 'w', encoding='utf-8') as f:
+                    f.write('#!/bin/sh\n[ "$1" = ls-tree ] && { echo "fatal: unreadable" >&2; exit 128; }\nexec /usr/bin/git "$@"\n')
+                os.chmod(tmp + '/bin/git', 0o755)
+                env['PATH'] = tmp + '/bin:' + env['PATH']
+            r = subprocess.run(['/bin/bash', '-c', script], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, f'trust mode: {mode}; base: {first}\n') if mode else (128, ''), (name, r.stderr))
+            self.assertEqual(os.path.exists(os.path.join(tmp, 'rt/aipet-gate/base', gate)), extracted, name)
+
     def test_only_an_accepted_scope_writes_the_authorization(self):
         step = [s for s in self.steps() if 'id: gate' in s][0]
         self.assertEqual(step.count('GITHUB_OUTPUT'), 1)
@@ -1202,6 +1503,30 @@ class WorkflowBoundary(unittest.TestCase):
         for untrusted in ('cat "$W/out/GATE.json"', 'tail -n 40 "$W/out/stdout.txt"'):
             self.assertEqual(step.count(untrusted), 1)
             self.assertTrue(stop < step.index(untrusted) < resume, untrusted)
+
+    def test_only_pull_requests_against_main_are_checked(self):
+        with open(os.path.join(HERE, '..', '..', '.github', 'workflows', 'swift-tests.yml'), encoding='utf-8') as f:
+            text = re.sub(r'^ *#.*\n', '', f.read(), flags=re.M)
+        self.assertRegex(text, r'(?m)^on:\n  pull_request:\n    branches: \[main\]\n  push:\n    branches: \[main\]\n')
+
+    def test_other_pull_request_workflows_never_build_and_hold_no_credentials(self):
+        """They run scripts from the pull request whatever this gate decides, so they may not build it or hold anything of value."""
+        d, seen = os.path.join(HERE, '..', '..', '.github', 'workflows'), []
+        for name in sorted(os.listdir(d)):
+            with open(os.path.join(d, name), encoding='utf-8') as f:
+                text = re.sub(r'(?m)(^| +)#.*$', '', f.read())
+            if name == 'swift-tests.yml' or not re.search(r'(?m)^ +pull_request\w*:|^on:.*pull_request|^ +- pull_request', text):
+                continue
+            seen.append(name)
+            with self.subTest(name):
+                self.assertNotRegex(text, r'pull_request_target|\$\{\{[^}]*\bsecrets\b|secrets: *inherit|\bswiftc?\b|swiftpm\.sh|build-app\.sh|xcodebuild|xcrun')
+                self.assertRegex(text, r'(?m)^permissions:\n  contents: read\n(?! )')
+                self.assertEqual(len(re.findall(r'(?m)^ *permissions:', text)), 1)
+                self.assertEqual(text.count('actions/checkout@'), text.count('persist-credentials: false'))
+        self.assertEqual(seen, ['pricing-lifecycle-tests.yml', 'pricing-validate.yml', 'statusline-hook-tests.yml'])
+        with open(os.path.join(HERE, '..', '..', 'docs', 'verification', 'VERIFICATION-GATE.md'), encoding='utf-8') as f:
+            doc = f.read()
+        self.assertEqual([n for n in seen if f'| `{n[:-4]}` |' not in doc], [])  # the document lists every one of them
 
 
 if __name__ == '__main__':

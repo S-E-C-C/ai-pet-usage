@@ -10,13 +10,8 @@
   {"bundle": "AIPetUsage_usagecore-tests.bundle", "subdir": "Fixtures", "source": "Sources/usagecore-tests/Fixtures"},
   {"bundle": "AIPetUsage_UsageCore.bundle", "subdir": "", "source": "Sources/UsageCore/Resources"}
  ],
- "build_inputs": ["Package.swift", "Package.resolved", ".swift-version", ".swiftpm", "Scripts/swiftpm.sh"],
- "protected_paths": [
-  "Scripts/verification/aipet_gate.py",
-  "Scripts/verification/policy.json",
-  ".github/workflows/swift-tests.yml",
-  "Sources/usagecore-tests/TestHarness.swift"
- ],
+ "build_inputs": ["Package.swift", "Package@swift-*.swift", "Package.resolved", ".swift-version", ".swiftpm", "Scripts/swiftpm.sh"],
+ "protected_paths": [".gitattributes", ".github", "Scripts/.gitattributes", "Scripts/verification", "Sources/.gitattributes", "Sources/usagecore-tests/.gitattributes", "Sources/usagecore-tests/TestHarness.swift"],
  "conditional": [
   {
    "suite": "MonotonicMatrixTests",

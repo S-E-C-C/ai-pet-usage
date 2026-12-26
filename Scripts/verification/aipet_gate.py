@@ -11,7 +11,7 @@ Subcommands
               acceptance=NOT_ACCEPTANCE; it reports whether the EXPECTED rejection mechanism fired.
   revalidate  diagnostic inspection: are the recorded files of one run directory mutually consistent? Always
               acceptance=NOT_ACCEPTANCE. Every hash it checks comes from that same directory, so agreement shows
-              consistency, never origin.
+              consistency, never origin. Its output lists the checks that ran for this record and what stays a claim.
 
 Exit status: 0 has exactly one meaning, formal acceptance PASS, and only `run` returns it.
   1  not accepted / not consistent / expected rejection did not fire      2  usage error
@@ -30,6 +30,7 @@ test binary's process group (setpgid/setsid) is not contained by the gate.
 import argparse
 import collections
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -41,7 +42,7 @@ import subprocess
 import sys
 import traceback
 
-GATE_VERSION = 'aipet-gate/3'
+GATE_VERSION = 'aipet-gate/4'
 POLICY_SCHEMA = 'aipet-gate-policy/1'
 GATE_SCHEMA, MANIFEST_SCHEMA = 'aipet-gate-result/1', 'aipet-gate-manifest/1'  # GATE.json, run-manifest.json
 INSPECTION_SCHEMA = 'aipet-gate-inspection/1'                                  # REVALIDATION.json
@@ -62,7 +63,7 @@ _TABLE = {
         CHANNEL_MISMATCH DUPLICATE_EXECUTION UNEXPECTED_EXECUTION DISCOVERY_DISAGREEMENT REGISTRATION_UNPARSED
         REGISTRATION_TARGET_UNRESOLVED EVIDENCE_HASH_MISMATCH ORIGINAL_EVIDENCE_INVALID RECORD_SCHEMA_MALFORMED
         ORIGINAL_RECORDS_DISAGREE EVIDENCE_INVENTORY_INVALID REASON_RECORD_INVALID VERDICT_RECORD_INCONSISTENT
-        REASONS_NOT_REPRODUCED''',
+        REASONS_NOT_REPRODUCED RECORDED_FACTS_CONTRADICT''',
     'FAIL': '''REQUIRED_FAILED CONDITIONAL_FAILED REQUIRED_NOT_REGISTERED TEST_IDENTITY_CHANGED
         DUPLICATE_REGISTRATION REGISTRATION_NAME_MISMATCH SUITE_CLASS_MISMATCH UNREGISTERED_DECLARED_TEST''',
     'INCOMPLETE': '''RESULTS_MISSING NO_START NO_TERMINAL CRASHED_IN_TEST RECORD_TRUNCATED STDOUT_TRUNCATED
@@ -86,12 +87,23 @@ STOP_BEFORE_BUILD = {'POLICY_INVALID', 'POLICY_NOT_TRUSTED', 'GATE_NOT_BASE', 'B
 STOP_BEFORE_EXECUTION = {'BUILD_MUTATED_CANDIDATE', 'RUNTIME_RESOURCE_PATH', 'RESOURCE_SOURCE_MISMATCH',
                          'REGISTRATION_TARGET_UNRESOLVED', 'UNREGISTERED_DECLARED_TEST', 'DISCOVERY_DISAGREEMENT'}
 INFRASTRUCTURE = {'TOOL_DISCOVERY_FAILED', 'GATE_INTERNAL_ERROR'}  # no scope decision was reached: not a scope rejection
+# Every reason that ends a run after the build started and before the test binary was executed.
+BUILD_STAGE = STOP_BEFORE_EXECUTION | {'BUILD_FAILED', 'BUILD_OUTPUT_UNEXPECTED', 'TOOL_DISCOVERY_FAILED', 'RESULTS_PREEXISTING'}
+# `revalidate` tells apart what a reason rests on. These follow from facts the gate observed and wrote down; nothing in the
+# directory shows that the observation was made. Every other re-derived reason follows from the ledger and stdout bytes, read
+# against the recorded expectations.
+FACT_REASONS = {'TIMEOUT', 'LEFTOVER_PROCESSES', 'CONTAINMENT_UNVERIFIED', 'BINARY_CHANGED_DURING_RUN', 'RESOURCE_DRIFT',
+                'CANDIDATE_MUTATED', 'BOOTSTRAP_SELF_INTRODUCED_GATE'}
+FACT_DETAILS = {'CANDIDATE_MUTATED': ['candidate tree changed during execution'],  # the fact alone yields the reason, with this text
+                'BOOTSTRAP_SELF_INTRODUCED_GATE': ['gate and policy come from the candidate; acceptance needs owner decision']}
+CLAIM_REASONS = {'GATE_INTERNAL_ERROR', 'BOOTSTRAP_PROTECTED_PATHS'}  # nothing recorded can confirm or refute these
 MANDATORY_EVIDENCE = ('results.jsonl', 'stdout.txt', 'stderr.txt')
 SAFE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 GATE_TOOLS = ('swift-demangle', 'nm')
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 NONCE_RE = re.compile(r'[0-9a-f]{32}\Z')
 SHA256_RE = re.compile(r'[0-9a-f]{64}\Z')
+OID_RE = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 INT_MAX = 2 ** 63 - 1
 MAX_DETAILS = 40
 
@@ -510,6 +522,9 @@ def _skip_string(s, i):
         hashes += 1
     j = i + hashes
     multi = s.startswith('"""', j)
+    if multi and hashes:  # the Swift lexer's rule: a raw literal that is closed on the same line, such as #""""#, is a single-line one
+        eol = s.find('\n', j)
+        multi = '"' + '#' * hashes not in s[j + 2:len(s) if eol < 0 else eol]
     j += 3 if multi else 1
     close = ('"""' if multi else '"') + '#' * hashes
     esc = '\\' + '#' * hashes
@@ -732,6 +747,10 @@ def load_policy(path):
         if not (isinstance(c, dict) and set(c) == {'suite', 'test', 'kind', 'precondition', 'rationale'}
                 and all(type(v) is str and v for v in c.values())):
             raise GateError('POLICY_INVALID', f'conditional entry {c!r}')
+    for k in ('build_inputs', 'protected_paths'):
+        for rel in p[k]:  # a `*` is supported in the last component only; anything else would silently protect nothing
+            if type(rel) is not str or not rel or os.path.normpath(rel) != rel or rel.startswith(('/', '..')) or '*' in os.path.dirname(rel):
+                raise GateError('POLICY_INVALID', f'{k} entry {rel!r}')
     for b in p['runtime_bundles']:
         if not (isinstance(b, dict) and set(b) == {'bundle', 'subdir', 'source'} and all(type(v) is str for v in b.values())):
             raise GateError('POLICY_INVALID', f'runtime_bundles entry {b!r}')
@@ -772,6 +791,29 @@ def path_identity(root, rel):
     if os.path.isdir(p):
         return 'dir:' + files_digest(dir_files(p))
     return 'other' if os.path.lexists(p) else 'absent'
+
+
+def expand(roots, rel):
+    """The paths that rel names in any of roots. A `*` in the last component also covers files the base does not have:
+    SwiftPM prefers `Package@swift-6.swift` over Package.swift. Names match as on a case-insensitive volume."""
+    parent, pattern = os.path.split(rel)
+    if '*' not in pattern:
+        return [rel]
+    dirs = [d for d in (os.path.join(r, parent) for r in roots) if os.path.isdir(d)]
+    return sorted({os.path.join(parent, n) for d in dirs for n in os.listdir(d) if fnmatch.fnmatchcase(n.casefold(), pattern.casefold())})
+
+
+def path_changes(base, cand, rel):
+    """Every difference under rel as (path, base identity, candidate identity). Directories are compared file by file, so an
+    added file is a change and is named."""
+    out = []
+    for p in expand((base, cand), rel):
+        b, c, files = path_identity(base, p), path_identity(cand, p), []
+        if {b.partition(':')[0], c.partition(':')[0]} <= {'dir', 'absent'}:
+            x, y = dir_files(os.path.join(base, p)), dir_files(os.path.join(cand, p))
+            files = [(f'{p}/{n}', x.get(n, 'absent'), y.get(n, 'absent')) for n in sorted(set(x) | set(y)) if x.get(n) != y.get(n)]
+        out += files or ([(p, b, c)] if b != c else [])
+    return out
 
 
 def git_env(work):
@@ -934,7 +976,7 @@ def pipeline(a, run_class, nc, m, reasons, stats):
             add(reasons, 'GATE_NOT_CANDIDATE', 'bootstrap gate must be byte-identical to the candidate gate being introduced')
         if not os.path.isfile(cand_policy) or sha256_file(cand_policy) != m['policy_sha256']:
             add(reasons, 'POLICY_NOT_TRUSTED', 'bootstrap policy must be the candidate policy being introduced')
-        add(reasons, 'BOOTSTRAP_SELF_INTRODUCED_GATE', 'gate and policy come from the candidate; acceptance needs owner decision')
+        add(reasons, 'BOOTSTRAP_SELF_INTRODUCED_GATE', *FACT_DETAILS['BOOTSTRAP_SELF_INTRODUCED_GATE'])
     # --- candidate identity and cleanliness, before any candidate-controlled execution
     try:
         m['candidate_head'], m['candidate_tree'] = candidate_identity(cand, genv)
@@ -953,15 +995,11 @@ def pipeline(a, run_class, nc, m, reasons, stats):
         add(reasons, 'TRUSTED_REF_MISMATCH', f'trusted-ref requires candidate HEAD == --base-label ({a.base_label!r})')
     if special:
         add(reasons, 'TRACKED_SYMLINK', f'tracked symlinks/submodules: {special[:5]}')
-    for rel in policy['build_inputs']:
-        ci, bi = path_identity(cand, rel), path_identity(base, rel)
-        if ci != bi:
-            add(reasons, 'BUILD_INPUT_CHANGED', f'{rel}: base {bi[:24]} -> candidate {ci[:24]}')
-    for rel in policy['protected_paths']:
-        ci, bi = path_identity(cand, rel), path_identity(base, rel)
-        if ci != bi:
-            add(reasons, 'BOOTSTRAP_PROTECTED_PATHS' if a.trust_mode == 'bootstrap' else 'PROTECTED_PATH_CHANGED',
-                f'{rel}: base {bi[:24]} -> candidate {ci[:24]}')
+    for key, code in (('build_inputs', 'BUILD_INPUT_CHANGED'),
+                      ('protected_paths', 'BOOTSTRAP_PROTECTED_PATHS' if a.trust_mode == 'bootstrap' else 'PROTECTED_PATH_CHANGED')):
+        for rel in policy[key]:
+            for path, b, c in path_changes(base, cand, rel):
+                add(reasons, code, f'{path}: base {b[:24]} -> candidate {c[:24]}')
     try:
         with open(os.path.join(base, policy['test_main']), encoding='utf-8') as f:
             base_regs = parse_registrations(f.read())
@@ -1062,7 +1100,7 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     m['candidate_unchanged'] = candidate_identity(cand, genv) == (m['candidate_head'], m['candidate_tree']) and \
         not [s for s in git_status(cand, genv) if s != '!! .build/']
     if not m['candidate_unchanged']:
-        add(reasons, 'CANDIDATE_MUTATED', 'candidate tree changed during execution')
+        add(reasons, 'CANDIDATE_MUTATED', *FACT_DETAILS['CANDIDATE_MUTATED'])
     exp = {'nonce': nonce, 'child_pid': child_pid, 'gate_pid': os.getpid(), 'exe_realpath': os.path.realpath(exe),
            'exe_sha256': m['binaries_pre'][policy['test_product']], 'exit_code': rc, 'timed_out': timed_out,
            'timeout_s': timeout_s, 'registered': registered, 'required': required, 'conditional': conditional,
@@ -1225,6 +1263,26 @@ MANIFEST_KEYS = frozenset(SHARED_KEYS) | frozenset(IDENTITY_KEYS) | frozenset(
 EXPECTATION_KEYS = {'nonce', 'child_pid', 'gate_pid', 'exe_realpath', 'exe_sha256', 'exit_code', 'timed_out', 'timeout_s',
                     'limits', 'leftover_group_processes'}
 INVENTORY_KEYS = {'base_registered', 'registered', 'required', 'conditional'}
+STEPS = collections.OrderedDict((  # what one inspection can check; only the steps that ran for the record are reported as checked
+    ('schema', 'one supported schema and gate version in both records'),
+    ('pair', 'GATE.json against run-manifest.json: identities, reasons, verdicts, candidate scope, evidence hashes (V-G3, V-G5)'),
+    ('keys', 'exact key sets of both records of an executed run'),
+    ('facts', 'the recorded facts against each other: how far the run got, build result, timeout, unchanged tree, trust mode'),
+    ('bytes', 'evidence bytes against both recorded hash inventories; all mandatory files present (V-G5)'),
+    ('drift', 'binary drift and resource drift, re-derived from the recorded identities (V-G6)'),
+    ('ledger', 'ledger and stdout validity, cross-channel agreement, accounting, start-record identity, timeout and containment, '
+               'against the recorded expectations (V-G1, V-G2, V-G3, V-G5, §4.4)'),
+    ('reasons', 'recorded reasons against the re-derived ones, in both directions and with their details; counts and terminal records')))
+NOT_CHECKED = (
+    'who wrote these files: every hash comes from this directory (no trust anchor)',
+    'that the recorded facts were really observed: pid, exit status, timeout, containment, build result, unchanged tree, binary and bundle '
+    'hashes. A contradiction between them is found; a consistent invention is not',
+    'that the identities are the right ones: candidate_head, candidate_tree, base_label, gate_sha256, policy_sha256, label. The two records '
+    'are only compared with each other',
+    'pre-build scope, clean build, build inputs, test discovery, which tests are required or conditional (V-G7, V-G9, V-G10), and which '
+    'protected paths a bootstrap changes, even that the list is missing: recorded claims only',
+    'builder, env_keys, tools, toolchain, python, limits, timeout_s, paths, times, inventory.base_registered: recorded claims only',
+    'build.log and per-test.json')
 
 
 def canon(x):
@@ -1238,6 +1296,9 @@ def typed_identities(m):
         if not (isinstance(v, dict) and v and all(type(x) is str and (SHA256_RE.match(x) or (x == 'absent' and k.startswith('bundles')))
                                                   for x in v.values())):
             raise GateError('ORIGINAL_EVIDENCE_INVALID', f'manifest {k} is not a map of sha256 values')
+    for k, form in (('candidate_head', OID_RE), ('candidate_tree', OID_RE), ('policy_sha256', SHA256_RE), ('gate_sha256', SHA256_RE)):
+        if type(m.get(k)) is not str or not form.match(m[k]):
+            raise GateError('ORIGINAL_EVIDENCE_INVALID', f'manifest {k}={m.get(k)!r} is not an object id or hash')
     return m
 
 
@@ -1280,6 +1341,47 @@ def check_reason_record(name, doc, findings):
                                                      f'its reasons imply {verdict_of(rs)}')
 
 
+def check_facts(om, recorded, findings):
+    """The recorded facts against each other and against the reasons they allow. `run` acts on each of these facts, so a
+    combination it cannot produce is a contradiction. Returns the reason codes that the facts alone demand."""
+    def wrong(text):
+        add(findings, 'RECORDED_FACTS_CONTRADICT', text)
+
+    bootstrap, codes = om.get('trust_mode') == 'bootstrap', set(recorded) - set(unknown_codes(recorded))
+    if om.get('executed') is not True:
+        built = om.get('build_executed') is True
+        stops, where = (BUILD_STAGE, 'after the build started') if built else (STOP_BEFORE_BUILD, 'before the build')
+        if not codes & (stops | {'GATE_INTERNAL_ERROR'}):
+            wrong(f'the test binary was not executed, but no recorded reason ends a run {where}')
+        other = codes - stops - {'GATE_INTERNAL_ERROR'} - ({'BOOTSTRAP_SELF_INTRODUCED_GATE', 'BOOTSTRAP_PROTECTED_PATHS'} if bootstrap else set())
+        if other:
+            wrong(f'{sorted(other)} cannot come from a run that ended {where}')
+        return set()
+    n = len(om['inventory']['registered']) if isinstance(om.get('inventory'), dict) and isinstance(om['inventory'].get('registered'), list) else None
+    build_dir, exe = f'{om.get("candidate")}/.build/', str(om.get('executable'))
+    for ok, text in (
+            (om.get('build_executed') is True, f'build_executed={om.get("build_executed")!r}'),
+            (is_int(om.get('build_exit')) and om['build_exit'] == 0, f'build_exit={om.get("build_exit")!r}'),
+            (str(om.get('bin_dir')).startswith(build_dir) and os.path.dirname(exe) == om.get('bin_dir'), f'bin_dir={om.get("bin_dir")!r} and '
+             f'executable={om.get("executable")!r} are not in the candidate build directory'),
+            (canon(om.get('discovery')) == canon({'binary_tests': n, 'source_test_decls': n}), f'discovery={om.get("discovery")!r} with {n} registered tests'),
+            (om.get('trust_mode') != 'trusted-ref' or om.get('candidate_head') == om.get('base_label'), 'trusted-ref names another commit than candidate_head'),
+            (type(om.get('candidate_unchanged')) is bool, f'candidate_unchanged={om.get("candidate_unchanged")!r}'),
+            ((om.get('exit_code') is None) == (om.get('timed_out') is True), f'exit_code={om.get("exit_code")!r} with timed_out={om.get("timed_out")!r}')):
+        if not ok:
+            wrong(f'the test binary was executed, but {text}')
+    return ({'CANDIDATE_MUTATED'} if om.get('candidate_unchanged') is False else set()) | ({'BOOTSTRAP_SELF_INTRODUCED_GATE'} if bootstrap else set())
+
+
+def nc_record_follows(og):
+    """Whether a negative control's nc_result follows from its recorded reasons and declared expectations."""
+    lists, rs = (og.get('nc_expected'), og.get('nc_expected_failed_tests')), og.get('reasons')
+    details = [r.get('details') if isinstance(r, dict) else None for r in rs.values()] if isinstance(rs, dict) else [None]
+    if not all(isinstance(v, list) and all(type(x) is str for x in v) for v in list(lists) + details):
+        return False
+    return [og.get('nc_result'), og.get('nc_missing_expected')] == list(nc_result_of(dict(zip(rs, details)), *lists))
+
+
 def check_record_pair(og, om, findings):
     """GATE.json against run-manifest.json, and each against itself."""
     executed = om.get('executed') is True
@@ -1298,6 +1400,8 @@ def check_record_pair(og, om, findings):
     want = 'NOT_ACCEPTANCE' if nc else acceptance_for(mode, og.get('execution_verdict')) if mode in TRUST_MODES else 'INVALID'
     if og.get('acceptance_verdict') != want:
         add(findings, 'VERDICT_RECORD_INCONSISTENT', f'GATE.json: acceptance_verdict={og.get("acceptance_verdict")!r}, expected {want!r}')
+    if nc and not nc_record_follows(og):
+        add(findings, 'VERDICT_RECORD_INCONSISTENT', f'GATE.json: nc_result={og.get("nc_result")!r} does not follow from its reasons and expectations')
     pairs = [(k, og.get(k), om.get(k)) for k in SHARED_KEYS] + [(f'identity.{k}', ident.get(k), om.get(k)) for k in IDENTITY_KEYS]
     if executed:
         bins = om.get('binaries_pre') if isinstance(om.get('binaries_pre'), dict) else {}
@@ -1312,8 +1416,9 @@ def check_record_pair(og, om, findings):
         add(findings, 'ORIGINAL_RECORDS_DISAGREE', 'candidate_scope does not follow from the recorded facts')
 
 
-def inspect_run(raw, substituted, findings):
-    """raw: {file name: bytes or None}, each read once. Returns (GATE.json, manifest, re-derived reasons, stats)."""
+def inspect_run(raw, substituted, findings, trace):
+    """raw: {file name: bytes or None}, each read once. Returns (GATE.json, manifest, re-derived reasons, stats). trace collects
+    the steps that ran and the reasons that the recorded facts alone demand."""
     docs = {}
     for name in ('GATE.json', 'run-manifest.json'):
         try:
@@ -1328,7 +1433,9 @@ def inspect_run(raw, substituted, findings):
     og, om = docs['GATE.json'], docs['run-manifest.json']
     if not og or not om:
         return og, om, {}, {}
-    supported = True
+    supported, executed = True, om.get('executed') is True
+    recorded = om['reasons'] if isinstance(om.get('reasons'), dict) else {}
+    trace['ran'].append('schema')
     for name, doc, want in (('GATE.json', og, GATE_SCHEMA), ('run-manifest.json', om, MANIFEST_SCHEMA)):
         got = doc.get('schema')
         if 'schema' in doc and type(got) is not str:
@@ -1341,7 +1448,9 @@ def inspect_run(raw, substituted, findings):
         add(findings, 'EVIDENCE_HASH_MISMATCH', 'run-manifest.json differs from the hash recorded in GATE.json')
     if supported:
         check_record_pair(og, om, findings)
-    if om.get('executed') is not True:
+        trace['facts'] = check_facts(om, recorded, findings)
+        trace['ran'] += ['pair', 'keys', 'facts'] if executed else ['pair', 'facts']
+    if not executed:
         add(findings, 'NO_EXECUTION_EVIDENCE', f'the manifest records executed={om.get("executed")!r}; nothing to inspect')
         return og, om, {}, {}
     if type(om.get('leftover_group_processes')) is not bool:
@@ -1360,6 +1469,7 @@ def inspect_run(raw, substituted, findings):
     for n in MANDATORY_EVIDENCE:
         if raw[n] is None:
             add(findings, 'EVIDENCE_MISSING', n)
+    trace['ran'].append('bytes')
     derived, stats, rep = {}, {}, om.get('exe_report')
 
     def replay(reported):  # compare strings only: this host's filesystem can neither hide nor invent a difference
@@ -1371,15 +1481,24 @@ def inspect_run(raw, substituted, findings):
         exp = typed_expectations(om)
         if supported:
             check_drift(typed_identities(om), derived)
+            trace['ran'].append('drift')
         stats = validate_evidence(raw['results.jsonl'], raw['stdout.txt'], exp, derived, replay)
+        trace['ran'].append('ledger')
     except GateError as e:
         add(findings, e.code, e.detail)
     if supported and stats:
-        recorded = om['reasons'] if isinstance(om.get('reasons'), dict) else {}
-        if canon(sorted(derived)) != canon(om.get('rederivable_reasons')) or not set(derived) <= set(recorded):
+        # Both directions: the recorded reasons are exactly those that the evidence and the recorded facts yield. The only
+        # exceptions are the claims nothing here can confirm, and unknown codes, which are already reported by name.
+        trace['ran'].append('reasons')
+        due, claims = set(derived) | trace['facts'], CLAIM_REASONS if om.get('trust_mode') == 'bootstrap' else {'GATE_INTERNAL_ERROR'}
+        missing, extra = due - set(recorded), set(recorded) - due - claims - set(unknown_codes(recorded))
+        if canon(sorted(derived)) != canon(om.get('rederivable_reasons')) or missing or extra:
             add(findings, 'REASONS_NOT_REPRODUCED', f're-derived {sorted(derived)}, recorded as re-derivable '
                                                     f'{canon(om.get("rederivable_reasons"))[:300]}, '
-                                                    f'not recorded at all {sorted(set(derived) - set(recorded))}')
+                                                    f'not recorded at all {sorted(missing)}, recorded without support {sorted(extra)}')
+        for code, r in render(dict(derived, **{c: FACT_DETAILS[c] for c in trace['facts']})).items():
+            if code in recorded and canon(recorded[code]) != canon(r):
+                add(findings, 'REASONS_NOT_REPRODUCED', f'{code}: the recorded details do not follow from the evidence or the recorded facts')
         for k, v in list(recorded_stats(stats).items()) + [('exe_report', stats.get('exe_report'))]:
             if canon(v) != canon(rep if k == 'exe_report' else og.get(k)):
                 add(findings, 'REASONS_NOT_REPRODUCED', f'{k} does not follow from the evidence')
@@ -1389,7 +1508,7 @@ def inspect_run(raw, substituted, findings):
 def cmd_revalidate(a):
     """Diagnostic only: no outcome of this command is acceptance, and none of its exit statuses is 0."""
     os.makedirs(a.out)
-    findings, derived, stats, og, om = {}, {}, {}, {}, {}
+    findings, derived, stats, og, om, trace = {}, {}, {}, {}, {}, {'ran': [], 'facts': set()}
     substituted = {n: p for n, p in (('results.jsonl', a.results), ('stdout.txt', a.stdout)) if a.research_control and p}
     raw = {}
     for n in ('GATE.json', 'run-manifest.json') + MANDATORY_EVIDENCE:  # each input is read exactly once, here
@@ -1399,7 +1518,7 @@ def cmd_revalidate(a):
             add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{n}: {type(e).__name__}: {e}')
             raw[n] = None
     try:
-        og, om, derived, stats = inspect_run(raw, substituted, findings)
+        og, om, derived, stats = inspect_run(raw, substituted, findings, trace)
     except Exception:
         add(findings, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
     outcome = {'PASS': 'CONSISTENT', 'INCOMPLETE': 'NOT_ESTABLISHED'}.get(verdict_of(findings), 'INCONSISTENT')
@@ -1408,21 +1527,17 @@ def cmd_revalidate(a):
            'run_class': 'research-inspection' if a.research_control else 'diagnostic-inspection',
            'acceptance_verdict': 'NOT_ACCEPTANCE', 'diagnostic_outcome': outcome, 'findings': render(findings),
            'original': {k: og.get(k) for k in SHARED_KEYS + ('acceptance_verdict',)},
-           'rederived': dict(recorded_stats(stats), execution_verdict=verdict_of(derived) if stats else None, reasons=render(derived)),
+           'rederived': dict(recorded_stats(stats), execution_verdict=verdict_of(set(derived) | trace['facts']) if stats else None,
+                             reasons=render(derived)),
+           'reason_basis': {'evidence': sorted(set(derived) - FACT_REASONS), 'recorded_facts': sorted((set(derived) & FACT_REASONS) | trace['facts']),
+                            'unconfirmed_claims': sorted(set(om['reasons'] if isinstance(om.get('reasons'), dict) else ()) - set(derived) - trace['facts'])},
            'inspected_run_dir': os.path.realpath(a.run_dir), 'substituted_inputs': sorted(substituted),
            'inspecting_gate_sha256': sha256_file(os.path.realpath(__file__)),
            'inputs_sha256': {n: None if b is None else sha256_bytes(b) for n, b in raw.items()},
-           'inspection_scope': {
-               'checked': ['one supported schema and gate version in both records; exact key sets',
-                           'GATE.json against run-manifest.json: identities, reasons, verdicts, evidence hashes (V-G3, V-G5)',
-                           'evidence bytes against both recorded hash inventories; all mandatory files present (V-G5)',
-                           'ledger and stdout validity, cross-channel agreement, accounting (V-G1, V-G2, §4.4)',
-                           'containment, timeout, binary drift and resource drift, re-derived from the manifest (V-G5, V-G6)',
-                           'start-record identity against the recorded pid/ppid/executable, compared as strings (V-G3)'],
-               'not_checked': ['who wrote these files: every hash comes from this directory (no trust anchor)',
-                               'pre-build scope, clean build, build inputs, test discovery (V-G7, V-G9, V-G10): recorded claims only',
-                               'that the recorded pid, exit status and binary hashes were really observed',
-                               'build.log and per-test.json']}}
+           'inspection_scope': {'checked': [text for k, text in STEPS.items() if k in trace['ran']],
+                                'not_run': [text for k, text in STEPS.items() if k not in trace['ran']],
+                                'not_checked': list(NOT_CHECKED) + [f'{n}: replaced for this inspection, so not compared with its recorded hash'
+                                                                    for n in sorted(substituted)]}}
     write_json_x(os.path.join(a.out, 'REVALIDATION.json'), out)
     print(f'AIPET_GATE run_class={out["run_class"]} diagnostic={outcome} original_execution={original} '
           f'acceptance=NOT_ACCEPTANCE findings={ {k: len(d) for k, d in sorted(findings.items())} }')

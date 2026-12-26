@@ -8,7 +8,11 @@
 #     gate 以 exit 3 結束:該 PR 上本 check 刻意為紅,merge 即 owner 的驗收決定(自我認證不能讓 check 變綠)。
 #   - push main:受信任 ref 本身(trusted-ref)。
 #   - gate 之後的步驟會執行候選樹中的 script,所以只有 gate 接受候選範圍時才執行;範圍被拒、無法判定或 gate 沒有
-#     產出結果時,本 job 不再執行任何候選控制的程式。
+#     產出結果時,那些步驟不執行。gate 取自 base 時,候選在執行前被拒就沒有任何候選程式在本 job 執行。bootstrap 時 gate
+#     本身就是候選程式,可以自己寫入授權輸出或直接執行任何東西,本 job 內沒有步驟能補救 —— 這正是 bootstrap 不能讓
+#     check 變綠、必須由 owner 驗收的原因。
+#   - 這個決定只管本 job。其他 PR workflow(例如 pricing-validate、statusline-hook-tests)不建置候選,但仍會執行 PR 內的
+#     script,且不受 gate 拒絕影響;跨 workflow 的保證需要由 main 控制的驗收流程,目前沒有。
 #   - 唯讀 token、不持久化 checkout 憑證、不使用 secrets、不用 pull_request_target。
 #   - 殘餘風險:pull_request 事件執行的是 PR 內的 workflow 檔,PR 可改寫本檔繞過上述選擇;
 #     要封住需 ruleset 層級的保護(另需 owner 授權),見文件。
@@ -17,9 +21,12 @@
 name: swift-tests
 
 on:
-  # 每個 PR 都跑(不設 paths):本 job 是 main 的 required status check,
+  # 每個以 main 為目標的 PR 都跑(不設 paths):本 job 是 main 的 required status check,
   # path filter 會讓純文件 PR 的 required check 永遠 pending 而無法 merge。
+  # branches 限定 main:gate 與 policy 取自「該 PR 的目標分支」,而 check 掛在 head SHA 上;若以別的分支為目標也會跑,
+  # 那個分支的舊規則就能在同一個 SHA 上產生同名的 check。
   pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -40,6 +47,8 @@ on:
       - 'Scripts/k1-native/**'
       # required-test accounting gate 與其 policy / 自我測試
       - 'Scripts/verification/**'
+      # statusline hook 的 Swift 端契約(內嵌副本一致、reader 讀得懂落地形狀)由 usagecore-tests 驗證
+      - 'Scripts/claude-statusline-hook.sh'
 
 permissions:
   contents: read
@@ -76,9 +85,13 @@ jobs:
           fi
           mkdir "$W/base"
           git archive "$BASE_SHA" | tar -x -C "$W/base"
+          # base 有沒有 gate 要問 commit,不問解出來的副本:git archive 會遵守版本庫內 .gitattributes 的 export-ignore,副本可能缺檔。
+          # git 出錯時本行讓 step 失敗;只有 git 明確回答「沒有這個檔」才是 bootstrap。base 有 gate 而副本缺檔時,下面的 python3
+          # 開不了檔、step 失敗,不會改用候選自帶的 gate。
+          BASE_GATE="$(git ls-tree --full-tree --name-only "$BASE_SHA" Scripts/verification/aipet_gate.py)"
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             MODE=trusted-ref; GATE_DIR="$W/base/Scripts/verification"
-          elif [ -f "$W/base/Scripts/verification/aipet_gate.py" ]; then
+          elif [ -n "$BASE_GATE" ]; then
             MODE=base-controlled; GATE_DIR="$W/base/Scripts/verification"
           else
             MODE=bootstrap; GATE_DIR="$W/bootstrap-gate"
