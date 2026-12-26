@@ -88,6 +88,22 @@ runSuite("ClaudeCodeAdapterTests", [
     ("testReportedLimitCapabilityDeclaration", claude.testReportedLimitCapabilityDeclaration),
 ])
 
+// 同一則 Claude 訊息的重複行只算一筆(第一行勝出),不得擋下 Full Reindex;gate 的資格條件不變。
+let claudeReindexDedupe = ClaudeReindexDedupeTests()
+runSuite("ClaudeReindexDedupeTests", [
+    ("testClaudeRepeatedLinesBecomeOneEvent", claudeReindexDedupe.testClaudeRepeatedLinesBecomeOneEvent),
+    ("testDistinctRequestsOfOneMessageStayDistinct", claudeReindexDedupe.testDistinctRequestsOfOneMessageStayDistinct),
+    ("testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone", claudeReindexDedupe.testClaudeReindexRebuildsThenKeepsHistoryWhenALogIsGone),
+    ("testRepeatedLinesWithDifferentUsageKeepTheFirst", claudeReindexDedupe.testRepeatedLinesWithDifferentUsageKeepTheFirst),
+    ("testRootListedTwiceDoesNotBlockReindex", claudeReindexDedupe.testRootListedTwiceDoesNotBlockReindex),
+    ("testRepeatedLineDoesNotReviveAnExpiredMessage", claudeReindexDedupe.testRepeatedLineDoesNotReviveAnExpiredMessage),
+    ("testCopiedMessageInAnotherFileKeepsTheRecordedSource", claudeReindexDedupe.testCopiedMessageInAnotherFileKeepsTheRecordedSource),
+    ("testChangedHistoryIsStillKept", claudeReindexDedupe.testChangedHistoryIsStillKept),
+    ("testGateStillRefusesACandidateWithDuplicateIDs", claudeReindexDedupe.testGateStillRefusesACandidateWithDuplicateIDs),
+    ("testIncrementalLedgerContentIsUnaffected", claudeReindexDedupe.testIncrementalLedgerContentIsUnaffected),
+    ("testEmptyFilesAndBrokenLines", claudeReindexDedupe.testEmptyFilesAndBrokenLines),
+])
+
 let codex = CodexAdapterTests()
 runSuite("CodexAdapterTests", [
     ("testParsesTotalsDeltasAndRateLimits", codex.testParsesTotalsDeltasAndRateLimits),
