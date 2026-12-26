@@ -1332,6 +1332,21 @@ runSuite("CodexSourceBTests", [
     ("testFullReindexStaleBDoesNotClobberFreshA", codexSourceB.testFullReindexStaleBDoesNotClobberFreshA),
 ])
 
+// Codex helper 的異常(提早退出、讀不懂的回覆)只能讓一次抓取失敗,不能終止呼叫它的行程。
+let codexHelperContainment = CodexHelperContainmentTests()
+runSuite("CodexHelperContainmentTests", [
+    ("testHealthyHelperHandshakeResultAndTeardown", codexHelperContainment.testHealthyHelperHandshakeResultAndTeardown),
+    ("testStdinPipeReportsErrorAfterReaderIsGone", codexHelperContainment.testStdinPipeReportsErrorAfterReaderIsGone),
+    ("testHelperThatStopsReadingFailsOnlyThisFetch", codexHelperContainment.testHelperThatStopsReadingFailsOnlyThisFetch),
+    ("testHelperThatClosesStdinButStaysAliveTimesOut", codexHelperContainment.testHelperThatClosesStdinButStaysAliveTimesOut),
+    ("testStdinProtectionFailureStartsNoHelperAndLeaksNothing", codexHelperContainment.testStdinProtectionFailureStartsNoHelperAndLeaksNothing),
+    ("testProtectionIsLimitedToTheStdinPipe", codexHelperContainment.testProtectionIsLimitedToTheStdinPipe),
+    ("testUnusableOutputIsAnExplicitFailure", codexHelperContainment.testUnusableOutputIsAnExplicitFailure),
+    ("testEnvelopeEdgeCases", codexHelperContainment.testEnvelopeEdgeCases),
+    ("testUnserializableResultIsAnExplicitFailure", codexHelperContainment.testUnserializableResultIsAnExplicitFailure),
+    ("testDeeplyNestedResultNeverEndsTheProcess", codexHelperContainment.testDeeplyNestedResultNeverEndsTheProcess),
+])
+
 let reportPricingDisplay = ReportPricingDisplayTests()
 runSuite("ReportPricingDisplayTests", [
     ("testOverlappingPrefixDisplaysLongestMatch_shortPrefixFirst", reportPricingDisplay.testOverlappingPrefixDisplaysLongestMatch_shortPrefixFirst),
