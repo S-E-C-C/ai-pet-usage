@@ -18,6 +18,15 @@ Scripts/build-app.sh                        # produces dist/AI Pet Usage.app (ad
 CI (`swift-tests` on macOS, `pricing-validate` on Ubuntu) runs on every PR that touches `Sources/**` or
 the price lists.
 
+`swift-tests` runs the suite through the required-test gate (`docs/verification/VERIFICATION-GATE.md`):
+register every new test method in `Sources/usagecore-tests/main.swift`, and use `throw XCTSkip("reason")` —
+never a silent early return — when the environment cannot exercise a test. A skipped, unregistered or
+zero-assertion required test does not pass CI. A PR that removes or retypes a registered test is stopped before the
+build. Once the gate is on `main`, so is a PR that changes anything under `.github/` or `Scripts/verification/`, the test
+harness, or a build input such as `Package.swift` (the gate document lists them all); each needs an owner decision. When
+the gate stops a PR this way, the later steps of that job, which run scripts from the PR, are skipped too. Other workflows
+still run. The PR that introduces the gate is labelled `OWNER_ACCEPTANCE_REQUIRED` instead.
+
 ## Non-negotiable privacy invariants
 
 The product promise is: **your usage data never leaves your Mac; no telemetry; no account.** A PR must not:

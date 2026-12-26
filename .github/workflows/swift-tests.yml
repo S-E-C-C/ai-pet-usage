@@ -1,14 +1,32 @@
-# 完整 Swift 建置 + 測試套件(usagecore-tests,自帶 exit code)。
+# 完整 Swift 建置 + 測試套件:經 required-test accounting gate(Scripts/verification/aipet_gate.py)
+# 乾淨建置並執行 usagecore-tests,逐測試核對 JSONL ledger 與 stdout 兩個通道(見 docs/verification/VERIFICATION-GATE.md)。
 # CI runner 的工具鏈健全,直接用原生 swift 即可 —— 本機 Scripts/swiftpm.sh 的
 # workaround 是這台開發機 CommandLineTools 損壞的補救,與 CI 無關。
+# 信任邊界:
+#   - pull_request:gate 與 policy 取自 base(GitHub 測試 merge commit 的第一個 parent = base 分支 tip),
+#     PR 的樹只當資料;base 尚無 gate(本 gate 首次引入)時為 bootstrap 模式,結果標記為須 owner 驗收,
+#     gate 以 exit 3 結束:該 PR 上本 check 刻意為紅,merge 即 owner 的驗收決定(自我認證不能讓 check 變綠)。
+#   - push main:受信任 ref 本身(trusted-ref)。
+#   - gate 之後的步驟會執行候選樹中的 script,所以只有 gate 接受候選範圍時才執行;範圍被拒、無法判定或 gate 沒有
+#     產出結果時,那些步驟不執行。gate 取自 base 時,候選在執行前被拒就沒有任何候選程式在本 job 執行。bootstrap 時 gate
+#     本身就是候選程式,可以自己寫入授權輸出或直接執行任何東西,本 job 內沒有步驟能補救 —— 這正是 bootstrap 不能讓
+#     check 變綠、必須由 owner 驗收的原因。
+#   - 這個決定只管本 job。其他 PR workflow(例如 pricing-validate、statusline-hook-tests)不建置候選,但仍會執行 PR 內的
+#     script,且不受 gate 拒絕影響;跨 workflow 的保證需要由 main 控制的驗收流程,目前沒有。
+#   - 唯讀 token、不持久化 checkout 憑證、不使用 secrets、不用 pull_request_target。
+#   - 殘餘風險:pull_request 事件執行的是 PR 內的 workflow 檔,PR 可改寫本檔繞過上述選擇;
+#     要封住需 ruleset 層級的保護(另需 owner 授權),見文件。
 # 註:價目 JSON 在 Sources/** 之下,純定價 PR「刻意」也會跑本 job ——
 # Swift Codable 解碼是對價目資料更嚴格的端對端驗證(公開 repo 免費、約 30 秒)。
 name: swift-tests
 
 on:
-  # 每個 PR 都跑(不設 paths):本 job 是 main 的 required status check,
+  # 每個以 main 為目標的 PR 都跑(不設 paths):本 job 是 main 的 required status check,
   # path filter 會讓純文件 PR 的 required check 永遠 pending 而無法 merge。
+  # branches 限定 main:gate 與 policy 取自「該 PR 的目標分支」,而 check 掛在 head SHA 上;若以別的分支為目標也會跑,
+  # 那個分支的舊規則就能在同一個 SHA 上產生同名的 check。
   pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -27,6 +45,13 @@ on:
       # K1-NATIVE:thin shell adapter + 原生 context 工具(k1ctx)及其單元測試(由 test-signing-pipeline.sh 建置並執行)。
       - 'Scripts/keychain-bootstrap.sh'
       - 'Scripts/k1-native/**'
+      # required-test accounting gate 與其 policy / 自我測試
+      - 'Scripts/verification/**'
+      # statusline hook 的 Swift 端契約(內嵌副本一致、reader 讀得懂落地形狀)由 usagecore-tests 驗證
+      - 'Scripts/claude-statusline-hook.sh'
+
+permissions:
+  contents: read
 
 jobs:
   tests:
@@ -36,15 +61,79 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # 2 = 測試 merge commit 及其 parents;base-controlled gate 取自第一個 parent
+          fetch-depth: 2
+          # 受測程式碼(PR 內容)不得讀到 checkout 憑證
+          persist-credentials: false
       - name: Toolchain
-        run: swift --version
-      - name: Build
-        run: swift build
-      - name: Run test suite
-        run: swift run usagecore-tests
+        run: |
+          swift --version
+          python3 -I -c 'import platform, sys; print("python3", platform.python_version(), sys.executable)'
+      # 取代原本的 `swift build` + `swift run usagecore-tests`:gate 自己做乾淨建置、選定並雜湊執行檔、
+      # 以全新 nonce 啟動、驗證每一筆紀錄;任何 required 測試失敗/略過/未執行/零 assertion 都不是 PASS。
+      - name: Build and test (required-test accounting gate)
+        id: gate
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/aipet-gate"
+          mkdir -p "$W"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$(git rev-parse --verify 'HEAD^1^{commit}')"
+          else
+            BASE_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+          fi
+          mkdir "$W/base"
+          git archive "$BASE_SHA" | tar -x -C "$W/base"
+          # base 有沒有 gate 要問 commit,不問解出來的副本:git archive 會遵守版本庫內 .gitattributes 的 export-ignore,副本可能缺檔。
+          # git 出錯時本行讓 step 失敗;只有 git 明確回答「沒有這個檔」才是 bootstrap。base 有 gate 而副本缺檔時,下面的 python3
+          # 開不了檔、step 失敗,不會改用候選自帶的 gate。
+          BASE_GATE="$(git ls-tree --full-tree --name-only "$BASE_SHA" Scripts/verification/aipet_gate.py)"
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            MODE=trusted-ref; GATE_DIR="$W/base/Scripts/verification"
+          elif [ -n "$BASE_GATE" ]; then
+            MODE=base-controlled; GATE_DIR="$W/base/Scripts/verification"
+          else
+            MODE=bootstrap; GATE_DIR="$W/bootstrap-gate"
+            mkdir "$GATE_DIR"
+            cp Scripts/verification/aipet_gate.py Scripts/verification/policy.json "$GATE_DIR/"
+          fi
+          echo "trust mode: $MODE; base: $BASE_SHA"
+          rc=0
+          python3 -I -B "$GATE_DIR/aipet_gate.py" run --candidate "$GITHUB_WORKSPACE" --base-tree "$W/base" \
+            --base-label "$BASE_SHA" --policy "$GATE_DIR/policy.json" --trust-mode "$MODE" --builder swift \
+            --out "$W/out" --work "$W/work" --label "ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || rc=$?
+          # 受測程式的輸出只能當文字:印出期間停用 workflow commands(token 在測試結束後才產生,受測程式無從得知)。
+          T="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
+          echo "::group::GATE.json and test stdout (tail)"
+          echo "::stop-commands::$T"
+          cat "$W/out/GATE.json" || true
+          tail -n 40 "$W/out/stdout.txt" || true
+          echo
+          echo "::$T::"
+          echo "::endgroup::"
+          # candidate_scope 由 gate 決定。只有 ACCEPTED(全部範圍檢查通過、測試執行檔已執行、執行後候選樹未變)才授權後續步驟;
+          # 其他值、或 gate 沒有寫出 GATE.json,都不寫輸出,後續步驟因此不執行。
+          SCOPE="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["candidate_scope"])' "$W/out/GATE.json" || true)"
+          if [ "$SCOPE" = "ACCEPTED" ]; then
+            echo "candidate_execution=authorized" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error title=Candidate scope not accepted::candidate_scope=${SCOPE:-none}; later steps would run scripts from the candidate tree and are skipped"
+          fi
+          if [ "$rc" -eq 3 ]; then
+            echo "::error title=Owner acceptance required::gate execution PASS in bootstrap mode; acceptance is an explicit owner decision, so this check stays red"
+          fi
+          exit "$rc"
+      # 以下步驟執行候選樹中的 Python／shell script。候選範圍已被接受時,即使 gate step 失敗(測試失敗,或 bootstrap 的 exit 3)
+      # 也照跑,保留 release 與簽名的回歸證據;範圍被拒、無法判定或工作被取消時不執行。權限與信任等級不變。
+      - name: Gate self-tests (validator-level controls)
+        if: ${{ !cancelled() && steps.gate.outputs.candidate_execution == 'authorized' }}
+        run: python3 -I -B Scripts/verification/test_aipet_gate.py
       # canonical release 工具(docs/release/VERSIONING.md):版號文法、Info.plist 不變式、release-app.yml 接線守則。
       - name: Release tooling tests
+        if: ${{ !cancelled() && steps.gate.outputs.candidate_execution == 'authorized' }}
         run: /bin/bash Scripts/test-release-version.sh
       # 簽名管線離線 falsification 套件(PR-B):以 fake 工具驗證 Developer ID 簽名/公證編排會 fail-closed(無憑證、不碰 Apple)。
       - name: Signing pipeline tests
+        if: ${{ !cancelled() && steps.gate.outputs.candidate_execution == 'authorized' }}
         run: /bin/bash Scripts/test-signing-pipeline.sh

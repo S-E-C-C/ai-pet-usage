@@ -425,8 +425,7 @@ final class InstallHookTests: XCTestCase {
         let probe = cfg + "/probe.txt"
         FileManager.default.createFile(atPath: probe, contents: Data("x".utf8))
         guard setACL.terminationStatus == 0, hasExtendedACL(probe) else {
-            print("  ⓘ testACLClearedOnCreatedFiles skipped — inherited ACL not enforced here")
-            return
+            throw XCTSkip("inherited ACL not enforced here")
         }
         try? FileManager.default.removeItem(atPath: probe)
         // 先放一份 settings 讓 install 會做備份
@@ -537,8 +536,7 @@ final class InstallHookTests: XCTestCase {
         try addACL.run(); addACL.waitUntilExit()
         // 內容/mode 未動(+a 只加 ACL entry);若此環境不套用 ACL 則跳過不假綠
         guard addACL.terminationStatus == 0, hasExtendedACL(hookP) else {
-            print("  ⓘ testHookACLRepairedWhenPresent skipped — extended ACL not enforced here")
-            return
+            throw XCTSkip("extended ACL not enforced here")
         }
         XCTAssertEqual(mode(hookP), 0o700)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: hookP)), StatuslineHookScript.content)
@@ -589,8 +587,7 @@ final class InstallHookTests: XCTestCase {
         addACL.standardError = Pipe()
         try addACL.run(); addACL.waitUntilExit()
         guard addACL.terminationStatus == 0, hasExtendedACL(hookP) else {
-            print("  ⓘ testAlreadyInstalledHardlinkToHookRefused skipped — extended ACL not enforced here")
-            return
+            throw XCTSkip("extended ACL not enforced here")
         }
         let canonical = InstallHook.hookInvocationPrefix(hookPath: hookP)
             + " --wrap " + InstallHook.shellSingleQuote(hard)
@@ -618,13 +615,13 @@ final class InstallHookTests: XCTestCase {
             p.arguments = ["+a", spec, hookP]; p.standardError = Pipe()
             try p.run(); p.waitUntilExit()
             guard p.terminationStatus == 0 else {
-                print("  ⓘ testHookACLLookupErrorFailsClosed skipped — chmod +a unsupported here"); return
+                throw XCTSkip("chmod +a unsupported here")
             }
         }
         // 確認 deny readsecurity 真的讓讀 ACL 失敗(否則此環境無法驗此路徑)
         let ls = try runShell("/bin/ls -le \(InstallHook.shellSingleQuote(hookP))")
         guard ls.status != 0 else {
-            print("  ⓘ testHookACLLookupErrorFailsClosed skipped — readsecurity deny not enforced here"); return
+            throw XCTSkip("readsecurity deny not enforced here")
         }
         // dry-run 必須 fail closed → would refresh(而非 up to date)
         let dryR = InstallHook.run(configDir: cfg, dataDir: data, home: "/Users/t", dryRun: true)

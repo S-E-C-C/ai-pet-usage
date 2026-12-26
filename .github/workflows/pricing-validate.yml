@@ -15,6 +15,10 @@
 # CODEOWNERS(.github/workflows/**)或 base-ref 執行模式封死 workflow-rewrite 這條路。
 name: pricing-validate
 
+# 本 job 會執行 PR 內的驗證器副本(health check),且不受 swift-tests gate 的決定管制:只給唯讀 token,不留 checkout 憑證。
+permissions:
+  contents: read
+
 on:
   pull_request:
     paths:
@@ -40,6 +44,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0 # 漂移閘門與 base 驗證器副本都需要 base commit 內容
+          persist-credentials: false
       - name: Validate price lists
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
