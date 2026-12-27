@@ -27,7 +27,7 @@ were checked by the gate for one execution:
 
 1. **Pre-build scope (nothing candidate-controlled runs before these):** the candidate is a clean git checkout
    (no modified, untracked or ignored files, no `.build`), has no tracked symlinks or submodules, its build
-   inputs are byte-identical to the trusted base, it changes no protected path (both lists are under *Trust inputs*),
+   inputs and protected paths are recorded by git exactly as in the trusted base (both lists are under *Trust inputs*),
    every registration is attributable, each suite runs methods of its own type, and every test
    registered in the trusted base is still registered with the same declaring type and method. Otherwise the gate
    stops before building. In bootstrap mode (below) a changed protected path is reported as
@@ -42,9 +42,10 @@ were checked by the gate for one execution:
 4. **Execution identity:** the gate launches the executable with a fresh nonce and an isolated environment and
    records the child pid. The ledger's start record must report that pid, the gate's own pid as parent, the
    selected executable path and the same executable hash.
-5. **Evidence:** the JSONL ledger and stdout are strictly valid and agree test-by-test (below), the exit code
-   matches the terminal record, the bound binaries, resource bundles and tracked tree are identical before and
-   after the run, and no process in the test binary's process group outlived it.
+5. **Evidence:** the ledger, stdout and stderr files exist and are readable after the run (a missing one is
+   `EVIDENCE_MISSING`, whatever the test counters say), the JSONL ledger and stdout are strictly valid and agree
+   test-by-test (below), the exit code matches the terminal record, the bound binaries, resource bundles and tracked
+   tree are identical before and after the run, and no process in the test binary's process group outlived it.
 6. **Accounting:** every required test executed and passed with at least one assertion.
 
 ## What it does not guarantee
@@ -54,8 +55,8 @@ were checked by the gate for one execution:
 - **Trivially-true assertions.** A test whose assertions cannot fail is counted as executed. Only zero-assertion
   passes are detected.
 - **Oracle correctness.** Passing tests do not prove that an oracle matches the product contract.
-- **Sandboxing.** Pre-build checks decide what is evaluated; they are not a security boundary. Untrusted code
-  runs only in the unprivileged `pull_request` job described below.
+- **Sandboxing.** Pre-build checks decide what this job evaluates; they are not a security boundary. Untrusted code runs in
+  the unprivileged `pull_request` jobs described below, and a rejection here does not stop the other ones.
 - **Reproducible builds.** Debug builds are not assumed to be bit-for-bit reproducible. The gate binds the
   artifact it actually executed; hashing the source tree alone does not prove every build input.
 - **Changes reverted within the run.** Identities are compared before and after the run. A file that is changed
@@ -74,9 +75,9 @@ were checked by the gate for one execution:
 
 ## Trust inputs
 
-A pull request that adds, changes or deletes anything in this table is stopped before the build and needs an owner
-decision. The lists are `protected_paths` and `build_inputs` in the trusted base's `policy.json`; the reason names each
-changed file.
+A pull request that adds, changes, renames or deletes anything in this table is stopped before the build and needs an owner
+decision. The lists are `protected_paths` and `build_inputs` in the trusted base's `policy.json`. The reason names the changed
+entries, at most 40 of them, followed by `…(truncated)` if there are more; the rejection does not depend on how many are named.
 
 | Area | Paths | Reason |
 |---|---|---|
@@ -87,11 +88,15 @@ changed file.
 | Build inputs | `Package.swift`, `Package@swift-*.swift`, `Package.resolved`, `.swift-version`, `.swiftpm/`, `Scripts/swiftpm.sh` | `BUILD_INPUT_CHANGED` |
 | Registrations of existing tests | `Sources/usagecore-tests/main.swift` (compared test by test, not byte by byte) | `REQUIRED_NOT_REGISTERED`, `TEST_IDENTITY_CHANGED` |
 
-Directories are compared file by file, so a new file is a change. File contents are compared, not permission bits: everything
-in the table is read by GitHub, git, SwiftPM or an interpreter, never started through its own permission bit.
+The comparison uses what git records for the two commits, never a lookup on a filesystem: exact path, entry type, file mode and
+object id of every entry at or below a listed path, or in the place of one of its parent directories. The usual macOS volumes
+find `Scripts/verification` under `Scripts/Verification` and other spellings too, so a comparison through the volume would not
+see such a rename. Here it is a removal and an addition, and an entry whose path equals a listed one except for case or Unicode
+normalization concerns the listed path as well, also when the original is still there.
+
 `Package@swift-*.swift` is listed because SwiftPM prefers such a file over `Package.swift`: without it, a pull request could
-replace the manifest without touching it. Git attributes are listed because the job extracts the trusted base with `git archive`,
-which honours `export-ignore` and `export-subst`: once merged, such a line could remove or rewrite the trusted copy of the gate.
+replace the manifest without touching it. Git attributes are listed because they decide how recorded content is written into a
+checkout or an archive, so with them the files that SwiftPM and the later steps read could differ from what was compared.
 
 Not in the table, on purpose: test bodies and product sources (a weakened assertion is not detected), and the release and
 signing scripts that the later steps of the job run after the scope was accepted. The gate also relies on the runner's own
@@ -175,15 +180,18 @@ in the workflow. Pull requests against other branches are not checked: the gate 
 the check is attached to the head commit, so an older rule set on another branch could otherwise report the same check for the
 same commit. After retargeting a pull request to `main`, push or reopen it to start the check.
 
-- **base-controlled (pull requests once the gate is on the base branch).** The gate script and policy are taken
-  from the first parent of GitHub's test merge commit (the base branch tip) and run against the pull request's
-  tree as data. Whether the base has a gate is asked of that commit, not of the extracted copy: a git error or an incomplete
-  copy fails the step and never falls back to bootstrap. A pull request that changes a protected path
-  gets `PROTECTED_PATH_CHANGED` (`INCOMPLETE`) and is stopped before the build, so the base's gate never accepts
-  a change to the rules it is checked by — as long as the workflow that runs is the base's (see the residual
+- **base-controlled (every pull request except the one below).** The gate script and policy are read as git objects, at their
+  exact paths, from the first parent of GitHub's test merge commit (the base branch tip) and run against the pull request's
+  tree as data. If either cannot be read there, because it was deleted, renamed (also by case only) or git failed, the step
+  fails. Nothing from the pull request takes its place: a base that lost its gate is not a bootstrap. A pull request that
+  changes a protected path gets `PROTECTED_PATH_CHANGED` (`INCOMPLETE`) and is stopped before the build, so the base's gate
+  never accepts a change to the rules it is checked by — as long as the workflow that runs is the base's (see the residual
   risk below). Removing or renaming a base-registered test is `FAIL` even if the pull request edits the policy.
-- **bootstrap (the pull request that introduces the gate).** The base has no gate to run, so the gate necessarily
-  comes from the candidate. The run is labelled `acceptance=OWNER_ACCEPTANCE_REQUIRED` and the gate exits 3, so
+- **bootstrap (the pull request that introduces the gate).** This is one explicit transition, not a fallback: the workflow names
+  the only base commit it applies to, `389928bf1088f5abfd72824f33eb0613885a35c1`, the last state of `main` without a gate. Once that
+  pull request is merged, `main` has moved on and no new run can reach the mode; a revert is a new commit and does not bring it
+  back, and re-running an old job repeats its old commits, so it stays red. If `main` moves before the merge, the commit has to be
+  named again. The base has no gate to run, so the gate necessarily comes from the candidate. The run is labelled `acceptance=OWNER_ACCEPTANCE_REQUIRED` and the gate exits 3, so
   the `swift-tests` check fails on that pull request even when every test passed: the run is evidence for review,
   not self-certification. Merging it is an explicit owner decision — the bootstrap acceptance — resting on
   pre-registered controls and independent review. In this mode the gate is itself a program from the candidate, so none of
@@ -202,22 +210,25 @@ secrets and does not use `pull_request_target`.
 
 The later steps of the job (gate self-tests, release tooling tests, signing pipeline tests) execute Python and shell
 scripts from the candidate's tree. Each one requires `steps.gate.outputs.candidate_execution == 'authorized'`, which
-the gate step writes only when the gate reports `candidate_scope: ACCEPTED`:
+the gate step writes only when this run of the gate printed `candidate_scope=ACCEPTED`. Without that the step itself fails too,
+so a green check never hides skipped steps. The step does not read the scope from `GATE.json`: the tested process can write to the
+output directory, so a file there may not be the gate's.
 
 | Situation | `candidate_scope` | Later steps |
 |---|---|---|
 | Ordinary candidate: every scope check passed, the test binary ran, the tree is unchanged | `ACCEPTED` | Run |
 | Bootstrap (the pull request that introduces the gate), same conditions | `ACCEPTED` | Run; the check stays red (exit 3) |
-| The gate fails after authorized execution (failing, skipped or missing test, timeout, invalid evidence) | `ACCEPTED` | Run, so release and signing evidence is kept; the job fails |
+| The gate fails after authorized execution (failing, skipped or missing test, timeout, invalid or missing evidence) | `ACCEPTED` | Run, so release and signing evidence is kept; the job fails |
 | Scope rejected before the build, or before the test binary is executed | `REJECTED_BEFORE_BUILD`, `REJECTED_BEFORE_EXECUTION` | Skipped |
 | The candidate tree changed while the tests ran | `REJECTED_AFTER_EXECUTION` | Skipped |
-| Infrastructure failure or failed build: no scope decision was reached | `UNDETERMINED`, or no `GATE.json` | Skipped |
+| Infrastructure failure before, during or after the run (no toolchain, unreadable base, an error inside the gate), or a failed build: no scope decision was completed | `UNDETERMINED`, or no result | Skipped |
 | The workflow is cancelled | any | Skipped |
 
 So when a base-controlled gate rejects a scope before the build, no program from the candidate's tree runs in this job.
 When it rejects before execution, the candidate was built, but neither its test binary nor a later step runs. This does not
 hold in bootstrap mode, where the gate is the candidate's own program. The rule also cannot contain code that has already
-run: once a test binary executes, the boundary is the disposable, unprivileged runner. While the gate step prints recorded
+run: once a test binary executes, the boundary is the disposable, unprivileged runner. A hostile test process runs as the
+runner's user and can, for example, write the step's output file itself. While the gate step prints recorded
 output it stops workflow-command processing, so that text written by the tested process cannot act as a command.
 
 ### Other workflows are separate execution routes
@@ -225,17 +236,17 @@ output it stops workflow-command processing, so that text written by the tested 
 The gate decides about its own job only. A rejected pull request can still start another `pull_request` workflow whose path
 filter it matches, and that workflow runs scripts from the pull request:
 
-| Workflow | Runs from the pull request | Builds it | Credentials |
+| Workflow | Runs from the pull request | Build step in the workflow file | Credentials |
 |---|---|---|---|
-| `statusline-hook-tests` | the hook and its shell tests | No | Read-only token, not persisted, no secrets |
-| `pricing-validate` | its copy of the price-list validator | No | Read-only token, not persisted, no secrets |
-| `pricing-lifecycle-tests` | the regression script of the price-refresh workflow | No | Read-only token, not persisted, no secrets |
+| `statusline-hook-tests` | the hook and its shell tests | None | Read-only token, not persisted, no secrets |
+| `pricing-validate` | its copy of the price-list validator | None | Read-only token, not persisted, no secrets |
+| `pricing-lifecycle-tests` | the regression script of the price-refresh workflow | None | Read-only token, not persisted, no secrets |
 
-A self-test checks that every other `pull_request` workflow keeps to the last two columns. `statusline-hook-tests` used to
-build and run the package without any scope check, also when the gate had stopped the same change to `Package.swift`; the
-Swift side of the hook contract runs in the gated suite instead. What remains is not closed: rejection by this gate is not a
-repository-wide guarantee that no code from the pull request runs. That needs an acceptance workflow controlled by `main`,
-which does not exist yet.
+These scripts belong to the pull request. They can do whatever the runner's user can: on a macOS runner they
+can build and run the package themselves, also when the gate stopped the same change to `Package.swift`, and their check can still
+be green. So "no build step" describes the workflow file, not what happens. A self-test checks the last two columns; no check of
+the file could promise more. Rejection by this gate is therefore not a repository-wide guarantee that no code from the pull
+request is built or run. That needs an acceptance workflow controlled by `main`, which does not exist yet.
 
 **Residual risk:** for `pull_request` events GitHub runs the workflow file from the pull request itself, so a
 pull request can edit `.github/workflows/swift-tests.yml`, or add another workflow with a job of the same name, and bypass
@@ -243,6 +254,10 @@ all of the above. The path lists cannot prevent that, because the edited workflo
 this needs repository-level protection, for example a ruleset that requires owner review for changes to the trust inputs.
 Required workflows sourced from another ref are not an option here: GitHub offers them to organizations, and this
 repository belongs to a personal account. This change does not modify rulesets.
+
+**Old results stay valid.** GitHub attaches a check to a head commit, and this repository does not require a branch to be up to
+date with `main` before merging. A check that turned green before the gate, or a newer version of it, reached `main`, or before
+`main` moved, therefore stays green. Push to the pull request or reopen it, and use the new result.
 
 ## Negative controls
 
@@ -302,14 +317,13 @@ that never executed the test binary has no evidence to inspect and is reported t
 
 ```sh
 git worktree add --detach /tmp/cand HEAD            # a clean checkout without .build
-mkdir /tmp/base && git archive origin/main | tar -x -C /tmp/base
-python3 -I -B /tmp/cand/Scripts/verification/aipet_gate.py run \
-  --candidate /tmp/cand --base-tree /tmp/base --base-label "$(git rev-parse origin/main)" \
-  --policy /tmp/base/Scripts/verification/policy.json --trust-mode base-controlled \
-  --builder swiftpm-wrapper --out /tmp/gate-out --work /tmp/gate-work
+BASE="$(git rev-parse origin/main)"; mkdir /tmp/gate
+for f in aipet_gate.py policy.json; do git cat-file blob "$BASE:Scripts/verification/$f" > /tmp/gate/$f; done
+python3 -I -B /tmp/gate/aipet_gate.py run --candidate /tmp/cand --base "$BASE" --policy /tmp/gate/policy.json \
+  --trust-mode base-controlled --builder swiftpm-wrapper --out /tmp/gate-out --work /tmp/gate-work
 python3 -I -B Scripts/verification/test_aipet_gate.py   # validator-level controls
 ```
 
-Use `--builder swiftpm-wrapper` on machines that need `Scripts/swiftpm.sh`; CI uses `--builder swift`. For
-`base-controlled`, run the base's copy of `aipet_gate.py`. A local PASS is developer evidence, not acceptance. The
+Use `--builder swiftpm-wrapper` on machines that need `Scripts/swiftpm.sh`; CI uses `--builder swift`. `--base` takes the full id
+of a commit that the candidate's repository has. For `base-controlled`, run the base's copy of `aipet_gate.py`. A local PASS is developer evidence, not acceptance. The
 plain developer loop (`Scripts/swiftpm.sh run usagecore-tests`) is unchanged.

@@ -7,7 +7,9 @@ with stand-in build commands and a stand-in test binary. Executable controls aga
 (substituted binary, nonce override, resource drift, identity change, scope rejection, mutation kills) are run
 separately with `aipet_gate.py nc-run` and recorded outside this file.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -557,6 +559,15 @@ with open(os.environ['AIPET_TEST_RESULTS'], 'x') as ledger:
 if mode == 'mutate-tree':
     with open('T/SuiteA.swift', 'a') as f:
         f.write('// edited by the running test\\n')
+if mode.startswith('evidence '):  # 'evidence NAME HOW': the tested process removes, replaces or locks a file of its own run
+    _, name, how = mode.split(' ')
+    target = os.path.join(os.path.dirname(os.environ['AIPET_TEST_RESULTS']), name)
+    os.chmod(target, 0) if how == 'unreadable' else os.remove(target)
+    if how == 'directory':
+        os.mkdir(target)
+if mode == 'plant-result':  # a result file that the gate did not write, planted where the gate is about to write its own
+    with open(os.path.join(os.path.dirname(os.environ['AIPET_TEST_RESULTS']), 'GATE.json'), 'w') as f:
+        json.dump({'candidate_scope': 'ACCEPTED', 'acceptance_verdict': 'PASS'}, f)
 if mode == 'leftover':
     subprocess.Popen(['/bin/sleep', '30'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 sys.stderr.write('stand-in stderr\\n')
@@ -567,16 +578,16 @@ sys.exit(failures)
 
 
 class Hermetic(unittest.TestCase):
-    """A base tree, a candidate git checkout and stand-ins for the toolchain; everything else is the real pipeline."""
+    """One repository with a base commit and a candidate checkout, and stand-ins for the toolchain; everything else is the real pipeline."""
 
     MAIN = 'let a = SuiteA()\nrunSuite("SuiteA", [\n    ("testOne", a.testOne),\n])\n'
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
-        self.env = {'PATH': G.SAFE_PATH, 'HOME': self.tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'LANG': 'C',
+        self.env = {'PATH': G.SAFE_PATH, 'HOME': self.tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_DEFAULT_HASH': 'sha1', 'LANG': 'C',
                     'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@invalid', 'GIT_COMMITTER_NAME': 't',
                     'GIT_COMMITTER_EMAIL': 't@invalid'}
-        self.base, self.cand = os.path.join(self.tmp, 'base'), os.path.join(self.tmp, 'cand')
+        self.cand, self.policy = os.path.join(self.tmp, 'cand'), os.path.join(self.tmp, 'policy.json')
         with open(os.path.join(HERE, 'aipet_gate.py'), 'rb') as f:
             gate = f.read()
         policy = {'schema': G.POLICY_SCHEMA, 'record_version': G.RECORD_VERSION, 'test_main': 'T/main.swift',
@@ -585,14 +596,15 @@ class Hermetic(unittest.TestCase):
                   'build_inputs': ['Package.swift'],
                   'protected_paths': ['Scripts/verification/policy.json', 'T/Harness.swift'], 'conditional': [],
                   'timeout_seconds': 60, 'limits': LIMITS}
-        for root in (self.base, self.cand):
-            for rel, data in (('Scripts/verification/aipet_gate.py', gate),
-                              ('Scripts/verification/policy.json', json.dumps(policy, indent=1).encode()),
-                              ('Package.swift', b'// package\n'), ('T/main.swift', self.MAIN.encode()),
-                              ('T/Harness.swift', b'// harness\n'), ('T/Res/data.json', b'{}\n'),
-                              ('T/SuiteA.swift', b'final class SuiteA { func testOne() {} }\n'),
-                              ('.gitignore', b'.build/\n')):
-                self.write(root, rel, data)
+        for rel, data in (('Scripts/verification/aipet_gate.py', gate),
+                          ('Scripts/verification/policy.json', json.dumps(policy, indent=1).encode()),
+                          ('Package.swift', b'// package\n'), ('T/main.swift', self.MAIN.encode()),
+                          ('T/Harness.swift', b'// harness\n'), ('T/Res/data.json', b'{}\n'),
+                          ('T/SuiteA.swift', b'final class SuiteA { func testOne() {} }\n'),
+                          ('.gitignore', b'.build/\n')):
+            self.write(self.cand, rel, data)
+        self.git('init', '-q')
+        self.new_base()
         self.saved = {n: getattr(G, n) for n in ('resolve_tools', 'toolchain_identity', 'builder_cmd', 'binary_tests', 'git')}
         G.resolve_tools = lambda env: {'swift-demangle': '/usr/bin/true', 'nm': '/usr/bin/true'}
         G.toolchain_identity = lambda env: {}
@@ -609,10 +621,23 @@ class Hermetic(unittest.TestCase):
         with open(p, 'wb') as f:
             f.write(data)
 
+    def git(self, *args, cwd=None, env=None, data=None):
+        return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-c', 'core.ignorecase=false', '-c', 'protocol.file.allow=always', *args], cwd=cwd or self.cand,
+                              env=env or self.env, input=data, check=True, capture_output=True).stdout.decode().strip()
+
     def commit(self):
-        for c in (['git', 'init', '-q'], ['git', 'add', '-A'],
-                  ['git', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'candidate']):
-            subprocess.run(c, cwd=self.cand, env=self.env, check=True, capture_output=True)
+        self.git('add', '-A')
+        self.git('commit', '-q', '--allow-empty', '-m', 'x')
+        return self.git('rev-parse', 'HEAD')
+
+    def new_base(self, without=None):
+        """Commits the candidate directory as it is as the trusted base, and copies its policy out as the job does. without: a path the base never had."""
+        shutil.copy(os.path.join(self.cand, 'Scripts/verification/policy.json'), self.policy)
+        if without:
+            shutil.move(os.path.join(self.cand, without), os.path.join(self.tmp, 'aside'))
+        self.base = self.commit()
+        if without:
+            shutil.move(os.path.join(self.tmp, 'aside'), os.path.join(self.cand, without))
 
     def fake_build(self, mode='pass', tests=('SuiteA.testOne',), script='true'):
         """Stand-in build: places the stand-in test binary and its resource bundle. script runs first."""
@@ -629,8 +654,7 @@ class Hermetic(unittest.TestCase):
     def run_gate(self, name='out', sub='run', *extra):
         """The real CLI path; returns (exit status, GATE.json, run-manifest.json, output directory)."""
         out = os.path.join(self.tmp, name)
-        rc = G.main([sub, '--candidate', self.cand, '--base-tree', self.base, '--trust-mode', 'base-controlled',
-                     '--policy', os.path.join(self.base, 'Scripts/verification/policy.json'), '--label', 't',
+        rc = G.main([sub, '--candidate', self.cand, '--base', self.base, '--trust-mode', 'base-controlled', '--policy', self.policy, '--label', 't',
                      '--out', out, '--work', os.path.join(self.tmp, name + '-work')] + list(extra))
         docs = []
         for n in ('GATE.json', 'run-manifest.json'):
@@ -725,7 +749,6 @@ class Inspection(Hermetic):
                 shutil.rmtree(self.dir)
                 shutil.rmtree(self.dir + '-work')
                 shutil.rmtree(os.path.join(self.cand, '.build'))
-                shutil.rmtree(os.path.join(self.cand, '.git'))
 
     def test_schema_must_be_present_supported_and_unambiguous(self):
         self.record()
@@ -973,7 +996,7 @@ class Inspection(Hermetic):
         self.record()  # the exact contradiction: the tree changed, the scope says so, and the verdict is still PASS
         self.only(self.inspect(self.facts('REJECTED_AFTER_EXECUTION', candidate_unchanged=False)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED',
                   "not recorded at all ['CANDIDATE_MUTATED']")
-        shutil.rmtree(self.dir), shutil.rmtree(self.dir + '-work'), shutil.rmtree(os.path.join(self.cand, '.build')), shutil.rmtree(os.path.join(self.cand, '.git'))
+        shutil.rmtree(self.dir), shutil.rmtree(self.dir + '-work'), shutil.rmtree(os.path.join(self.cand, '.build'))
         self.record('mutate-tree')
         rv = self.inspect()  # the honest record of the same event
         self.expect(rv, 'CONSISTENT')
@@ -1006,7 +1029,9 @@ class Inspection(Hermetic):
                               ('CANDIDATE_MUTATED', 'INVALID'), ('BUILD_FAILED', 'INVALID'), ('PROTECTED_PATH_CHANGED', 'INCOMPLETE'),
                               ('EVIDENCE_MISSING', 'INCOMPLETE'), ('BOOTSTRAP_SELF_INTRODUCED_GATE', 'PASS'), ('BOOTSTRAP_PROTECTED_PATHS', 'PASS')):
             self.only(self.inspect(self.reasons(code, verdict)), 'INCONSISTENT', 'REASONS_NOT_REPRODUCED', f"recorded without support ['{code}']")
-        rv = self.inspect(self.reasons('GATE_INTERNAL_ERROR', 'INVALID'))  # nothing can confirm or refute it: reported as a claim
+        error = self.reasons('GATE_INTERNAL_ERROR', 'INVALID')
+        self.only(self.inspect(error), 'INCONSISTENT', 'ORIGINAL_RECORDS_DISAGREE', 'candidate_scope does not follow')  # it cannot leave the scope accepted
+        rv = self.inspect(lambda g, m: (error(g, m), self.facts('UNDETERMINED')(g, m)))  # nothing can confirm or refute it: reported as a claim
         self.expect(rv, 'CONSISTENT')
         self.assertEqual(rv['reason_basis'], {'evidence': [], 'recorded_facts': [], 'unconfirmed_claims': ['GATE_INTERNAL_ERROR']})
 
@@ -1019,8 +1044,8 @@ class Inspection(Hermetic):
                   'REQUIRED_FAILED: the recorded details')
 
     def test_bootstrap_record_is_consistent_and_must_name_its_mode(self):
-        shutil.rmtree(os.path.join(self.base, 'Scripts'))
-        self.record('pass', 'run', '--trust-mode', 'bootstrap', '--policy', os.path.join(self.cand, 'Scripts/verification/policy.json'))
+        self.new_base(without='Scripts')
+        self.record('pass', 'run', '--trust-mode', 'bootstrap')
         self.assertEqual((self.rc, self.g['acceptance_verdict'], self.g['candidate_scope']), (3, 'OWNER_ACCEPTANCE_REQUIRED', 'ACCEPTED'))
         rv = self.inspect()
         self.expect(rv, 'CONSISTENT')
@@ -1061,8 +1086,8 @@ class Inspection(Hermetic):
             if self.inspect(edit)['diagnostic_outcome'] == 'CONSISTENT':
                 silent.add('.'.join(path[:2]) if path[0] in ('expectations', 'inventory') else path[0])
         said = {'expectations.limits': 'limits', 'build_log_sha256': 'build.log', 'started_at': 'times', 'finished_at': 'times',
-                'base_tree': 'paths', 'cwd': 'paths', 'gate_path': 'paths', 'policy_path': 'paths'}
-        self.assertEqual(silent, set(said) | {'candidate_head', 'candidate_tree', 'base_label', 'gate_sha256', 'policy_sha256', 'label', 'builder', 'env_keys',
+                'cwd': 'paths', 'gate_path': 'paths', 'policy_path': 'paths'}
+        self.assertEqual(silent, set(said) | {'candidate_head', 'candidate_tree', 'base_commit', 'base_tree', 'gate_sha256', 'policy_sha256', 'label', 'builder', 'env_keys',
                                               'tools', 'toolchain', 'python', 'timeout_s', 'inventory.base_registered'})
         listed = ' '.join(G.NOT_CHECKED)
         self.assertEqual([s for s in sorted(silent) if not re.search(r'(?<![\w.])' + re.escape(said.get(s, s)) + r'(?![\w.]*\w)', listed)], [])
@@ -1129,7 +1154,7 @@ class NegativeControlSeparation(unittest.TestCase):
     """V-G11."""
 
     def test_formal_run_has_no_nc_options(self):
-        base = ['run', '--candidate', 'c', '--base-tree', 'b', '--policy', 'p', '--trust-mode', 'bootstrap',
+        base = ['run', '--candidate', 'c', '--base', 'b', '--policy', 'p', '--trust-mode', 'bootstrap',
                 '--out', 'o', '--work', 'w']
         for opt in (['--nc-substitute-binary', 'x'], ['--nc-override-nonce', 'x'], ['--nc-inject-env', 'A=1'],
                     ['--nc-preexisting-results', 'x'], ['--nc-allow-existing-build'], ['--nc-timeout', '1'],
@@ -1225,7 +1250,7 @@ class ExitStatus(unittest.TestCase):
 
         G.pipeline = fake_pipeline
         try:
-            rc = G.main([sub, '--candidate', d, '--base-tree', d, '--policy', 'p', '--trust-mode', trust_mode,
+            rc = G.main([sub, '--candidate', d, '--base', '0' * 40, '--policy', 'p', '--trust-mode', trust_mode,
                          '--out', os.path.join(d, 'out'), '--work', os.path.join(d, 'work')] + list(extra))
             with open(os.path.join(d, 'out', 'GATE.json')) as f:
                 return rc, json.load(f)
@@ -1302,19 +1327,37 @@ class PreExecutionScope(Hermetic):
         self.assertTrue({'TEST_IDENTITY_CHANGED', 'SUITE_CLASS_MISMATCH'} <= set(m['stopped_before_build']))
         self.assertEqual((m['build_executed'], g['candidate_scope']), (False, 'REJECTED_BEFORE_BUILD'))
 
-    def test_unreadable_index_stops_before_build(self):
+    def test_unreadable_tree_stops_before_build(self):
         self.commit()
         real_git = G.git
 
         def git(cand, env, *args):
-            if args and args[0] == 'ls-files':
+            if args and args[0] == 'ls-tree':
                 return subprocess.CompletedProcess(args, 128, b'', b'simulated failure')
             return real_git(cand, env, *args)
 
         G.git = git
         rc, g, m, _ = self.run_gate()
         self.assertIn('CANDIDATE_NOT_GIT', g['reasons'])
-        self.assertEqual((m['build_executed'], g['candidate_scope']), (False, 'REJECTED_BEFORE_BUILD'))
+        self.assertEqual((m['build_executed'], g['candidate_scope'], rc), (False, 'REJECTED_BEFORE_BUILD', 1))
+
+    def test_a_path_recorded_twice_is_not_a_tree(self):
+        real, entry = G.git, b'100644 blob ' + b'a' * 40 + b'\tScripts/verification/policy.json\0'
+        try:
+            G.git = lambda *args: subprocess.CompletedProcess(args, 0, entry, b'')
+            self.assertEqual(len(G.tree_entries('.', {}, 'x')), 1)
+            G.git = lambda *args: subprocess.CompletedProcess(args, 0, entry + entry.replace(b'a' * 40, b'b' * 40), b'')
+            with self.assertRaises(G.GateError) as cm:
+                G.tree_entries('.', {}, 'x')
+            self.assertEqual(cm.exception.code, 'CANDIDATE_NOT_GIT')
+        finally:
+            G.git = real
+
+    def test_the_base_must_be_a_commit_of_this_repository(self):
+        self.commit()
+        for i, base in enumerate(('HEAD', self.base[:12], '', '0' * 40, self.git('rev-parse', 'HEAD^{tree}'), '--all')):
+            rc, g, m, _ = self.run_gate(f'o{i}', 'run', '--base=' + base)
+            self.assertEqual((sorted(g['reasons']), m['build_executed'], g['candidate_scope'], rc), (['BASE_NOT_RESOLVED'], False, 'UNDETERMINED', 1), base)
 
     def test_infrastructure_failure_is_not_a_scope_decision(self):
         self.commit()
@@ -1354,6 +1397,42 @@ class PreExecutionScope(Hermetic):
         self.assertIn('CANDIDATE_MUTATED', g['reasons'])
         self.assertEqual((g['candidate_scope'], rc), ('REJECTED_AFTER_EXECUTION', 1))
 
+    def test_missing_or_unreadable_evidence_is_never_accepted(self):
+        self.commit()
+        for i, (name, how) in enumerate((n, h) for n in G.MANDATORY_EVIDENCE for h in ('removed', 'unreadable', 'directory')):
+            with self.subTest(f'{name} {how}'):
+                shutil.rmtree(os.path.join(self.cand, '.build'), ignore_errors=True)
+                self.fake_build(f'evidence {name} {how}')
+                rc, g, m, _ = self.run_gate(f'o{i}')
+                self.assertEqual(g['reasons']['EVIDENCE_MISSING']['details'], [f'{name}: missing or unreadable after the run'])
+                self.assertEqual((g['acceptance_verdict'], rc, g['evidence'][name], g['candidate_scope']), ('INCOMPLETE', 1, None, 'ACCEPTED'))
+                self.assertNotIn('GATE_INTERNAL_ERROR', g['reasons'])
+                if name == 'stderr.txt':  # it carries no test result: the counters still say that everything passed
+                    self.assertEqual((sorted(g['reasons']), g['counts']['required_pass'], g['counts']['required']), (['EVIDENCE_MISSING'], 1, 1))
+
+    def test_a_gate_error_after_the_run_authorizes_nothing(self):
+        self.commit()
+        self.fake_build()
+        real = G.validate_evidence
+
+        def broken(*args, **kw):
+            raise RuntimeError('simulated')
+        G.validate_evidence = broken
+        try:
+            rc, g, m, _ = self.run_gate()
+        finally:
+            G.validate_evidence = real
+        self.assertEqual((m['executed'], m['candidate_unchanged'], sorted(g['reasons'])), (True, True, ['GATE_INTERNAL_ERROR']))
+        self.assertEqual((g['candidate_scope'], g['acceptance_verdict'], rc), ('UNDETERMINED', 'INVALID', 1))
+
+    def test_a_planted_result_file_is_not_a_result(self):
+        self.commit()
+        self.fake_build('plant-result')
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), self.assertRaises(FileExistsError):  # the gate never overwrites; it ends without a result
+            self.run_gate()
+        self.assertEqual(printed.getvalue(), '')  # the job takes the scope from what is printed, so this run authorizes nothing
+
     def test_clean_candidate_is_built_and_executed(self):  # control: the stand-ins reach every stage
         self.commit()
         self.fake_build()
@@ -1370,14 +1449,12 @@ class TrustInputs(Hermetic):
         super().setUp()
         with open(os.path.join(HERE, 'policy.json'), encoding='utf-8') as f:
             lists = {k: v for k, v in json.load(f).items() if k in ('build_inputs', 'protected_paths')}
-        for root in (self.base, self.cand):
-            for rel in ('.github/workflows/swift-tests.yml', '.github/PULL_REQUEST_TEMPLATE.md', 'Scripts/verification/test_aipet_gate.py',
-                        'Sources/usagecore-tests/TestHarness.swift', 'Scripts/swiftpm.sh', 'Scripts/other.sh'):
-                self.write(root, rel, b'base\n')
-            p = os.path.join(root, 'Scripts/verification/policy.json')
-            with open(p, encoding='utf-8') as f:
-                policy = dict(json.load(f), **lists)
-            self.write(root, 'Scripts/verification/policy.json', json.dumps(policy).encode())
+        for rel in ('.github/workflows/swift-tests.yml', '.github/PULL_REQUEST_TEMPLATE.md', 'Scripts/verification/test_aipet_gate.py',
+                    'Sources/usagecore-tests/TestHarness.swift', 'Scripts/swiftpm.sh', 'Scripts/other.sh'):
+            self.write(self.cand, rel, b'base\n')
+        with open(self.policy, encoding='utf-8') as f:
+            self.write(self.cand, 'Scripts/verification/policy.json', json.dumps(dict(json.load(f), **lists)).encode())
+        self.new_base()
         self.pristine = self.cand
 
     def candidate(self, name, files):
@@ -1415,14 +1492,106 @@ class TrustInputs(Hermetic):
         rc, g, m, _ = self.run_gate()
         self.assertEqual((g['reasons'], g['candidate_scope'], g['acceptance_verdict'], rc), ({}, 'ACCEPTED', 'PASS', 0))
 
+    def recorded(self, name, changes):
+        """A candidate whose tree is written entry by entry: a case-insensitive volume cannot hold every tree that git can record. changes: {path: None,
+        or (mode, content), or (mode, 'path in the base') to move that file's record}."""
+        env, lines = dict(self.env, GIT_INDEX_FILE=os.path.join(self.tmp, name + '.index')), []
+        self.git('read-tree', self.base, cwd=self.pristine, env=env)
+        for path, new in changes.items():
+            oid = '0' * 40 if new is None else 'a' * 40 if new[0] == '160000' else self.git('rev-parse', f'{self.base}:{new[1]}', cwd=self.pristine) if isinstance(new[1], str) \
+                else self.git('hash-object', '-w', '--stdin', cwd=self.pristine, data=new[1])
+            lines.append(f'{"0" if new is None else new[0]} {oid}\t{path}\0')
+        self.git('update-index', '-z', '--index-info', cwd=self.pristine, env=env, data=''.join(lines).encode())
+        commit = self.git('commit-tree', self.git('write-tree', cwd=self.pristine, env=env), '-p', self.base, '-m', name, cwd=self.pristine)
+        self.git('update-ref', 'refs/heads/' + name, commit, cwd=self.pristine)
+        self.cand = os.path.join(self.tmp, name)
+        self.git('clone', '-q', '--no-checkout', self.pristine, self.cand, cwd=self.tmp)
+        self.git('update-ref', '--no-deref', 'HEAD', commit)
+        subprocess.run(['git', 'reset', '-q', '--hard'], cwd=self.cand, env=self.env, capture_output=True)  # names may collide on this volume; the gate reads the commit
+        self.assertEqual(self.git('rev-parse', 'HEAD'), commit)
+
+    def test_only_the_exact_recorded_entry_is_the_same_input(self):
+        """macOS finds Scripts/verification/policy.json under Scripts/Verification/policy.json too. Comparing files through the volume would miss all of this."""
+        mine = ['Scripts/verification/' + n for n in ('aipet_gate.py', 'policy.json', 'test_aipet_gate.py')]
+        harness, scripts = 'Sources/usagecore-tests/TestHarness.swift', ['Scripts/other.sh', 'Scripts/swiftpm.sh']
+
+        def move(files, old, new):
+            return dict({f: None for f in files}, **{f.replace(old, new, 1): ('100644', f) for f in files})
+        P, B = 'PROTECTED_PATH_CHANGED', 'BUILD_INPUT_CHANGED'
+        cases = {'directory-case': (move(mine, 'verification', 'Verification'), {P: 6}), 'parent-case': (move(mine + scripts, 'Scripts', 'scripts'), {P: 6, B: 2}),
+                 'github-case': (move(['.github/workflows/swift-tests.yml', '.github/PULL_REQUEST_TEMPLATE.md'], '.github', '.GitHub'), {P: 4}),
+                 'ligature': (move(mine, 'verification', 'veri\ufb01cation'), {P: 6}), 'second-spelling': ({'Sources/usagecore-tests/TestHarne\u00df.swift': ('100644', b'x\n')}, {P: 1}),
+                 'file-beside-it': ({'Scripts/VERIFICATION/extra.py': ('100644', b'x\n')}, {P: 1}), 'manifest-case': ({'package.swift': ('100644', b'x\n')}, {B: 1}),
+                 'mode': ({mine[1]: ('100755', mine[1])}, {P: 1}), 'symlink': ({harness: ('120000', b'Other.swift')}, {P: 1}), 'submodule': (dict({f: None for f in mine}, **{
+                     'Scripts/verification': ('160000', None)}), {P: 4}), 'file-for-directory': (dict({f: None for f in mine}, **{'Scripts/verification': ('100644', b'x\n')}), {P: 4}),
+                 'parent-symlink': (dict({f: None for f in mine + scripts}, Scripts=('120000', b'Elsewhere')), {P: 4, B: 2}), 'removed': ({mine[2]: None}, {P: 1})}
+        for name, (changes, counts) in cases.items():
+            with self.subTest(name):
+                self.recorded(name, changes)
+                rc, g, m, _ = self.run_gate('out-' + name)
+                named = {code: sorted(d.split(': ')[0] for d in g['reasons'].get(code, {'details': []})['details']) for code in (P, B)}
+                self.assertEqual({k: len(v) for k, v in named.items() if v}, counts, named)
+                self.assertTrue({p for v in named.values() for p in v} <= {G.shown(p) for p in changes}, named)  # the changed entries, by the name git records
+                if name == 'ligature':  # it would look like the listed path in a log
+                    self.assertIn('Scripts/veri\\ufb01cation/policy.json', named[P])
+                self.assertEqual((m['build_executed'], g['candidate_scope'], rc), (False, 'REJECTED_BEFORE_BUILD', 1))
+                self.assertIn(sorted(counts)[-1], m['stopped_before_build'])
+
+    def test_only_a_regular_file_at_the_exact_path_is_the_test_registry(self):
+        for name, changes in (('registry-case', {'T/main.swift': None, 'T/Main.swift': ('100644', 'T/main.swift')}), ('registry-gone', {'T/main.swift': None}),
+                              ('registry-link', {'T/main.swift': ('120000', b'SuiteA.swift')})):
+            with self.subTest(name):
+                self.recorded(name, changes)
+                rc, g, m, _ = self.run_gate('out-' + name)
+                self.assertIn('candidate: no regular file is recorded at exactly T/main.swift', g['reasons']['REGISTRATION_UNPARSED']['details'])
+                self.assertEqual((m['build_executed'], g['candidate_scope'], rc), (False, 'REJECTED_BEFORE_BUILD', 1))
+
+    def test_long_lists_are_shortened_but_still_reject(self):
+        self.recorded('many', {f'.github/n{i:03}.md': ('100644', b'x\n') for i in range(60)})
+        rc, g, m, _ = self.run_gate()
+        details = g['reasons']['PROTECTED_PATH_CHANGED']['details']
+        self.assertEqual((len(details), details[-1], g['candidate_scope'], rc), (G.MAX_DETAILS + 1, '…(truncated)', 'REJECTED_BEFORE_BUILD', 1))
+        with open(os.path.join(HERE, '..', '..', 'docs', 'verification', 'VERIFICATION-GATE.md'), encoding='utf-8') as f:
+            self.assertIn(f'at most {G.MAX_DETAILS} of them', f.read())
+
+    def test_every_spelling_this_volume_accepts_is_recognised(self):
+        """Asks the volume itself: which single characters open a file named by an ASCII character or by a sequence that case folding can produce? Each must
+        be the same name for the gate. On a case-sensitive volume there is nothing to find, and the comparison does not depend on it."""
+        d, found = os.path.join(self.tmp, 'names'), 0
+        os.mkdir(d)
+        for name in [chr(c) for c in range(0x21, 0x7f) if chr(c) not in '/.'] + ['ff', 'ffi', 'ffl', 'fi', 'fl', 'ss', 'st']:
+            self.write(d, name, name.encode())
+        for c in range(0x80, 0x10000):
+            if not 0xD800 <= c <= 0xDFFF and os.path.exists(os.path.join(d, chr(c))):
+                with open(os.path.join(d, chr(c)), encoding='utf-8') as f:
+                    self.assertEqual(G.fold(chr(c)), G.fold(f.read()), hex(c))
+                found += 1
+        folds = os.path.exists(os.path.join(self.tmp, 'NAMES'))
+        print(f'volume folds case: {folds}; other characters that name an ASCII file: {found}', file=sys.stderr)
+        self.assertEqual(folds, found > 0)
+
     def test_bootstrap_names_every_protected_file_it_introduces(self):
-        shutil.rmtree(os.path.join(self.base, 'Scripts/verification'))
+        self.new_base(without='Scripts/verification')
         self.candidate('bootstrap', {'.github/workflows/another.yml': b'x\n'})
         self.fake_build()
-        rc, g, m, _ = self.run_gate('out', 'run', '--trust-mode', 'bootstrap', '--policy', os.path.join(self.cand, 'Scripts/verification/policy.json'))
+        rc, g, m, _ = self.run_gate('out', 'run', '--trust-mode', 'bootstrap')
         self.assertEqual((g['acceptance_verdict'], rc), ('OWNER_ACCEPTANCE_REQUIRED', 3))
         self.assertEqual([d.split(': ')[0] for d in g['reasons']['BOOTSTRAP_PROTECTED_PATHS']['details']], ['.github/workflows/another.yml'] +
                          [f'Scripts/verification/{n}' for n in ('aipet_gate.py', 'policy.json', 'test_aipet_gate.py')])
+
+    def test_bootstrap_never_applies_to_a_base_with_verification_inputs(self):
+        for name, moved in (('as-it-is', {}), ('another-spelling', {'Scripts/verification/' + n: 'Scripts/Verification/' + n for n in ('aipet_gate.py', 'policy.json', 'test_aipet_gate.py')}),
+                            ('one-file-left', {'Scripts/verification/aipet_gate.py': None, 'Scripts/verification/policy.json': None})):
+            with self.subTest(name):
+                was = self.base
+                self.recorded('base-' + name, {k: v for old, new in moved.items() for k, v in ((old, None), (new, ('100644', old))) if k})
+                held = self.git('rev-parse', 'HEAD')
+                self.recorded('pull-' + name, {})  # the candidate brings the gate at its usual place
+                self.base = held
+                rc, g, m, _ = self.run_gate('out-' + name, 'run', '--trust-mode', 'bootstrap')
+                self.assertIn('BOOTSTRAP_NOT_APPLICABLE', g['reasons'])
+                self.assertEqual((m['build_executed'], g['candidate_scope'], rc), (False, 'REJECTED_BEFORE_BUILD', 1))
+                self.base = was
 
 
 class WorkflowBoundary(unittest.TestCase):
@@ -1447,53 +1616,93 @@ class WorkflowBoundary(unittest.TestCase):
         for s in steps[:gate[0]]:  # nothing before the decision runs a file from the candidate
             self.assertNotRegex(s, r'Scripts/|swift (?:build|run|test|package)|continue-on-error')
 
-    def test_the_mode_comes_from_the_base_commit_not_from_the_extracted_copy(self):
-        """`git archive` drops what .gitattributes marks export-ignore. A base copy without its gate must not fall back to bootstrap, where the
-        pull request's own gate would run; neither must a git error. This runs the step's own script up to the line that prints the mode."""
+    GATE, POLICY = 'Scripts/verification/aipet_gate.py', 'Scripts/verification/policy.json'
+    PINNED = '389928bf1088f5abfd72824f33eb0613885a35c1'
+
+    def run_step(self, base, pull, upto=None, event='pull_request', pin=False, broken_git=None):
+        """Runs the gate step's own script in a checkout of a merge commit. base and pull: {path: content}. pin: this base is the bootstrap base.
+        Returns (exit status, stdout, the step's output file, the directory that the step used, the base commit)."""
         step = [s for s in self.steps() if 'id: gate' in s][0]
-        script = textwrap.dedent(step[step.index('          set -euo pipefail'):step.index('          rc=0\n')])
-        gate, policy = 'Scripts/verification/aipet_gate.py', 'Scripts/verification/policy.json'
-        for name, base, mode, extracted in (
-                ('gate in base', {gate: 'b', policy: 'b'}, 'base-controlled', True), ('no gate in base', {'x': 'b'}, 'bootstrap', False),
-                ('gate not exported', {gate: 'b', policy: 'b', '.gitattributes': 'Scripts/verification export-ignore'}, 'base-controlled', False),
-                ('git error', {gate: 'b', policy: 'b'}, None, True)):
-            tmp = os.path.realpath(tempfile.mkdtemp())
-            self.addCleanup(shutil.rmtree, tmp)
-            env = {'PATH': G.SAFE_PATH, 'HOME': tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'LANG': 'C', 'GITHUB_EVENT_NAME': 'pull_request', 'RUNNER_TEMP': tmp + '/rt',
-                   'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@invalid', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@invalid'}
-            repo = os.path.join(tmp, 'repo')
-            os.makedirs(repo)
+        script = textwrap.dedent(step[step.index('          set -euo pipefail'):step.index(upto) if upto else len(step)])
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        env = {'PATH': G.SAFE_PATH, 'HOME': tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_DEFAULT_HASH': 'sha1', 'LANG': 'C', 'GITHUB_EVENT_NAME': event, 'RUNNER_TEMP': tmp + '/rt', 'GITHUB_OUTPUT': tmp + '/output',
+               'GITHUB_WORKSPACE': tmp + '/repo', 'GITHUB_RUN_ID': '1', 'GITHUB_RUN_ATTEMPT': '1', 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@invalid', 'GIT_COMMITTER_NAME': 't',
+               'GIT_COMMITTER_EMAIL': 't@invalid'}
+        repo = os.path.join(tmp, 'repo')
+        os.makedirs(repo)
 
-            def git(*args):
-                return subprocess.run(['git', '-c', 'commit.gpgsign=false', *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+        def git(*args, data=None):
+            return subprocess.run(['git', '-c', 'commit.gpgsign=false', '-c', 'core.ignorecase=false', *args], cwd=repo, env=env, check=True, capture_output=True, input=data, text=True).stdout.strip()
 
-            def commit(files):
-                for rel, data in files.items():
-                    os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
-                    with open(os.path.join(repo, rel), 'w', encoding='utf-8') as f:
-                        f.write(data + '\n')
-                git('add', '-A')
-                git('commit', '-q', '-m', 'x')
-                return git('rev-parse', 'HEAD')
-            git('init', '-q')
-            first = commit(base)
-            pull = commit({gate: 'candidate', policy: 'candidate'})
-            git('checkout', '-q', '--detach', git('commit-tree', pull + '^{tree}', '-p', first, '-p', pull, '-m', 'merge'))
-            if mode is None:  # a git that cannot read the tree when the script asks for the gate
-                os.makedirs(tmp + '/bin')
-                with open(tmp + '/bin/git', 'w', encoding='utf-8') as f:
-                    f.write('#!/bin/sh\n[ "$1" = ls-tree ] && { echo "fatal: unreadable" >&2; exit 128; }\nexec /usr/bin/git "$@"\n')
-                os.chmod(tmp + '/bin/git', 0o755)
-                env['PATH'] = tmp + '/bin:' + env['PATH']
-            r = subprocess.run(['/bin/bash', '-c', script], cwd=repo, env=env, capture_output=True, text=True)
-            self.assertEqual((r.returncode, r.stdout), (0, f'trust mode: {mode}; base: {first}\n') if mode else (128, ''), (name, r.stderr))
-            self.assertEqual(os.path.exists(os.path.join(tmp, 'rt/aipet-gate/base', gate)), extracted, name)
+        def commit(files, *parents):  # written entry by entry, so that the recorded names do not depend on this volume
+            git('read-tree', '--empty')
+            git('update-index', '--index-info', data=''.join(f'100644 {git("hash-object", "-w", "--stdin", data=v)}\t{k}\n' for k, v in files.items()))
+            return git('commit-tree', git('write-tree'), *[x for p in parents for x in ('-p', p)], '-m', 'x')
+        git('init', '-q')
+        first = commit(base)
+        head = commit(pull, first)
+        git('checkout', '-q', '-f', '--detach', git('commit-tree', head + '^{tree}', '-p', first, '-p', head, '-m', 'merge') if event == 'pull_request' else first)
+        self.assertEqual(script.count(self.PINNED), 1)
+        script = script.replace(self.PINNED, first) if pin else script
+        if broken_git:  # a git that fails for one command
+            os.makedirs(tmp + '/bin')
+            with open(tmp + '/bin/git', 'w', encoding='utf-8') as f:
+                f.write(f'#!/bin/sh\n[ "$1" = {broken_git} ] && {{ echo "fatal: unreadable" >&2; exit 128; }}\nexec /usr/bin/git "$@"\n')
+            os.chmod(tmp + '/bin/git', 0o755)
+            env['PATH'] = tmp + '/bin:' + env['PATH']
+        r = subprocess.run(['/bin/bash', '-e', '-c', script], cwd=repo, env=env, capture_output=True, text=True)
+        output = ''
+        if os.path.exists(tmp + '/output'):
+            with open(tmp + '/output', encoding='utf-8') as f:
+                output = f.read()
+        return r.returncode, r.stdout, output, tmp + '/rt/aipet-gate', first
+
+    def test_the_gate_comes_from_the_base_commit_and_bootstrap_is_one_pinned_transition(self):
+        """A base without its gate must not fall back to bootstrap, where the pull request's own gate would run: not when the gate was deleted, not when it was
+        renamed by case only (which macOS cannot see), not when git fails. This runs the step's own script up to the start of the gate."""
+        own, theirs = {self.GATE: 'base gate', self.POLICY: 'base policy'}, {self.GATE: 'candidate gate', self.POLICY: 'candidate policy'}
+        renamed = {k.replace('verification', 'Verification'): v for k, v in own.items()}
+        for name, base, options, mode, source in (
+                ('gate in the base', own, {}, 'base-controlled', 'base'), ('the pinned base', {'x': 'b'}, {'pin': True}, 'bootstrap', 'candidate'),
+                ('another base without a gate', {'x': 'b'}, {}, 'base-controlled', None), ('renamed by case only', renamed, {}, 'base-controlled', None),
+                ('policy missing', {self.GATE: 'base gate'}, {}, 'base-controlled', None), ('git error', own, {'broken_git': 'cat-file'}, 'base-controlled', None),
+                ('not exported', dict(own, **{'.gitattributes': 'Scripts/verification export-ignore'}), {}, 'base-controlled', 'base'),
+                ('push', own, {'event': 'push'}, 'trusted-ref', 'base'), ('push without a gate', {'x': 'b'}, {'event': 'push'}, 'trusted-ref', None)):
+            with self.subTest(name):
+                rc, out, output, used, first = self.run_step(base, theirs, '          rc=0\n', **options)
+                self.assertTrue(out.startswith(f'trust mode: {mode}; base: {first}\n'), out)
+                self.assertEqual((rc, '::error title=Verification input missing::' in out, output), (0, False, '') if source else (1, True, ''))
+                if source:
+                    for n in ('aipet_gate.py', 'policy.json'):
+                        with open(os.path.join(used, 'gate', n), encoding='utf-8') as f:
+                            self.assertEqual(f.read(), f'{source} {"gate" if n.endswith(".py") else "policy"}')
+        with open(os.path.join(HERE, '..', '..', 'docs', 'verification', 'VERIFICATION-GATE.md'), encoding='utf-8') as f:
+            self.assertIn(self.PINNED, f.read())
+
+    def test_the_authorization_follows_the_result_that_the_gate_printed(self):
+        """Runs the whole step with stand-in gates. A file in the output directory, which the tested process can write, never authorizes anything, and
+        a step that authorizes nothing fails even if the gate exits 0: a green check must not hide skipped steps."""
+        line = 'AIPET_GATE run_class=formal trust_mode=base-controlled execution={} acceptance={} candidate_scope={} nc_result=None reasons={{}} counts={{}}'
+        plant = 'open(out + "/GATE.json", "w").write(\'{"candidate_scope": "ACCEPTED"}\')\n'
+        for name, body, rc, authorized in (
+                ('accepted', f'print({line.format("PASS", "PASS", "ACCEPTED")!r})', 0, True), ('a test failed', f'print({line.format("FAIL", "FAIL", "ACCEPTED")!r}); sys.exit(1)', 1, True),
+                ('scope rejected', plant + f'print({line.format("INCOMPLETE", "INCOMPLETE", "REJECTED_BEFORE_BUILD")!r}); sys.exit(1)', 1, False),
+                ('gate error after the run', plant + f'print({line.format("INVALID", "INVALID", "UNDETERMINED")!r}); sys.exit(1)', 1, False),
+                ('no result', plant + 'raise RuntimeError("simulated")', 1, False), ('two results', plant + f'print({line.format("PASS", "PASS", "ACCEPTED")!r}); print({line.format("PASS", "PASS", "ACCEPTED")!r})', 1, False),
+                ('a negative control', plant + f'print({line.format("PASS", "PASS", "ACCEPTED").replace("formal", "negative-control")!r})', 1, False)):
+            with self.subTest(name):
+                gate = 'import os, sys\nout = sys.argv[sys.argv.index("--out") + 1]\nos.makedirs(out)\n' + body + '\n'
+                got, out, output, _, _ = self.run_step({self.GATE: gate, self.POLICY: '{}'}, {self.GATE: gate, self.POLICY: '{}'})
+                self.assertEqual((got, output), (rc, 'candidate_execution=authorized\n' if authorized else ''), out)
+                self.assertEqual('::error title=Candidate scope not accepted::' in out, not authorized)
 
     def test_only_an_accepted_scope_writes_the_authorization(self):
         step = [s for s in self.steps() if 'id: gate' in s][0]
         self.assertEqual(step.count('GITHUB_OUTPUT'), 1)
         self.assertRegex(step, r'if \[ "\$SCOPE" = "ACCEPTED" \]; then\n\s+echo "candidate_execution=authorized" >> "\$GITHUB_OUTPUT"\n\s+else\n')
         self.assertNotIn('continue-on-error', step)
+        self.assertEqual(re.findall(r'(?m)^ *SCOPE=.*$', step)[0].split('|')[0].strip(), 'SCOPE="$(printf \'%s\\n\' "$SUMMARY"')
 
     def test_untrusted_output_is_printed_with_workflow_commands_stopped(self):
         step = [s for s in self.steps() if 'id: gate' in s][0]
@@ -1509,8 +1718,9 @@ class WorkflowBoundary(unittest.TestCase):
             text = re.sub(r'^ *#.*\n', '', f.read(), flags=re.M)
         self.assertRegex(text, r'(?m)^on:\n  pull_request:\n    branches: \[main\]\n  push:\n    branches: \[main\]\n')
 
-    def test_other_pull_request_workflows_never_build_and_hold_no_credentials(self):
-        """They run scripts from the pull request whatever this gate decides, so they may not build it or hold anything of value."""
+    def test_other_pull_request_workflows_have_no_build_step_and_hold_no_credentials(self):
+        """They run scripts from the pull request whatever this gate decides. Those scripts can build and run anything, which no check of the workflow file can
+        prevent; what can be checked is that the file itself builds nothing and gives them nothing of value."""
         d, seen = os.path.join(HERE, '..', '..', '.github', 'workflows'), []
         for name in sorted(os.listdir(d)):
             with open(os.path.join(d, name), encoding='utf-8') as f:
@@ -1527,6 +1737,7 @@ class WorkflowBoundary(unittest.TestCase):
         with open(os.path.join(HERE, '..', '..', 'docs', 'verification', 'VERIFICATION-GATE.md'), encoding='utf-8') as f:
             doc = f.read()
         self.assertEqual([n for n in seen if f'| `{n[:-4]}` |' not in doc], [])  # the document lists every one of them
+        self.assertIn('can build and run the package themselves', doc)
 
 
 if __name__ == '__main__':

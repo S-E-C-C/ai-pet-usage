@@ -26,6 +26,9 @@ nonce and the results path); tests whose assertions are trivially true are not d
 to match the product contract; pre-build scope checks are not a sandbox; identities are compared before and after
 the run, so a change reverted before the test process exits is not seen; a descendant process that leaves the
 test binary's process group (setpgid/setsid) is not contained by the gate.
+
+Which inputs a candidate changes is decided from git's own record of two commits (exact path, mode, type and object
+id), never by looking names up on a filesystem: macOS finds Scripts/verification under other spellings too.
 """
 import argparse
 import collections
@@ -41,8 +44,9 @@ import signal
 import subprocess
 import sys
 import traceback
+import unicodedata
 
-GATE_VERSION = 'aipet-gate/4'
+GATE_VERSION = 'aipet-gate/5'
 POLICY_SCHEMA = 'aipet-gate-policy/1'
 GATE_SCHEMA, MANIFEST_SCHEMA = 'aipet-gate-result/1', 'aipet-gate-manifest/1'  # GATE.json, run-manifest.json
 INSPECTION_SCHEMA = 'aipet-gate-inspection/1'                                  # REVALIDATION.json
@@ -52,7 +56,7 @@ EXIT_ACCEPTED, EXIT_NOT_ACCEPTED, EXIT_OWNER_DECISION, EXIT_RECORD_CONSISTENT, E
 SEVERITY = {'PASS': 0, 'INCOMPLETE': 1, 'FAIL': 2, 'INVALID': 3}
 _TABLE = {
     'INVALID': '''GATE_INTERNAL_ERROR UNKNOWN_REASON_CODE POLICY_INVALID POLICY_NOT_TRUSTED GATE_NOT_BASE
-        BOOTSTRAP_NOT_APPLICABLE GATE_NOT_CANDIDATE TRUSTED_REF_MISMATCH TOOL_DISCOVERY_FAILED CANDIDATE_NOT_GIT CANDIDATE_NOT_CLEAN
+        BOOTSTRAP_NOT_APPLICABLE GATE_NOT_CANDIDATE TRUSTED_REF_MISMATCH TOOL_DISCOVERY_FAILED BASE_NOT_RESOLVED CANDIDATE_NOT_GIT CANDIDATE_NOT_CLEAN
         BUILD_NOT_CLEAN BUILD_FAILED BUILD_OUTPUT_UNEXPECTED BUILD_MUTATED_CANDIDATE CANDIDATE_MUTATED
         RESOURCE_SOURCE_MISMATCH RESOURCE_DRIFT RUNTIME_RESOURCE_PATH BINARY_CHANGED_DURING_RUN RESULTS_PREEXISTING
         RESULTS_OVERSIZE STDOUT_OVERSIZE RECORD_MALFORMED RECORD_DUPLICATE_KEY RECORD_TYPE RECORD_RANGE
@@ -78,7 +82,7 @@ REASON_STATE = {code: state for state, codes in _TABLE.items() for code in codes
 # Pre-build rejections (V-G10): nothing candidate-controlled (build script, manifest, binary) is executed after
 # these. They cover every source-surface and registration-inventory violation that the trees alone reveal.
 STOP_BEFORE_BUILD = {'POLICY_INVALID', 'POLICY_NOT_TRUSTED', 'GATE_NOT_BASE', 'BOOTSTRAP_NOT_APPLICABLE', 'GATE_NOT_CANDIDATE',
-                     'TRUSTED_REF_MISMATCH', 'TOOL_DISCOVERY_FAILED', 'CANDIDATE_NOT_GIT', 'CANDIDATE_NOT_CLEAN',
+                     'TRUSTED_REF_MISMATCH', 'TOOL_DISCOVERY_FAILED', 'BASE_NOT_RESOLVED', 'CANDIDATE_NOT_GIT', 'CANDIDATE_NOT_CLEAN',
                      'BUILD_NOT_CLEAN', 'BUILD_INPUT_CHANGED', 'TRACKED_SYMLINK', 'REGISTRATION_UNPARSED',
                      'PROTECTED_PATH_CHANGED', 'REQUIRED_NOT_REGISTERED', 'TEST_IDENTITY_CHANGED', 'SUITE_CLASS_MISMATCH',
                      'DUPLICATE_REGISTRATION', 'REGISTRATION_NAME_MISMATCH'}
@@ -86,20 +90,22 @@ STOP_BEFORE_BUILD = {'POLICY_INVALID', 'POLICY_NOT_TRUSTED', 'GATE_NOT_BASE', 'B
 # test binary is not executed.
 STOP_BEFORE_EXECUTION = {'BUILD_MUTATED_CANDIDATE', 'RUNTIME_RESOURCE_PATH', 'RESOURCE_SOURCE_MISMATCH',
                          'REGISTRATION_TARGET_UNRESOLVED', 'UNREGISTERED_DECLARED_TEST', 'DISCOVERY_DISAGREEMENT'}
-INFRASTRUCTURE = {'TOOL_DISCOVERY_FAILED', 'GATE_INTERNAL_ERROR'}  # no scope decision was reached: not a scope rejection
+INFRASTRUCTURE = {'TOOL_DISCOVERY_FAILED', 'BASE_NOT_RESOLVED', 'GATE_INTERNAL_ERROR'}  # no scope decision was completed: not a scope rejection
 # Every reason that ends a run after the build started and before the test binary was executed.
 BUILD_STAGE = STOP_BEFORE_EXECUTION | {'BUILD_FAILED', 'BUILD_OUTPUT_UNEXPECTED', 'TOOL_DISCOVERY_FAILED', 'RESULTS_PREEXISTING'}
 # `revalidate` tells apart what a reason rests on. These follow from facts the gate observed and wrote down; nothing in the
 # directory shows that the observation was made. Every other re-derived reason follows from the ledger and stdout bytes, read
 # against the recorded expectations.
 FACT_REASONS = {'TIMEOUT', 'LEFTOVER_PROCESSES', 'CONTAINMENT_UNVERIFIED', 'BINARY_CHANGED_DURING_RUN', 'RESOURCE_DRIFT',
-                'CANDIDATE_MUTATED', 'BOOTSTRAP_SELF_INTRODUCED_GATE'}
+                'CANDIDATE_MUTATED', 'BOOTSTRAP_SELF_INTRODUCED_GATE', 'EVIDENCE_MISSING'}
 FACT_DETAILS = {'CANDIDATE_MUTATED': ['candidate tree changed during execution'],  # the fact alone yields the reason, with this text
                 'BOOTSTRAP_SELF_INTRODUCED_GATE': ['gate and policy come from the candidate; acceptance needs owner decision']}
 CLAIM_REASONS = {'GATE_INTERNAL_ERROR', 'BOOTSTRAP_PROTECTED_PATHS'}  # nothing recorded can confirm or refute these
 MANDATORY_EVIDENCE = ('results.jsonl', 'stdout.txt', 'stderr.txt')
 SAFE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 GATE_TOOLS = ('swift-demangle', 'nm')
+VERIFICATION = 'Scripts/verification'
+GATE_FILE, POLICY_FILE = VERIFICATION + '/aipet_gate.py', VERIFICATION + '/policy.json'
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
 NONCE_RE = re.compile(r'[0-9a-f]{32}\Z')
 SHA256_RE = re.compile(r'[0-9a-f]{64}\Z')
@@ -134,7 +140,7 @@ def sha256_file(p):
 
 def add(reasons, code, detail):
     lst = reasons.setdefault(code, [])
-    if len(lst) < MAX_DETAILS:
+    if len(lst) < MAX_DETAILS:  # details only describe: how many are listed never changes the verdict
         lst.append(str(detail)[:400])
     elif len(lst) == MAX_DETAILS:
         lst.append('…(truncated)')
@@ -782,38 +788,27 @@ def files_digest(files):
     return sha256_bytes(''.join(f'{p}\0{v}\n' for p, v in sorted(files.items())).encode())
 
 
-def path_identity(root, rel):
-    p = os.path.join(root, rel)
-    if os.path.islink(p):
-        return 'symlink:' + os.readlink(p)
-    if os.path.isfile(p):
-        return 'file:' + sha256_file(p)
-    if os.path.isdir(p):
-        return 'dir:' + files_digest(dir_files(p))
-    return 'other' if os.path.lexists(p) else 'absent'
+def fold(path):
+    """The spelling that decides whether a case- and normalization-insensitive volume finds the same name (Unicode canonical caseless match)."""
+    return unicodedata.normalize('NFD', unicodedata.normalize('NFD', path).casefold())
 
 
-def expand(roots, rel):
-    """The paths that rel names in any of roots. A `*` in the last component also covers files the base does not have:
-    SwiftPM prefers `Package@swift-6.swift` over Package.swift. Names match as on a case-insensitive volume."""
-    parent, pattern = os.path.split(rel)
-    if '*' not in pattern:
-        return [rel]
-    dirs = [d for d in (os.path.join(r, parent) for r in roots) if os.path.isdir(d)]
-    return sorted({os.path.join(parent, n) for d in dirs for n in os.listdir(d) if fnmatch.fnmatchcase(n.casefold(), pattern.casefold())})
+def concerns(path, listed):
+    """Whether a tree entry is at a listed path, below it, or in the place of one of its parent directories. Names are compared folded, so that another
+    spelling of a listed path concerns it too. A `*` is supported in the last component only: SwiftPM prefers `Package@swift-6.swift` over Package.swift."""
+    p, want = fold(path).split('/'), fold(listed).split('/')
+    return all(fnmatch.fnmatchcase(a, b) if '*' in b else a == b for a, b in zip(p, want))
 
 
-def path_changes(base, cand, rel):
-    """Every difference under rel as (path, base identity, candidate identity). Directories are compared file by file, so an
-    added file is a change and is named."""
-    out = []
-    for p in expand((base, cand), rel):
-        b, c, files = path_identity(base, p), path_identity(cand, p), []
-        if {b.partition(':')[0], c.partition(':')[0]} <= {'dir', 'absent'}:
-            x, y = dir_files(os.path.join(base, p)), dir_files(os.path.join(cand, p))
-            files = [(f'{p}/{n}', x.get(n, 'absent'), y.get(n, 'absent')) for n in sorted(set(x) | set(y)) if x.get(n) != y.get(n)]
-        out += files or ([(p, b, c)] if b != c else [])
-    return out
+def input_changes(base, cand, listed):
+    """The one comparison of protected and build inputs: every entry that differs between two trees and concerns a listed path, as (path, base identity,
+    candidate identity). base and cand map exact paths to git's record, so a rename, even one that only changes case, is a removal and an addition."""
+    return [(p, base.get(p, 'absent'), cand.get(p, 'absent')) for p in sorted(set(base) | set(cand)) if base.get(p) != cand.get(p) and any(concerns(p, x) for x in listed)]
+
+
+def shown(path):
+    """A path as plain ASCII, so that a look-alike spelling is visible in the reasons."""
+    return path.encode('ascii', 'backslashreplace').decode()
 
 
 def git_env(work):
@@ -823,7 +818,7 @@ def git_env(work):
 
 
 def git(cand, env, *args):
-    return subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=off',
+    return subprocess.run(['git', '--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=off',
                            '-C', cand] + list(args), capture_output=True, env=env)
 
 
@@ -842,18 +837,47 @@ def candidate_identity(cand, env):
     return head.stdout.decode().strip(), tree.stdout.decode().strip()
 
 
-def tracked_special(cand, env):
-    p = git(cand, env, 'ls-files', '-s', '-z')
-    if p.returncode != 0:  # an unreadable index must not look like "no symlinks or submodules"
-        raise GateError('CANDIDATE_NOT_GIT', f'git ls-files rc={p.returncode}')
-    out = []
-    for e in p.stdout.split(b'\0'):
-        if e:
-            mode, rest = e.split(b' ', 1)
-            if mode in (b'120000', b'160000'):
-                path = rest.split(b'\t', 1)[-1].decode('utf-8', 'replace')
-                out.append(mode.decode() + ' ' + path)
-    return out
+def tree_entries(repo, env, commit):
+    """{exact path: 'mode type object-id'} of every file, symlink and submodule that git records in commit."""
+    p = git(repo, env, 'ls-tree', '-r', '-z', '--full-tree', commit)
+    if p.returncode != 0:  # an unreadable tree must not look like an empty one
+        raise GateError('CANDIDATE_NOT_GIT', f'git ls-tree rc={p.returncode} for {commit[:12]}')
+    pairs = [e.split(b'\t', 1) for e in p.stdout.split(b'\0') if e]
+    entries = {path.decode('utf-8', 'surrogateescape'): record.decode() for record, path in pairs}
+    if len(entries) != len(pairs):  # git tools refuse such a tree, but nothing here may depend on which of two entries counts
+        raise GateError('CANDIDATE_NOT_GIT', f'{commit[:12]} records a path more than once')
+    return entries
+
+
+def base_identity(repo, env, commit):
+    """The trusted base is a commit of the candidate's repository, given by its full id: not a branch name, not a directory."""
+    if not OID_RE.match(commit):
+        raise GateError('BASE_NOT_RESOLVED', f'--base must be a full commit id, not {commit[:80]!r}')
+    p = git(repo, env, 'rev-parse', '--verify', f'{commit}^{{tree}}')
+    if p.returncode != 0 or git(repo, env, 'cat-file', '-t', commit).stdout.strip() != b'commit':
+        raise GateError('BASE_NOT_RESOLVED', f'{commit} is not a commit of the candidate repository')
+    return p.stdout.decode().strip()
+
+
+def recorded_file(repo, env, entries, path):
+    """The bytes git records for a regular file at exactly this path; None if there is none. No checkout filter, attribute or volume is involved."""
+    mode, _, oid = entries.get(path, 'absent - -').split(' ')
+    if mode not in ('100644', '100755'):
+        return None
+    p = git(repo, env, 'cat-file', 'blob', oid)
+    if p.returncode != 0:
+        raise GateError('CANDIDATE_NOT_GIT', f'git cat-file rc={p.returncode} for {path}')
+    return p.stdout
+
+
+def recorded_registrations(repo, env, entries, path, whose):
+    raw = recorded_file(repo, env, entries, path)
+    try:
+        if raw is not None:
+            return parse_registrations(raw.decode('utf-8'))
+    except UnicodeDecodeError:
+        raise GateError('REGISTRATION_UNPARSED', f'{whose}: {path} is not UTF-8')
+    raise GateError('REGISTRATION_UNPARSED', f'{whose}: no regular file is recorded at exactly {path}')
 
 
 def bundle_identity(bin_dir, policy):
@@ -944,12 +968,11 @@ def pipeline(a, run_class, nc, m, reasons, stats):
     """Fills m (manifest), reasons and stats in place. nc is {} for formal runs and is never consulted there."""
     gate_path = os.path.realpath(__file__)
     cand = os.path.realpath(a.candidate)
-    base = os.path.realpath(a.base_tree)
     work = os.path.realpath(a.work)
     os.makedirs(work)  # must be fresh: an existing work dir is an error before anything runs
     m.update({'schema': MANIFEST_SCHEMA, 'gate_version': GATE_VERSION, 'run_class': run_class,
          'trust_mode': a.trust_mode, 'label': a.label, 'python': python_identity(),
-         'started_at': now(), 'candidate': cand, 'base_tree': base, 'base_label': a.base_label, 'builder': a.builder,
+         'started_at': now(), 'candidate': cand, 'base_commit': a.base, 'builder': a.builder,
          'gate_path': gate_path, 'gate_sha256': sha256_file(gate_path), 'gate_pid': os.getpid(),
          'build_executed': False, 'executed': False, 'nc_options': {k: v for k, v in nc.items() if v}})
     genv = git_env(work)
@@ -960,51 +983,46 @@ def pipeline(a, run_class, nc, m, reasons, stats):
         add(reasons, e.code, e.detail)
         return
     m['policy_path'] = os.path.realpath(a.policy)
-    base_gate = os.path.join(base, 'Scripts/verification/aipet_gate.py')
-    base_policy = os.path.join(base, 'Scripts/verification/policy.json')
-    cand_policy = os.path.join(cand, 'Scripts/verification/policy.json')
-    if a.trust_mode in ('base-controlled', 'trusted-ref'):
-        if not os.path.isfile(base_gate) or sha256_file(base_gate) != m['gate_sha256']:
-            add(reasons, 'GATE_NOT_BASE', 'running gate is not byte-identical to the trusted base gate')
-        if not os.path.isfile(base_policy) or sha256_file(base_policy) != m['policy_sha256']:
-            add(reasons, 'POLICY_NOT_TRUSTED', 'policy is not byte-identical to the trusted base policy')
-    elif a.trust_mode == 'bootstrap':
-        if os.path.lexists(base_gate):
-            add(reasons, 'BOOTSTRAP_NOT_APPLICABLE', 'base already contains the gate; use base-controlled')
-        cand_gate = os.path.join(cand, 'Scripts/verification/aipet_gate.py')
-        if not os.path.isfile(cand_gate) or sha256_file(cand_gate) != m['gate_sha256']:
-            add(reasons, 'GATE_NOT_CANDIDATE', 'bootstrap gate must be byte-identical to the candidate gate being introduced')
-        if not os.path.isfile(cand_policy) or sha256_file(cand_policy) != m['policy_sha256']:
-            add(reasons, 'POLICY_NOT_TRUSTED', 'bootstrap policy must be the candidate policy being introduced')
-        add(reasons, 'BOOTSTRAP_SELF_INTRODUCED_GATE', *FACT_DETAILS['BOOTSTRAP_SELF_INTRODUCED_GATE'])
-    # --- candidate identity and cleanliness, before any candidate-controlled execution
+    # --- identities, before any candidate-controlled execution: base and candidate are two commits of one repository
     try:
         m['candidate_head'], m['candidate_tree'] = candidate_identity(cand, genv)
+        m['base_tree'] = base_identity(cand, genv, a.base)
+        base, head = tree_entries(cand, genv, a.base), tree_entries(cand, genv, m['candidate_head'])
         status = git_status(cand, genv)
-        special = tracked_special(cand, genv)
+        origin = head if a.trust_mode == 'bootstrap' else base  # the commit that the running gate and policy must come from
+        gate_raw, policy_raw = recorded_file(cand, genv, origin, GATE_FILE), recorded_file(cand, genv, origin, POLICY_FILE)
     except GateError as e:
         add(reasons, e.code, e.detail)
         return
+    if gate_raw is None or sha256_bytes(gate_raw) != m['gate_sha256']:
+        add(reasons, *(('GATE_NOT_CANDIDATE', 'bootstrap gate must be byte-identical to the candidate gate being introduced') if a.trust_mode == 'bootstrap' else
+                       ('GATE_NOT_BASE', 'running gate is not byte-identical to the trusted base gate')))
+    if policy_raw is None or sha256_bytes(policy_raw) != m['policy_sha256']:
+        add(reasons, 'POLICY_NOT_TRUSTED', 'bootstrap policy must be the candidate policy being introduced' if a.trust_mode == 'bootstrap' else
+            'policy is not byte-identical to the trusted base policy')
+    if a.trust_mode == 'bootstrap':
+        held = [shown(p) for p in sorted(base) if concerns(p, VERIFICATION)]
+        if held:
+            add(reasons, 'BOOTSTRAP_NOT_APPLICABLE', f'base already contains verification inputs; use base-controlled: {held[:3]}')
+        add(reasons, 'BOOTSTRAP_SELF_INTRODUCED_GATE', *FACT_DETAILS['BOOTSTRAP_SELF_INTRODUCED_GATE'])
     allow_build = bool(nc.get('allow_existing_build'))
     dirty = [s for s in status if not (allow_build and s == '!! .build/')]
     if dirty:
         add(reasons, 'CANDIDATE_NOT_CLEAN', f'{len(dirty)} untracked/modified/ignored entries, e.g. {dirty[:3]}')
     if os.path.lexists(os.path.join(cand, '.build')) and not allow_build:
         add(reasons, 'BUILD_NOT_CLEAN', '.build exists before the formal build')
-    if a.trust_mode == 'trusted-ref' and m['candidate_head'] != a.base_label:
-        add(reasons, 'TRUSTED_REF_MISMATCH', f'trusted-ref requires candidate HEAD == --base-label ({a.base_label!r})')
+    if a.trust_mode == 'trusted-ref' and m['candidate_head'] != a.base:
+        add(reasons, 'TRUSTED_REF_MISMATCH', f'trusted-ref requires candidate HEAD == --base ({a.base!r})')
+    special = [f'{r.split(" ")[0]} {shown(p)}' for p, r in sorted(head.items()) if r.startswith(('120000 ', '160000 '))]
     if special:
         add(reasons, 'TRACKED_SYMLINK', f'tracked symlinks/submodules: {special[:5]}')
     for key, code in (('build_inputs', 'BUILD_INPUT_CHANGED'),
                       ('protected_paths', 'BOOTSTRAP_PROTECTED_PATHS' if a.trust_mode == 'bootstrap' else 'PROTECTED_PATH_CHANGED')):
-        for rel in policy[key]:
-            for path, b, c in path_changes(base, cand, rel):
-                add(reasons, code, f'{path}: base {b[:24]} -> candidate {c[:24]}')
+        for path, b, c in input_changes(base, head, policy[key]):
+            add(reasons, code, f'{shown(path)}: base {b} -> candidate {c}')
     try:
-        with open(os.path.join(base, policy['test_main']), encoding='utf-8') as f:
-            base_regs = parse_registrations(f.read())
-        with open(os.path.join(cand, policy['test_main']), encoding='utf-8') as f:
-            cand_regs = parse_registrations(f.read())
+        base_regs = recorded_registrations(cand, genv, base, policy['test_main'], 'base')
+        cand_regs = recorded_registrations(cand, genv, head, policy['test_main'], 'candidate')
         registered, required, conditional, seen = check_registrations(base_regs, cand_regs, policy['conditional'], reasons)
     except GateError as e:
         add(reasons, e.code, e.detail)
@@ -1107,11 +1125,12 @@ def pipeline(a, run_class, nc, m, reasons, stats):
            'limits': policy['limits'], 'leftover_group_processes': leftover}
     m['expectations'] = {k: v for k, v in exp.items() if k not in ('registered', 'required', 'conditional')}
     # each evidence file is read once: the bytes that are validated are the bytes whose hashes are recorded
-    ev_raw = {n: read_or_none(os.path.join(a.out, n)) for n in MANDATORY_EVIDENCE}
+    ev_raw = {n: read_evidence(os.path.join(a.out, n)) for n in MANDATORY_EVIDENCE}
     m['evidence'] = {n: None if b is None else sha256_bytes(b) for n, b in ev_raw.items()}
     # derived holds exactly the reasons that follow from the recorded evidence and manifest; `revalidate` re-derives them
     derived = {}
     check_drift(m, derived)
+    check_presence(m, derived)
     stats.update(validate_evidence(ev_raw['results.jsonl'], ev_raw['stdout.txt'], exp, derived))
     m.update({'exe_report': stats.get('exe_report'), 'rederivable_reasons': sorted(derived)})
     for code, details in derived.items():
@@ -1127,6 +1146,13 @@ def check_drift(m, reasons):
         add(reasons, 'RESOURCE_DRIFT', f'{sorted(k for k in set(pre) | set(post) if pre.get(k) != post.get(k))}')
 
 
+def check_presence(m, reasons):
+    """A mandatory evidence file that was missing or unreadable after the run rejects it, whatever the test counters say."""
+    for n in MANDATORY_EVIDENCE:
+        if m['evidence'].get(n) is None:
+            add(reasons, 'EVIDENCE_MISSING', f'{n}: missing or unreadable after the run')
+
+
 def python_identity():
     return {'version': platform.python_version(), 'implementation': platform.python_implementation(),
             'executable': os.path.realpath(sys.executable)}
@@ -1139,6 +1165,14 @@ def read_or_none(p):
         return f.read()
 
 
+def read_evidence(p):
+    """`run` only: evidence that exists but cannot be read is as good as missing. It is a rejection, not a gate error."""
+    try:
+        return read_or_none(p)
+    except OSError:
+        return None
+
+
 def write_json_x(path, obj):
     with open(path, 'x', encoding='utf-8') as f:
         json.dump(obj, f, indent=1, sort_keys=True, ensure_ascii=False)
@@ -1146,21 +1180,22 @@ def write_json_x(path, obj):
 
 
 def candidate_scope(m, reasons):
-    """May the job go on to run other candidate-controlled scripts? Only ACCEPTED permits it: every scope check passed,
-    the test binary was executed, and the candidate tree was unchanged afterwards. The others fail closed."""
+    """May the job go on to run other candidate-controlled scripts? Only ACCEPTED permits it: every scope check passed, the test
+    binary was executed, the candidate tree was unchanged afterwards, and the gate got through its own checks. The others fail closed."""
     if m.get('build_executed') is not True:
         rejected = any(c in STOP_BEFORE_BUILD and c not in INFRASTRUCTURE for c in reasons)
         return 'REJECTED_BEFORE_BUILD' if rejected else 'UNDETERMINED'
     if m.get('executed') is not True:
         rejected = any(c in STOP_BEFORE_EXECUTION or c == 'BUILD_OUTPUT_UNEXPECTED' for c in reasons)
         return 'REJECTED_BEFORE_EXECUTION' if rejected else 'UNDETERMINED'
-    unchanged = m.get('candidate_unchanged')
-    return 'ACCEPTED' if unchanged is True else 'REJECTED_AFTER_EXECUTION' if unchanged is False else 'UNDETERMINED'
+    if m.get('candidate_unchanged') is False:
+        return 'REJECTED_AFTER_EXECUTION'
+    return 'ACCEPTED' if m.get('candidate_unchanged') is True and not INFRASTRUCTURE & set(reasons) else 'UNDETERMINED'
 
 
 SHARED_KEYS = ('gate_version', 'run_class', 'trust_mode', 'label', 'candidate_scope', 'execution_verdict', 'reasons',
                'evidence')
-IDENTITY_KEYS = ('candidate_head', 'candidate_tree', 'base_label', 'policy_sha256', 'gate_sha256', 'python',
+IDENTITY_KEYS = ('candidate_head', 'candidate_tree', 'base_commit', 'policy_sha256', 'gate_sha256', 'python',
                  'binaries_pre', 'binaries_post', 'bundles_pre', 'bundles_post', 'build_executed', 'executed',
                  'candidate_unchanged', 'child_pid', 'exit_code', 'timed_out', 'leftover_group_processes', 'nonce',
                  'exe_report', 'nc_options')
@@ -1277,7 +1312,7 @@ NOT_CHECKED = (
     'who wrote these files: every hash comes from this directory (no trust anchor)',
     'that the recorded facts were really observed: pid, exit status, timeout, containment, build result, unchanged tree, binary and bundle '
     'hashes. A contradiction between them is found; a consistent invention is not',
-    'that the identities are the right ones: candidate_head, candidate_tree, base_label, gate_sha256, policy_sha256, label. The two records '
+    'that the identities are the right ones: candidate_head, candidate_tree, base_commit, base_tree, gate_sha256, policy_sha256, label. The two records '
     'are only compared with each other',
     'pre-build scope, clean build, build inputs, test discovery, which tests are required or conditional (V-G7, V-G9, V-G10), and which '
     'protected paths a bootstrap changes, even that the list is missing: recorded claims only',
@@ -1365,7 +1400,7 @@ def check_facts(om, recorded, findings):
             (str(om.get('bin_dir')).startswith(build_dir) and os.path.dirname(exe) == om.get('bin_dir'), f'bin_dir={om.get("bin_dir")!r} and '
              f'executable={om.get("executable")!r} are not in the candidate build directory'),
             (canon(om.get('discovery')) == canon({'binary_tests': n, 'source_test_decls': n}), f'discovery={om.get("discovery")!r} with {n} registered tests'),
-            (om.get('trust_mode') != 'trusted-ref' or om.get('candidate_head') == om.get('base_label'), 'trusted-ref names another commit than candidate_head'),
+            (om.get('trust_mode') != 'trusted-ref' or om.get('candidate_head') == om.get('base_commit'), 'trusted-ref names another commit than candidate_head'),
             (type(om.get('candidate_unchanged')) is bool, f'candidate_unchanged={om.get("candidate_unchanged")!r}'),
             ((om.get('exit_code') is None) == (om.get('timed_out') is True), f'exit_code={om.get("exit_code")!r} with timed_out={om.get("timed_out")!r}')):
         if not ok:
@@ -1481,6 +1516,8 @@ def inspect_run(raw, substituted, findings, trace):
         exp = typed_expectations(om)
         if supported:
             check_drift(typed_identities(om), derived)
+            if isinstance(om.get('evidence'), dict) and set(om['evidence']) == set(MANDATORY_EVIDENCE):  # anything else is already reported
+                check_presence(om, derived)
             trace['ran'].append('drift')
         stats = validate_evidence(raw['results.jsonl'], raw['stdout.txt'], exp, derived, replay)
         trace['ran'].append('ledger')
@@ -1551,8 +1588,7 @@ def main(argv=None):
     for name in ('run', 'nc-run'):
         r = sp.add_parser(name)
         r.add_argument('--candidate', required=True)
-        r.add_argument('--base-tree', required=True)
-        r.add_argument('--base-label', default='')
+        r.add_argument('--base', required=True, help='full id of the trusted base commit, in the candidate repository')
         r.add_argument('--policy', required=True)
         r.add_argument('--trust-mode', required=True, choices=TRUST_MODES)
         r.add_argument('--builder', default='swift', choices=('swift', 'swiftpm-wrapper'))

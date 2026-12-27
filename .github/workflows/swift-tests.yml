@@ -3,16 +3,19 @@
 # CI runner 的工具鏈健全,直接用原生 swift 即可 —— 本機 Scripts/swiftpm.sh 的
 # workaround 是這台開發機 CommandLineTools 損壞的補救,與 CI 無關。
 # 信任邊界:
-#   - pull_request:gate 與 policy 取自 base(GitHub 測試 merge commit 的第一個 parent = base 分支 tip),
-#     PR 的樹只當資料;base 尚無 gate(本 gate 首次引入)時為 bootstrap 模式,結果標記為須 owner 驗收,
-#     gate 以 exit 3 結束:該 PR 上本 check 刻意為紅,merge 即 owner 的驗收決定(自我認證不能讓 check 變綠)。
+#   - pull_request:gate 與 policy 取自 base commit(GitHub 測試 merge commit 的第一個 parent = base 分支 tip)的 git 物件,
+#     以確切路徑讀取,不解出檔案;PR 的樹只當資料。
+#   - bootstrap(引入 gate 的那一個 PR)是明確的一次性轉換,只在 base 恰好是下面 BOOTSTRAP_BASE 那個 commit 時成立:gate 以
+#     exit 3 結束,本 check 刻意為紅,merge 即 owner 的驗收決定(自我認證不能讓 check 變綠)。base 之後若少了 gate(被刪除、
+#     改名,即使只改大小寫),本 step 直接失敗,不會退回 PR 自帶的 gate。
 #   - push main:受信任 ref 本身(trusted-ref)。
 #   - gate 之後的步驟會執行候選樹中的 script,所以只有 gate 接受候選範圍時才執行;範圍被拒、無法判定或 gate 沒有
 #     產出結果時,那些步驟不執行。gate 取自 base 時,候選在執行前被拒就沒有任何候選程式在本 job 執行。bootstrap 時 gate
 #     本身就是候選程式,可以自己寫入授權輸出或直接執行任何東西,本 job 內沒有步驟能補救 —— 這正是 bootstrap 不能讓
 #     check 變綠、必須由 owner 驗收的原因。
-#   - 這個決定只管本 job。其他 PR workflow(例如 pricing-validate、statusline-hook-tests)不建置候選,但仍會執行 PR 內的
-#     script,且不受 gate 拒絕影響;跨 workflow 的保證需要由 main 控制的驗收流程,目前沒有。
+#   - 這個決定只管本 job。其他 PR workflow(例如 pricing-validate、statusline-hook-tests)的 workflow 檔沒有建置步驟,但它們執行的
+#     script 來自 PR,可以做這個 runner 使用者能做的任何事,包括自行建置並執行候選,且不受 gate 拒絕影響;跨 workflow 的保證需要由
+#     main 控制的驗收流程,目前沒有。
 #   - 唯讀 token、不持久化 checkout 憑證、不使用 secrets、不用 pull_request_target。
 #   - 殘餘風險:pull_request 事件執行的是 PR 內的 workflow 檔,PR 可改寫本檔繞過上述選擇;
 #     要封住需 ruleset 層級的保護(另需 owner 授權),見文件。
@@ -77,32 +80,31 @@ jobs:
         run: |
           set -euo pipefail
           W="$RUNNER_TEMP/aipet-gate"
-          mkdir -p "$W"
+          mkdir -p "$W/gate"
+          # 引入 gate 之前、經 owner 核准的 main。只有 base 恰好是這個 commit 才是 bootstrap;那個 PR 合併之後 main 不會再回到它,這條路就此關閉。
+          BOOTSTRAP_BASE=389928bf1088f5abfd72824f33eb0613885a35c1
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA="$(git rev-parse --verify 'HEAD^1^{commit}')"
+            BASE_SHA="$(git rev-parse --verify 'HEAD^1^{commit}')"; MODE=base-controlled
           else
-            BASE_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+            BASE_SHA="$(git rev-parse --verify 'HEAD^{commit}')"; MODE=trusted-ref
           fi
-          mkdir "$W/base"
-          git archive "$BASE_SHA" | tar -x -C "$W/base"
-          # base 有沒有 gate 要問 commit,不問解出來的副本:git archive 會遵守版本庫內 .gitattributes 的 export-ignore,副本可能缺檔。
-          # git 出錯時本行讓 step 失敗;只有 git 明確回答「沒有這個檔」才是 bootstrap。base 有 gate 而副本缺檔時,下面的 python3
-          # 開不了檔、step 失敗,不會改用候選自帶的 gate。
-          BASE_GATE="$(git ls-tree --full-tree --name-only "$BASE_SHA" Scripts/verification/aipet_gate.py)"
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-            MODE=trusted-ref; GATE_DIR="$W/base/Scripts/verification"
-          elif [ -n "$BASE_GATE" ]; then
-            MODE=base-controlled; GATE_DIR="$W/base/Scripts/verification"
-          else
-            MODE=bootstrap; GATE_DIR="$W/bootstrap-gate"
-            mkdir "$GATE_DIR"
-            cp Scripts/verification/aipet_gate.py Scripts/verification/policy.json "$GATE_DIR/"
+          FROM="$BASE_SHA"
+          if [ "$MODE" = "base-controlled" ] && [ "$BASE_SHA" = "$BOOTSTRAP_BASE" ]; then
+            MODE=bootstrap; FROM=HEAD
           fi
           echo "trust mode: $MODE; base: $BASE_SHA"
+          # 直接讀 git 記錄的內容:路徑必須完全相同(macOS 的檔案系統不分大小寫),也不受 .gitattributes 影響。讀不到就失敗,沒有退路。
+          for f in aipet_gate.py policy.json; do
+            if ! git cat-file blob "$FROM:Scripts/verification/$f" > "$W/gate/$f"; then
+              echo "::error title=Verification input missing::Scripts/verification/$f is not recorded at exactly this path in $FROM. A base without its gate is not a bootstrap: nothing from the pull request takes its place, and the change needs an owner decision"
+              exit 1
+            fi
+          done
           rc=0
-          python3 -I -B "$GATE_DIR/aipet_gate.py" run --candidate "$GITHUB_WORKSPACE" --base-tree "$W/base" \
-            --base-label "$BASE_SHA" --policy "$GATE_DIR/policy.json" --trust-mode "$MODE" --builder swift \
-            --out "$W/out" --work "$W/work" --label "ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || rc=$?
+          SUMMARY="$(python3 -I -B "$W/gate/aipet_gate.py" run --candidate "$GITHUB_WORKSPACE" --base "$BASE_SHA" \
+            --policy "$W/gate/policy.json" --trust-mode "$MODE" --builder swift \
+            --out "$W/out" --work "$W/work" --label "ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")" || rc=$?
+          echo "$SUMMARY"
           # 受測程式的輸出只能當文字:印出期間停用 workflow commands(token 在測試結束後才產生,受測程式無從得知)。
           T="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
           echo "::group::GATE.json and test stdout (tail)"
@@ -112,13 +114,15 @@ jobs:
           echo
           echo "::$T::"
           echo "::endgroup::"
-          # candidate_scope 由 gate 決定。只有 ACCEPTED(全部範圍檢查通過、測試執行檔已執行、執行後候選樹未變)才授權後續步驟;
-          # 其他值、或 gate 沒有寫出 GATE.json,都不寫輸出,後續步驟因此不執行。
-          SCOPE="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["candidate_scope"])' "$W/out/GATE.json" || true)"
+          # candidate_scope 由 gate 決定。只有 ACCEPTED(全部範圍檢查通過、測試執行檔已執行、執行後候選樹未變、gate 自己沒有出錯)才授權
+          # 後續步驟。它取自 gate 這次執行印出的結論,不取自 GATE.json:受測程式寫得到輸出目錄,gate 若在寫檔時出錯,留在那裡的可能是別人的檔案。
+          # 沒有結論、有多個結論或其他值,都不寫輸出,後續步驟因此不執行,本 step 也一定失敗。
+          SCOPE="$(printf '%s\n' "$SUMMARY" | sed -n 's/^AIPET_GATE run_class=formal trust_mode=[a-z-]* execution=[A-Z]* acceptance=[A-Z_]* candidate_scope=\([A-Z_]*\) .*$/\1/p')"
           if [ "$SCOPE" = "ACCEPTED" ]; then
             echo "candidate_execution=authorized" >> "$GITHUB_OUTPUT"
           else
-            echo "::error title=Candidate scope not accepted::candidate_scope=${SCOPE:-none}; later steps would run scripts from the candidate tree and are skipped"
+            echo "::error title=Candidate scope not accepted::candidate_scope=${SCOPE:-none (the gate reported no result)}; later steps would run scripts from the candidate tree and are skipped"
+            [ "$rc" -ne 0 ] || rc=1  # 後續步驟被略過時,本 check 不得為綠
           fi
           if [ "$rc" -eq 3 ]; then
             echo "::error title=Owner acceptance required::gate execution PASS in bootstrap mode; acceptance is an explicit owner decision, so this check stays red"
