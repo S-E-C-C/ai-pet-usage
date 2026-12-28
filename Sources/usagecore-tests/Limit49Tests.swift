@@ -84,7 +84,7 @@ final class Limit49CharacterizationTests: XCTestCase {
                                    settings: settings, now: date("2026-01-15T09:01:00Z"))
         let before = storedLimits(dir)
         let database = try rawDatabase(dir)
-        try database.failLimitWrites()
+        try failLimitWrites(dir)
         let e = LimitEngine(dataDir: dir)
         guard case .failed = e.ingest(readings: [reading("codex", 50, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T14:00:00Z")],
                                       settings: settings, now: date("2026-01-15T10:01:00Z")) else {
@@ -118,7 +118,7 @@ final class Limit49CharacterizationTests: XCTestCase {
         }
         _ = openLedger(dir)
         let database = try rawDatabase(dir)
-        try database.failLimitWrites()
+        try failLimitWrites(dir)
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
                                  adapters: [adapter])
         _ = runRefresh49(c)
@@ -136,7 +136,7 @@ final class Limit49CharacterizationTests: XCTestCase {
         _ = e.ingestTransitions(readings: [reading("codex", 60, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T11:00:00Z")],
                                 settings: settings, now: date("2026-01-15T10:05:00Z"))
         XCTAssertNil(e.derivedSaveError, "前置:尚無失敗")
-        try rawDatabase(dir).failLimitWrites()
+        try failLimitWrites(dir)
         let t = e.sweepExpiredWindows(now: date("2026-01-15T11:05:00Z"))
         XCTAssertTrue(t.isEmpty, "marker 未 durable ⇒ reset 不得交付")
         XCTAssertNotNil(e.derivedSaveError, "row9:derived save 失敗必須 loud(derivedSaveError)")
@@ -153,13 +153,13 @@ final class Limit49CharacterizationTests: XCTestCase {
         _ = seed.ingestTransitions(readings: [reading("codex", 60, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T11:00:00Z")],
                                    settings: settings, now: date("2026-01-15T10:05:00Z"))
         let database = try rawDatabase(dir)
-        try database.failLimitWrites()
+        try failLimitWrites(dir)
         let e = LimitEngine(dataDir: dir)
         guard case .failed = e.ingest(readings: [reading("codex", 90, at: "2026-01-15T10:30:00Z", resetsAt: "2026-01-15T11:00:00Z")],
                                       settings: settings, now: date("2026-01-15T10:31:00Z")) else {
             XCTAssertTrue(false, "前置:注入下 ingest 必須 .failed"); return
         }
-        try database.allowLimitWrites()   // derived 路徑的寫入本身讓它成功——考驗的是「寫的內容」
+        try allowLimitWrites(dir)   // derived 路徑的寫入本身讓它成功——考驗的是「寫的內容」
         _ = e.sweepExpiredWindows(now: date("2026-01-15T11:20:00Z"))
         XCTAssertEqual(storedLimits(dir)["codex"]?.primary?.expiryHandled, true)
         XCTAssertEqual(storedLimits(dir)["codex"]?.primary?.percent, 60,
@@ -173,10 +173,10 @@ final class Limit49CharacterizationTests: XCTestCase {
         _ = e.ingestTransitions(readings: [reading("codex", 60, at: "2026-01-15T10:00:00Z", resetsAt: "2026-01-15T11:00:00Z")],
                                 settings: settings, now: date("2026-01-15T10:05:00Z"))
         let database = try rawDatabase(dir)
-        try database.failLimitWrites()
+        try failLimitWrites(dir)
         let t1 = e.sweepExpiredWindows(now: date("2026-01-15T11:05:00Z"))
         XCTAssertEqual(t1.filter(isReset).count, 0, "AM-3:marker 未 durable ⇒ reset 不得交付(得到 \(t1))")
-        try database.allowLimitWrites()
+        try allowLimitWrites(dir)
         let t2 = e.sweepExpiredWindows(now: date("2026-01-15T11:06:00Z"))
         XCTAssertEqual(t2.filter(isReset).count, 1, "AM-3:retry 成功 ⇒ 恰一次 reset(得到 \(t2))")
         let t3 = e.sweepExpiredWindows(now: date("2026-01-15T11:07:00Z"))
@@ -192,12 +192,12 @@ final class Limit49CharacterizationTests: XCTestCase {
                                    settings: settings, now: date("2026-01-15T10:01:00Z"))
         let e = LimitEngine(dataDir: dir)
         let database = try rawDatabase(dir)
-        try database.failLimitWrites()
+        try failLimitWrites(dir)
         guard case .failed = e.ingest(readings: [reading("codex", 90, at: "2026-01-15T10:30:00Z", resetsAt: "2026-01-15T14:00:00Z")],
                                       settings: settings, now: date("2026-01-15T10:31:00Z")) else {
             XCTAssertTrue(false, "前置:A 必須 .failed"); return
         }
-        try database.allowLimitWrites()
+        try allowLimitWrites(dir)
         _ = e.ingestTransitions(readings: [reading("claude-code", 40, at: "2026-01-15T10:32:00Z", resetsAt: "2026-01-15T15:00:00Z")],
                                 settings: settings, now: date("2026-01-15T10:33:00Z"))   // B durable commit
         XCTAssertEqual(storedLimits(dir)["codex"]?.primary?.percent, 20,
@@ -230,19 +230,22 @@ final class Limit49CharacterizationTests: XCTestCase {
                                                                        secondary: nil)]),
                     ScanState(files: ["r\(round)": FileScanMark(offset: Int64(round), size: 1)]))
         }
-        let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [adapter])
+        // Runs after codex: its limits are stored by then, and only the sweep at the end of the refresh fails.
+        let blocker = MockAdapter("claude-code") { state in
+            if round == 2 { try! failLimitWrites(dir) }
+            return (AdapterRefreshResult(), state)
+        }
+        let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex", "claude-code"]),
+                                 adapters: [adapter, blocker])
         _ = runRefresh49(c)   // ingest durable 成功、watermark 推進
         let seenAfter1 = adapter.lastSeenState?.files.count ?? -1
         // 下一輪:ingest 成功;sweep 的 derived 寫(標記 expiryHandled)失敗
-        let database = try rawDatabase(dir)
-        try database.failLimitWrites(when: "NEW.state LIKE '%\"expiryHandled\":true%'")
         let out2 = runRefresh49(c)
         XCTAssertTrue(out2.dashboard.dataQuality.contains { $0.contains("derived") },
                       "AM-7:derived 失敗必須 loud(dataQuality note;得到 \(out2.dashboard.dataQuality))")
         XCTAssertNil(out2.dashboard.snapshots.first { $0.providerId == "codex" }?.errorMessage,
                      "AM-7:derived 失敗不得把 provider ingest 改判為 error")
-        try database.allowLimitWrites()
+        try allowLimitWrites(dir)
         _ = runRefresh49(c)
         let seenAfter3 = adapter.lastSeenState?.files.count ?? -1
         XCTAssertTrue(seenAfter3 > seenAfter1, "AM-7:watermark 不因 derived 失敗倒退/凍結")
@@ -256,10 +259,10 @@ final class Limit49CharacterizationTests: XCTestCase {
                                            reading("claude-code", 50, at: "2026-01-15T10:00:30Z", resetsAt: "2026-01-15T11:30:00Z")],
                                 settings: settings, now: date("2026-01-15T10:05:00Z"))
         let database = try rawDatabase(dir)
-        try database.failLimitWrites()
+        try failLimitWrites(dir)
         _ = e.sweepExpiredWindows(now: date("2026-01-15T11:05:00Z"))   // codex expiry → 寫失敗
         XCTAssertNotNil(e.derivedSaveError, "前置:第一次 derived 失敗已記")
-        try database.allowLimitWrites()
+        try allowLimitWrites(dir)
         _ = e.sweepExpiredWindows(now: date("2026-01-15T11:35:00Z"))   // claude expiry → 寫成功
         XCTAssertNotNil(e.derivedSaveError,
                         "AM-8:同 cycle 後續成功寫不得清掉早前失敗(loud contract 失真)")

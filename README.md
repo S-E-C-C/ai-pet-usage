@@ -28,7 +28,7 @@ Your limits at a glance in the menu bar — no dashboards to open, no commands t
 - 🧮 **Local ledger + limit engine** — quota, reset windows, token burn rate, and per-model costs from a pricing registry that is sourced & dated per entry.
 - 📄 **Offline HTML report export** — a local, offline-readable snapshot of Today, Limits, Projects, pricing assumptions, and data-quality notes.
 - 🖥️ **macOS desktop widget** — small, medium, and large sizes showing each provider's 5h and weekly limits. A weekly value older than 30 minutes (Claude, Antigravity, Cursor) is drawn dimmed and VoiceOver reads its age ("as of 10h ago"), the same as the menu bar. Signing and install notes: [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md).
-- 🪶 **Light** — usage history stays in a small database on disk, and only logs that changed are read, so the app idles at about 20 MB of memory with months of history.
+- 🪶 **Light** — usage history stays in `ledger.jsonl` on disk, and only logs that changed are read, so memory use does not grow with your history: about 20 MB after a start, under 40 MB after days of running.
 - 👀 **Live updates & scheduled exports** — FSEvents file-watching keeps data fresh; report export can run on a schedule.
 - 🎨 **Appearance** — Settings → General: System / Light / Dark, font style (System, Rounded, Serif, Monospaced) and text size, dashboard text color (System, High contrast, or custom main/secondary colors), and menu-bar badge options — label style (short codes, short names, or full names), text color (match menu bar, light, dark, or custom), and an optional per-provider badge label.
 - ⌨️ **Headless `aipet` CLI** — status and reports from the terminal.
@@ -127,9 +127,9 @@ See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA
 
 The app and the `aipet` CLI share `~/Library/Application Support/AIPetUsage/`. This is safe by design:
 
-- CLI `status`/`report` are **read-only by default** — they render the usage and limit state already on disk (add `--refresh` to rescan provider logs). Only the very first run writes: it creates `usage.sqlite`, and after an update converts the old ledger into it. Without write access they still show the stored numbers.
+- CLI `status`/`report` are **read-only by default** — they render the usage and limit state already on disk (add `--refresh` to rescan provider logs). Without `--refresh` they write only when the index is missing or does not match the ledger (then they make the index); they never write `ledger.jsonl`. Without write access they still show the stored numbers.
 - Every writing phase (app refresh, CLI `--refresh`) takes an exclusive interprocess file lock (`refresh.lock`, flock-based). A process that cannot get the lock within 60s skips the write, reports "refresh skipped" in data-quality notes, and serves cached data.
-- Usage events live in one SQLite file (`usage.sqlite`), so the app can read while a refresh writes. Event IDs are content-stable, so reading a log twice never counts it twice.
+- Usage events live in `ledger.jsonl`. `usage-index.sqlite` is a disposable copy for queries and can be deleted at any time; it is made again from `ledger.jsonl` and the logs are read once from the start. Event IDs are content-stable, so reading a log twice never counts it twice.
 
 ## 🧭 Product direction
 

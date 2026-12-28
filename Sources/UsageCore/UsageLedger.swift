@@ -1,20 +1,22 @@
 import Foundation
 import Darwin
 
-/// Usage events of every provider, kept in `usage.sqlite` and read row by row, so memory use does not grow with
-/// history. The same file holds the scan marks (how far each log file has been read) and the limits read from the logs.
+/// Usage events of every provider. `ledger.jsonl` is the record; `usage-index.sqlite` is a copy of it that can be
+/// queried without loading it, so memory use does not grow with history.
 ///
-/// The first open imports `ledger.jsonl` and `limits-state.json` of earlier versions in one transaction. They and
-/// `scan-state.json` are left untouched: an older app version can go on from them.
+/// The index notes which contents of the ledger it was made from (`LedgerJournal.Stamp`). If the ledger is in any other
+/// state, or the index is missing or damaged, it is made again from the ledger, never the other way round. It also holds
+/// the scan marks (how far each log file has been read). They go when it is made again: the logs are then read from the
+/// start, and stored ids prevent double counting. So a mark can never point past usage the ledger lost.
 public final class UsageLedger {
-    private let fileURL: URL?
+    private let journal: LedgerJournal?
     private var db: SQLiteDB? {
         didSet {   // the numbers of names belong to one database
             names = [:]
             nameIds = [:]
         }
     }
-    /// Set when the database cannot be opened, read or imported. Nothing is written while it is set; `recover` retries.
+    /// Set when the usage cannot be read. Nothing is written while it is set; `recover` retries.
     public private(set) var loadError: Error?
     /// Changes whenever the stored events may have changed, here or in another process.
     public var revision: UInt64 {
@@ -31,138 +33,256 @@ public final class UsageLedger {
     /// Repeated texts (provider, model, project, …) are stored once and referenced by number.
     private var names: [Int: String] = [:]
     private var nameIds: [String: Int] = [:]
-    private var writeFailed = false
+    private var writeError: Error?
     private var inSnapshot = false
     private var inWrite = false
     /// The files cannot be written (for example `aipet status` in a sandbox): what is there is shown, nothing is stored.
     private var readOnly = false
-    private var lastNameCleanup = Date.distantPast
+    private var lastHousekeeping = Date.distantPast
 
     static let schemaVersion = 1
+    static let indexName = "usage-index.sqlite"
 
-    /// `fileURL` nil = in memory (tests).
-    public init(fileURL: URL?) {
-        self.fileURL = fileURL
+    /// `fileURL`: the ledger, or nil = in memory (tests).
+    public convenience init(fileURL: URL?) { self.init(fileURL: fileURL, durabilityOps: .production) }
+
+    /// For tests: `durabilityOps` can make writing the ledger fail.
+    init(fileURL: URL?, durabilityOps: DurabilityOps) {
+        journal = fileURL.map { LedgerJournal(url: $0, ops: durabilityOps) }
         open(refreshLockHeld: false)
     }
 
-    /// Called at the start of each refresh: a full disk or a locked file must not stop the app until it is restarted.
-    /// `refreshLockHeld`: the caller has `refresh.lock`, which the import otherwise takes itself.
+    private var folder: URL? { journal?.url.deletingLastPathComponent() }
+    private var indexURL: URL? { folder?.appendingPathComponent(Self.indexName) }
+
+    /// Called at the start of each refresh. Another process may have written to the ledger, and a full disk or a locked
+    /// file must not stop the app until it is restarted.
+    /// `refreshLockHeld`: the caller has `refresh.lock`, which making the index otherwise takes itself.
     public func recover(refreshLockHeld: Bool = false) {
-        guard loadError != nil || writeFailed || readOnly else { return }
+        let failure = loadError ?? writeError
+        if failure == nil, !readOnly, (try? isCurrent()) ?? false { return }
         loadError = nil
-        writeFailed = false
-        if fileURL != nil || db == nil {   // an open connection can hold on to the damage after the file was repaired
+        writeError = nil
+        if journal != nil || db == nil {   // an open connection can hold on to the damage after the file was repaired
             db = nil
-            open(refreshLockHeld: refreshLockHeld)
+            open(refreshLockHeld: refreshLockHeld, discardingIndex: failure.map(Self.isDamage) ?? false)
         }
         read("SELECT count(*) FROM (SELECT 1 FROM events LIMIT 1)") { _ in false }
-        if readOnly { loadError = Self.notWritable }
+        if readOnly, loadError == nil { loadError = Self.notWritable }
         localRevision &+= 1
     }
 
-    private static let notWritable = SQLiteDB.Failure(code: 8, message: "usage.sqlite cannot be written")
+    private static let notWritable = SQLiteDB.Failure(code: 8, message: "ledger.jsonl cannot be written")
 
-    private func open(refreshLockHeld: Bool) {
+    // MARK: - Index
+
+    private func open(refreshLockHeld: Bool, discardingIndex: Bool = false) {
         readOnly = false
         do {
-            if let fileURL {   // holds local paths: readable by this user only (SQLite gives its side files the same mode)
-                // SQLite puts its journal next to the file, so the folder must be writable as well.
-                let folder = fileURL.deletingLastPathComponent().path
-                let fd = access(folder, W_OK) == 0
-                    ? Darwin.open(fileURL.path, O_CREAT | O_RDWR, 0o600) : -1
-                let error = errno
-                if fd < 0, [EACCES, EPERM, EROFS].contains(error) || AtomicJSON.pathIsGenuinelyMissing(folder) {
-                    return try openReadOnly(fileURL)
+            guard let indexURL, let folder else {
+                db = try SQLiteDB(path: ":memory:")
+                return try write(createTables)
+            }
+            // SQLite puts its journal next to the file, so the folder must be writable as well.
+            let folderMissing = AtomicJSON.pathIsGenuinelyMissing(folder.path)
+            if folderMissing || access(folder.path, W_OK) != 0 && [EACCES, EPERM, EROFS].contains(errno) {
+                return try openReadOnly(indexURL)
+            }
+            var usable = false
+            if !discardingIndex {
+                do {
+                    try connect(indexURL)
+                    usable = try isCurrent()
+                } catch where Self.isDamage(error) {
+                    db = nil
                 }
-                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
-                fchmod(fd, 0o600)
-                close(fd)
             }
-            let db = try SQLiteDB(path: fileURL?.path ?? ":memory:")
-            let version = try schemaVersion(of: db)   // before anything that writes to the file
-            guard version <= Self.schemaVersion else {
-                throw SQLiteDB.Failure(code: 0, message: "usage.sqlite was written by a newer app version")
+            if usable { return }
+            // Not while another process is between writing the ledger and the index.
+            let lock = refreshLockHeld ? nil : FileLock(url: folder.appendingPathComponent("refresh.lock"))
+            if let lock, !lock.acquire(timeout: 10) {
+                throw SQLiteDB.Failure(code: 5, message: "another process is refreshing — usage is shown after the next refresh")
             }
-            // WAL: the app can read while the refresh writes. FULL + fullfsync: a committed event survives a power cut,
-            // so a scan mark written after it can never point past lost events.
-            try db.executeWaiting("PRAGMA journal_mode=WAL")
-            try db.execute("PRAGMA synchronous=FULL; PRAGMA fullfsync=1; PRAGMA cache_size=-1024")
-            self.db = db
-            if version < Self.schemaVersion {
-                let folder = fileURL?.deletingLastPathComponent()
-                // An older app version may be in the middle of a refresh: its ledger and OpenCode totals belong together.
-                let lock = folder.flatMap { refreshLockHeld || !LegacyLedgerImport.isNeeded(in: $0) ? nil
-                    : FileLock(url: $0.appendingPathComponent("refresh.lock")) }
-                if let lock, !lock.acquire(timeout: 10) {
-                    throw SQLiteDB.Failure(code: 5, message: "another process is refreshing — usage is converted at the next refresh")
-                }
-                defer { lock?.release() }
-                try create(db, importingFrom: folder)
-                try db.execute("PRAGMA wal_checkpoint(TRUNCATE)")   // the import can leave a journal as large as the data
+            defer { lock?.release() }
+            if db == nil {
+                for suffix in ["", "-wal", "-shm"] { unlink(indexURL.path + suffix) }   // holds nothing of its own
+                try connect(indexURL)
             }
+            try rebuild()
         } catch {
             db = nil
             loadError = error
         }
     }
 
-    private func openReadOnly(_ fileURL: URL) throws {
-        if !AtomicJSON.pathIsGenuinelyMissing(fileURL.path) {
-            let db = try SQLiteDB(readingOnly: fileURL.path)
-            let version = try schemaVersion(of: db)
-            guard version <= Self.schemaVersion else {
-                throw SQLiteDB.Failure(code: 0, message: "usage.sqlite was written by a newer app version")
-            }
-            if version == Self.schemaVersion { self.db = db }
-        }
-        if db == nil {   // not converted yet: the old ledger is read into memory
-            let db = try SQLiteDB(path: ":memory:")
-            self.db = db
-            try create(db, importingFrom: fileURL.deletingLastPathComponent(), keepingAnchors: false)
-        }
-        readOnly = true
+    private func connect(_ indexURL: URL) throws {
+        // Holds local paths: readable by this user only (SQLite gives its side files the same mode).
+        let fd = Darwin.open(indexURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw errno == EACCES ? Self.notOurs : LedgerJournal.lastError() }
+        fchmod(fd, 0o600)
+        close(fd)
+        let db = try SQLiteDB(path: indexURL.path)
+        guard try [0, Self.schemaVersion].contains(version(of: db)) else { throw Self.otherVersion }
+        // WAL: the app can read while the refresh writes. After a power cut the index can be a few commits behind, which
+        // its stamp shows; only the ledger has to be on disk at once.
+        try db.executeWaiting("PRAGMA journal_mode=WAL")
+        try db.execute("PRAGMA synchronous=NORMAL; PRAGMA checkpoint_fullfsync=1; PRAGMA cache_size=-1024; PRAGMA cache_spill=256")
+        self.db = db
     }
 
-    private func schemaVersion(of db: SQLiteDB) throws -> Int {
+    private static let notOurs = SQLiteDB.Failure(code: 26, message: "the index may not be written")
+    private static let otherVersion = SQLiteDB.Failure(code: 26, message: "the index was made by another app version")
+
+    /// Errors that a new index solves: damaged, not a database, missing tables, or cut off.
+    private static func isDamage(_ error: Error) -> Bool {
+        guard let error = error as? SQLiteDB.Failure else { return false }
+        return [1, 11, 26].contains(error.code & 0xFF) || error.code == 522
+    }
+
+    private func version(of db: SQLiteDB) throws -> Int {
         var version = 0
         try db.each("PRAGMA user_version") { version = $0.int(0); return false }
         return version
     }
 
-    private func create(_ db: SQLiteDB, importingFrom folder: URL?, keepingAnchors: Bool = true) throws {
-        try write { _ in
-            // Another process may have finished the import while this one waited for the lock.
-            guard try schemaVersion(of: db) < Self.schemaVersion else { return }
-            try db.execute("""
-                CREATE TABLE names(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL UNIQUE);
-                CREATE TABLE events(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, time REAL NOT NULL,
-                    provider INTEGER NOT NULL, account INTEGER, project INTEGER, projectName INTEGER, model INTEGER,
-                    kind INTEGER NOT NULL, path INTEGER, input INTEGER NOT NULL, output INTEGER NOT NULL,
-                    cacheRead INTEGER NOT NULL, cacheWrite5m INTEGER NOT NULL, cacheWrite1h INTEGER NOT NULL,
-                    cacheWriteUnknown INTEGER NOT NULL, cost REAL, speed INTEGER);
-                CREATE INDEX eventsByTime ON events(time);
-                CREATE INDEX eventsByProvider ON events(provider, time);
-                CREATE TABLE marks(provider TEXT NOT NULL, path TEXT NOT NULL, offset INTEGER NOT NULL,
-                    size INTEGER NOT NULL, context TEXT, PRIMARY KEY(provider, path)) WITHOUT ROWID;
-                CREATE TABLE limits(provider TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
-                CREATE TABLE unreadable(provider TEXT PRIMARY KEY) WITHOUT ROWID;
-                """)
-            if let folder {
-                try LegacyLedgerImport.run(from: folder, into: self)
-                if keepingAnchors { try LegacyLedgerImport.copyAnchors(in: folder) }
-            }
-            try db.execute("PRAGMA user_version=\(Self.schemaVersion)")
+    /// The index belongs to the ledger as it is now. Throws if its file was deleted: SQLite on macOS notices that.
+    private func isCurrent() throws -> Bool {
+        guard let db, let journal else { return db != nil }
+        return try version(of: db) == Self.schemaVersion && storedStamp() == journal.stamp()
+    }
+
+    private func openReadOnly(_ indexURL: URL) throws {
+        if !AtomicJSON.pathIsGenuinelyMissing(indexURL.path) {
+            do {
+                db = try SQLiteDB(readingOnly: indexURL.path)
+                if try !isCurrent() { db = nil }
+            } catch { db = nil }
         }
+        if db == nil {
+            db = try SQLiteDB(path: ":memory:")
+            try rebuild(confirming: false)
+        }
+        readOnly = true
+    }
+
+    private func createTables(_ db: SQLiteDB) throws {
+        guard try version(of: db) != Self.schemaVersion else { return }
+        try db.execute("""
+            CREATE TABLE names(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL UNIQUE);
+            CREATE TABLE events(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, time REAL NOT NULL,
+                provider INTEGER NOT NULL, account INTEGER, project INTEGER, projectName INTEGER, model INTEGER,
+                kind INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL,
+                cacheRead INTEGER NOT NULL, cacheWrite5m INTEGER NOT NULL, cacheWrite1h INTEGER NOT NULL,
+                cacheWriteUnknown INTEGER NOT NULL, cost REAL, speed INTEGER);
+            CREATE INDEX eventsByTime ON events(time);
+            CREATE INDEX eventsByProvider ON events(provider, time);
+            CREATE TABLE marks(provider TEXT NOT NULL, path TEXT NOT NULL, offset INTEGER NOT NULL,
+                size INTEGER NOT NULL, context TEXT, PRIMARY KEY(provider, path)) WITHOUT ROWID;
+            CREATE TABLE unreadable(id TEXT UNIQUE, provider TEXT);
+            CREATE TABLE facts(name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+            PRAGMA user_version=\(Self.schemaVersion)
+            """)
+    }
+
+    /// Makes the index anew from the ledger. All or nothing.
+    private func rebuild(confirming: Bool = true) throws {
+        guard let journal else { return }
+        try write { db in
+            try createTables(db)
+            // Another process may have done it while this one waited.
+            guard try storedStamp() != journal.stamp() else { return }
+            try db.execute("DELETE FROM marks")
+            if confirming { try journal.confirmDurable() }
+            let stamp = try journal.stamp()
+            try fill(db, from: journal)
+            guard try journal.stamp() == stamp else { throw LedgerJournal.Changed() }
+            try store(stamp)
+        }
+        try db?.execute("PRAGMA wal_checkpoint(TRUNCATE)")   // its journal is now as large as the data
+    }
+
+    /// Replaces everything that comes from the ledger. Part of a transaction.
+    private func fill(_ db: SQLiteDB, from journal: LedgerJournal) throws {
+        for table in ["events", "unreadable", "names"] { try db.execute("DELETE FROM \(table)") }
+        nameIds = [:]
+        var found = 0, unreadable = 0
+        try journal.forEachLine { line in
+            if let event = try? Self.decoder.decode(UsageEvent.self, from: line) {
+                found += 1
+                try insert(event)
+                return
+            }
+            // A cut-off line, or one this version cannot read. It stays in the ledger.
+            unreadable += 1
+            guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
+            let provider = (row["providerId"] as? String).map(UsageEvent.canonicalProviderId)
+            try db.run("INSERT OR IGNORE INTO unreadable VALUES(?,?)", [row["id"] as? String, provider])
+        }
+        // Not a ledger at all: refuse, so the user can still rescue the file.
+        if found == 0, unreadable > 0 { throw StateReadError.malformed(underlying: CocoaError(.fileReadCorruptFile)) }
+    }
+
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            guard let date = ISO8601.parse(text, strict: true) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad timestamp"))
+            }
+            return date
+        }
+        return decoder
+    }()
+
+    private func fact(_ name: String) throws -> Int? {
+        var value: Int?
+        try db?.each("SELECT value FROM facts WHERE name = ?", [name]) { value = $0.int(0); return false }
+        return value
+    }
+
+    private func setFact(_ name: String, _ value: Int) throws {
+        try db?.run("INSERT OR REPLACE INTO facts VALUES(?,?)", [name, value])
+    }
+
+    /// nil: the index was never finished.
+    private func storedStamp() throws -> LedgerJournal.Stamp? {
+        guard let inode = try fact("inode"), let size = try fact("size"), let time = try fact("time") else { return nil }
+        var stamp = LedgerJournal.Stamp()
+        (stamp.inode, stamp.size, stamp.time) = (inode, size, time)
+        return stamp
+    }
+
+    private func store(_ stamp: LedgerJournal.Stamp) throws {
+        try setFact("inode", stamp.inode)
+        try setFact("size", stamp.size)
+        try setFact("time", stamp.time)
     }
 
     // MARK: - Writing
 
     /// Adds the events not stored yet (the first copy of an id wins) and returns how many were new. All or nothing.
+    /// They are on disk in the ledger before the index commits. A crash in between leaves an index that does not match.
     @discardableResult
     public func append(_ newEvents: [UsageEvent]) throws -> Int {
         guard !newEvents.isEmpty else { return 0 }
-        let added = try write { _ in try insert(newEvents) }
+        let added = try write { db in
+            var added = 0
+            func add(_ write: (Data) throws -> Void) throws {
+                let encoder = AtomicJSON.encoder()
+                for var event in newEvents {
+                    // The ledger keeps whole seconds; the index must not know more than it.
+                    event.timestamp = Date(timeIntervalSince1970: event.timestamp.timeIntervalSince1970.rounded(.down))
+                    guard try !isReserved(event.id), try insert(event) else { continue }
+                    try autoreleasepool { try write(encoder.encode(event)) }
+                    added += 1
+                }
+            }
+            guard let journal else { try add { _ in }; return added }
+            guard let known = try storedStamp() else { throw LedgerJournal.Changed() }
+            let stamp = try journal.append(after: known, add)
+            if stamp != known { try store(stamp) }
+            return added
+        }
         if added > 0 { localRevision &+= 1 }
         return added
     }
@@ -180,48 +300,81 @@ public final class UsageLedger {
         } catch {
             names = [:]
             nameIds = [:]
-            writeFailed = true
+            writeError = error
             throw error
         }
     }
 
-    /// `append` without its own transaction.
-    func insert(_ newEvents: [UsageEvent]) throws -> Int {
-        let db = try writable()
-        var added = 0
-        for e in newEvents {
-            let t = e.tokens
-            added += try db.run("""
-                INSERT OR IGNORE INTO events(id, time, provider, account, project, projectName, model, kind, path, input,
-                    output, cacheRead, cacheWrite5m, cacheWrite1h, cacheWriteUnknown, cost, speed)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """, [e.id, e.timestamp.timeIntervalSince1970,
-                      try nameId(UsageEvent.canonicalProviderId(e.providerId)), try nameId(e.accountId),
-                      try nameId(e.projectId), try nameId(e.projectName), try nameId(e.modelId), try nameId(e.sourceKind),
-                      try nameId(e.sourcePath), t.input, t.output, t.cacheRead, t.cacheWrite5m, t.cacheWrite1h,
-                      t.cacheWriteUnknown, e.providerCostUSD, try nameId(e.speed)])
-        }
-        return added
+    /// Into the index only. False if the id is already there.
+    @discardableResult
+    private func insert(_ e: UsageEvent) throws -> Bool {
+        let t = e.tokens
+        return try writable().run("""
+            INSERT OR IGNORE INTO events(id, time, provider, account, project, projectName, model, kind, input,
+                output, cacheRead, cacheWrite5m, cacheWrite1h, cacheWriteUnknown, cost, speed)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, [e.id, e.timestamp.timeIntervalSince1970,
+                  try nameId(UsageEvent.canonicalProviderId(e.providerId)), try nameId(e.accountId),
+                  try nameId(e.projectId), try nameId(e.projectName), try nameId(e.modelId), try nameId(e.sourceKind),
+                  t.input, t.output, t.cacheRead, t.cacheWrite5m, t.cacheWrite1h,
+                  t.cacheWriteUnknown, e.providerCostUSD, try nameId(e.speed)]) > 0
     }
 
-    /// Deletes events older than the retention period and, once a day, the names (projects, paths) no event uses.
+    /// The id of a ledger line this version cannot read: another version may, so it must not be there twice.
+    /// Only for new events. If a readable line with that id is in the ledger anyway, `fill` counts it.
+    private func isReserved(_ id: String) throws -> Bool {
+        var found = false
+        try db?.each("SELECT 1 FROM unreadable WHERE id = ?", [id]) { _ in found = true; return false }
+        return found
+    }
+
+    /// Removes events older than the retention period: from the index at once, from the ledger at most once a day,
+    /// because that rewrites the whole file. An index made again in between has them until the next refresh; pages
+    /// only ask for the retained period. The names (projects, paths) no event uses go once a day too.
     public func deleteExpired(retentionDays: Int, now: Date = Date()) throws {
-        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now).timeIntervalSince1970
-        let cleanNames = abs(now.timeIntervalSince(lastNameCleanup)) > 86400
+        let cutoff = Self.retentionCutoff(retentionDays: retentionDays, now: now)
+        let housekeeping = abs(now.timeIntervalSince(lastHousekeeping)) > 86400
         let deleted = try write { db in
-            let deleted = try db.run("DELETE FROM events WHERE time < ?", [cutoff])
-            if cleanNames {
-                let used = ["provider", "account", "project", "projectName", "model", "kind", "path", "speed"]
+            let deleted = try db.run("DELETE FROM events WHERE time < ?", [cutoff.timeIntervalSince1970])
+            if deleted > 0 { try setFact("expired", 1) }
+            if housekeeping {
+                let used = ["provider", "account", "project", "projectName", "model", "kind", "speed"]
                     .map { "SELECT \($0) FROM events WHERE \($0) IS NOT NULL" }.joined(separator: " UNION ")
                 try db.run("DELETE FROM names WHERE id NOT IN (\(used))")
             }
             return deleted
         }
-        if cleanNames {
-            lastNameCleanup = now
-            names = [:]
-        }
         if deleted > 0 { localRevision &+= 1 }
+        guard housekeeping else { return }
+        lastHousekeeping = now
+        names = [:]
+        try removeExpiredLines(cutoff: cutoff, now: now)
+    }
+
+    private func removeExpiredLines(cutoff: Date, now: Date) throws {
+        guard let journal, try fact("expired") == 1,
+              try abs(Int(now.timeIntervalSince1970) - (fact("rewritten") ?? 0)) > 86400 else { return }
+        struct Line: Decodable { let timestamp: String }
+        try write { db in
+            guard let known = try storedStamp() else { throw LedgerJournal.Changed() }
+            let decoder = JSONDecoder()
+            var kept = 0, hasEvent = false
+            // A line without a time that is certain stays.
+            let stamp = try journal.rewrite(from: known, keep: { line in
+                if let text = try? decoder.decode(Line.self, from: line).timestamp,
+                   let time = ISO8601.parse(text, strict: true), time < cutoff { return false }
+                kept += 1
+                if !hasEvent { hasEvent = (try? Self.decoder.decode(UsageEvent.self, from: line)) != nil }
+                return true
+            }, isUsable: { hasEvent || kept == 0 })   // with only unreadable lines it would be refused (see `fill`)
+            guard stamp != known else { return }
+            try store(stamp)
+            try fill(db, from: journal)   // so it cannot differ from an index made anew; the scan marks stay
+            try setFact("expired", 0)
+            try setFact("rewritten", Int(now.timeIntervalSince1970))
+        }
+        localRevision &+= 1
+        try db?.execute("PRAGMA wal_checkpoint(TRUNCATE)")   // as in `rebuild`
     }
 
     private func writable() throws -> SQLiteDB {
@@ -277,33 +430,7 @@ public final class UsageLedger {
         try text.map { try JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
     }
 
-    // MARK: - Limits
-
-    /// The state of each provider as `LimitEngine` encodes it.
-    func storedLimits() throws -> [String: String] {
-        var limits: [String: String] = [:]
-        if let loadError { throw loadError }
-        try db?.each("SELECT provider, state FROM limits") { row in
-            limits[row.string(0) ?? ""] = row.string(1) ?? ""
-            return true
-        }
-        return limits
-    }
-
-    /// Stores these providers' limits in one transaction with what `also` stores.
-    func saveLimits(_ limits: [String: String], also: () throws -> Void = {}) throws {
-        guard !limits.isEmpty else { return try also() }
-        try write { db in
-            for (provider, state) in limits { try db.run("INSERT OR REPLACE INTO limits VALUES(?,?)", [provider, state]) }
-            try also()
-        }
-    }
-
-    /// Old ledger lines of this provider that could not be read. OpenCode accounting treats them as evidence of past use.
-    func noteUnreadableLine(providerId: String) throws {
-        try writable().run("INSERT OR IGNORE INTO unreadable VALUES(?)", [UsageEvent.canonicalProviderId(providerId)])
-    }
-
+    /// OpenCode accounting treats ledger lines that cannot be read as evidence of past use.
     public func hasUnreadableLines(providerId: String) -> Bool {
         var found = false
         read("SELECT 1 FROM unreadable WHERE provider = ?", [providerId]) { _ in found = true; return false }
@@ -357,7 +484,7 @@ public final class UsageLedger {
         return text
     }
 
-    /// `sourcePath` is stored but not loaded: nothing reads it back, and it is the only long, many-valued text.
+    /// `sourcePath` is only in the ledger: nothing reads it back, and it is the only long, many-valued text.
     private static let columns = """
         id, time, provider, account, project, projectName, model, kind, input, output, cacheRead, cacheWrite5m, \
         cacheWrite1h, cacheWriteUnknown, cost, speed
@@ -376,7 +503,7 @@ public final class UsageLedger {
 
     public func containsEvent(id: String) -> Bool {
         var found = false
-        read("SELECT 1 FROM events WHERE id = ?", [id]) { _ in found = true; return false }
+        read("SELECT 1 FROM events WHERE id = ?1 UNION ALL SELECT 1 FROM unreadable WHERE id = ?1", [id]) { _ in found = true; return false }
         return found
     }
 

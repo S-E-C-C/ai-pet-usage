@@ -76,7 +76,7 @@ final class CoordinatorIntegrationTests: XCTestCase {
         let missingClaudeRoot = dataDir.appendingPathComponent("missing-claude-root")
         try? FileManager.default.removeItem(at: missingClaudeRoot)
 
-        let ledger = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
+        let ledger = UsageLedger(fileURL: ledgerFile(dataDir))
         let unavailableEvent = UsageEvent(
             id: "cc:preseed-unavailable",
             providerId: "claude-code",
@@ -109,7 +109,7 @@ final class CoordinatorIntegrationTests: XCTestCase {
         let expectation = DispatchSemaphore(value: 0)
         Task {
             let outcome = await coordinator.refresh()
-            let reloaded = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
+            let reloaded = UsageLedger(fileURL: ledgerFile(dataDir))
 
             XCTAssertTrue(reloaded.allEvents.contains { $0.id == unavailableEvent.id },
                           "unavailable provider history must survive a refresh")

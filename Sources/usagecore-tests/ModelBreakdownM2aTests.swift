@@ -57,7 +57,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
     // M10 — the pricing-settings feed never manufactures a pseudo-model "unknown" for nil-model events.
     func testM2a_UnattributedNotListedAsPseudoModelInPricingSettings() {
         let dir = m2aTempDir()
-        let ledgerURL = dir.appendingPathComponent("usage.sqlite")
+        let ledgerURL = ledgerFile(dir)
         _ = UsageLedger(fileURL: ledgerURL).add([
             UsageEvent(id: "u", providerId: "codex", modelId: nil, timestamp: date("2026-07-25T02:00:00Z"),
                        tokens: TokenBreakdown(input: 100), sourceKind: "codex-rollout"),

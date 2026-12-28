@@ -92,6 +92,16 @@ public final class LimitEngine {
         /// session 檔以新路徑被重掃重放)不得復活已凍結的 5h 槽。舊 state 檔解碼為 nil。
         var codexFiveHourAbsentSince: Date? = nil
 
+        /// Early versions could store a weekly window as the five-hour one.
+        mutating func dropWindowsOfWrongLength(codex: Bool) {
+            if let window = primary, window.windowMinutes != 300 {
+                primary = nil
+                // Older five-hour readings still in the logs must not fill the slot again.
+                if codex { codexFiveHourAbsentSince = max(codexFiveHourAbsentSince ?? .distantPast, window.observedAt) }
+            }
+            if let window = secondary, window.windowMinutes != 10080 { secondary = nil }
+        }
+
         /// Their resets are not announced any more.
         mutating func markEndedWindowsHandled(now: Date) {
             if let end = primary?.resetsAt, end < now { primary?.expiryHandled = true }
@@ -100,8 +110,12 @@ public final class LimitEngine {
     }
 
     private var store: [String: PersistedProvider]
-    /// Keeps the limits, one row per provider, next to the scan marks they were read with.
-    private let ledger: UsageLedger
+    /// `limits-state.json`, or nil = in memory (tests).
+    private let fileURL: URL?
+    private let durabilityOps: DurabilityOps
+    /// The state of the file that is certainly on disk. In any other state (another process wrote it, or a save failed
+    /// halfway) a power cut could bring older limits back, so `save` makes sure of it first.
+    private var durable = LedgerJournal.Stamp.missing
     func hasState(providerId: String) -> Bool { store[providerId] != nil }
     /// Set when the stored limits cannot be read; nothing is written while it is set. `reload` retries.
     public private(set) var loadError: Error?
@@ -110,8 +124,12 @@ public final class LimitEngine {
     /// 絕不擋 watermark(derived 可由 durable ledger/limits 重算)。每輪 refresh 起始清空一次。
     public private(set) var derivedSaveError: Error?
 
-    public init(ledger: UsageLedger) {
-        self.ledger = ledger
+    public convenience init(fileURL: URL?) { self.init(fileURL: fileURL, durabilityOps: .production) }
+
+    /// For tests: `durabilityOps` can make saving fail.
+    init(fileURL: URL?, durabilityOps: DurabilityOps) {
+        self.fileURL = fileURL
+        self.durabilityOps = durabilityOps
         store = [:]
         reload()
     }
@@ -125,48 +143,28 @@ public final class LimitEngine {
 
     /// Another process may have stored newer limits. If they cannot be read, the ones in memory stay.
     public func reload() {
+        guard let fileURL else { return }
         do {
-            store = try ledger.storedLimits().mapValues {
-                try AtomicJSON.decoder().decode(PersistedProvider.self, from: Data($0.utf8))
-            }
+            store = try AtomicJSON.readOrThrow([String: PersistedProvider].self, from: fileURL) ?? [:]
+            for id in store.keys { store[id]?.dropWindowsOfWrongLength(codex: id == "codex") }
             loadError = nil
         } catch {
             loadError = error
         }
     }
 
-    /// Stores the providers that differ from `old`, in one transaction with what `also` stores.
-    private func save(replacing old: [String: PersistedProvider], also: () throws -> Void = {}) throws {
+    private func save(replacing old: [String: PersistedProvider]) throws {
         if let loadError { throw loadError }
-        var changed: [String: String] = [:]
-        for (id, provider) in store where provider != old[id] {
-            changed[id] = String(decoding: try AtomicJSON.encoder().encode(provider), as: UTF8.self)
+        guard let fileURL else { return }
+        let file = LedgerJournal(url: fileURL, ops: durabilityOps)
+        if store != old {
+            try durabilityOps.replace(fileURL, with: AtomicJSON.encoder().encode(store))
+        } else if try file.stamp() != durable {
+            try file.confirmDurable()
+        } else {
+            return
         }
-        try ledger.saveLimits(changed, also: also)
-    }
-
-    /// What `limits-state.json` of earlier versions holds, for the import into the database. Readings that came from a
-    /// live check are in no log. A damaged file is skipped: the logs and the next check bring the limits back.
-    static func importable(from file: URL, now: Date = Date()) throws -> [String: String] {
-        guard !AtomicJSON.pathIsGenuinelyMissing(file.path) else { return [:] }
-        let data = try Data(contentsOf: file)
-        guard let old = try? AtomicJSON.decoder().decode([String: PersistedProvider].self, from: data) else { return [:] }
-        var result: [String: String] = [:]
-        for (id, var provider) in old {
-            // Early versions could store a weekly window as the five-hour one.
-            if let window = provider.primary, window.windowMinutes != 300 {
-                provider.primary = nil
-                // Older five-hour readings still in the logs must not fill the slot again.
-                if id == "codex" {
-                    provider.codexFiveHourAbsentSince = max(provider.codexFiveHourAbsentSince ?? .distantPast, window.observedAt)
-                }
-            }
-            if let window = provider.secondary, window.windowMinutes != 10080 { provider.secondary = nil }
-            guard provider != PersistedProvider() else { continue }
-            provider.markEndedWindowsHandled(now: now)
-            result[id] = String(decoding: try AtomicJSON.encoder().encode(provider), as: UTF8.self)
-        }
-        return result
+        durable = try file.stamp()
     }
 
     // MARK: - 讀值折疊
@@ -196,10 +194,8 @@ public final class LimitEngine {
     /// two-reading confirmation that protects an established value from blips.
     /// `isHistory`: the logs are read from the start. That is no news: nothing is announced, and windows that ended
     /// meanwhile are stored as handled.
-    /// `also`: stores the scan marks of the logs these readings come from. Both are stored or neither, so the marks can
-    /// never be ahead of the limits.
     public func ingest(readings: [RateLimitReading], settings: CoreSettings, firstContact: Bool = false,
-                       isHistory: Bool = false, now: Date? = nil, also: () throws -> Void = {}) -> IngestResult {
+                       isHistory: Bool = false, now: Date? = nil) -> IngestResult {
         var transitions: [LimitTransition] = []
         let sorted = readings.sorted { $0.observedAt < $1.observedAt }
         // #49: `.failed` restores the whole snapshot, so memory never holds what was not stored.
@@ -247,9 +243,11 @@ public final class LimitEngine {
             for id in Set(readings.map(\.providerId)) { store[id]?.markEndedWindowsHandled(now: effectiveNow) }
         }
         do {
-            try save(replacing: backup, also: also)
+            try save(replacing: backup)
             return store == backup ? .unchanged : .committed(transitions)
         } catch {
+            // Another provider's save may now replace the file by one without these readings. That is fine: they come
+            // again, because the caller keeps the scan marks (and Codex' live readings) after `.failed`.
             store = backup
             return .failed(error)
         }
@@ -300,9 +298,9 @@ public final class LimitEngine {
             }
             // Refresh-stamped re-read of the committed source line (only Grok sets sourceObservedAt: it re-reads
             // its billing tail with observedAt = refresh time): only the stamp would move, so stay inert — an
-            // idle refresh must not write to the database. Not while a candidate is pending (a later refresh must still confirm or cancel it), and
+            // idle refresh must not write to the file. Not while a candidate is pending (a later refresh must still confirm or cancel it), and
             // not without a source time (display age then falls back to observedAt). Times compare as stored:
-            // the database keeps whole seconds and is read again every refresh, while billing ts carry ms.
+            // the file keeps whole seconds and is read again every refresh, while billing ts carry ms.
             if !firstContact, stored?.pending == nil, current.pendingDecrease == nil,
                let source = reading.sourceObservedAt,
                Self.samePersistedInstant(source, current.sourceObservedAt),

@@ -1,7 +1,7 @@
 import Foundation
 @testable import UsageCore
 
-/// `UsageLedger` on `usage.sqlite`: nothing lost, nothing counted twice, whatever fails.
+/// `UsageLedger` on `ledger.jsonl`: nothing lost, nothing counted twice, whatever fails.
 final class LedgerStorageTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_790_000_000)
 
@@ -11,14 +11,17 @@ final class LedgerStorageTests: XCTestCase {
                    timestamp: start.addingTimeInterval(seconds), tokens: TokenBreakdown(input: input), sourceKind: "test")
     }
 
-    func testFieldsAndFractionalSecondsSurviveAppend() throws {
+    func testFieldsAndFractionalSecondsAreCutToWholeSecondsOnAppend() throws {
         let dir = makeTempDir()
         let full = UsageEvent(id: "a'\"é😀\n", providerId: "claude-code", accountId: "x", projectId: "/p", projectName: "p", modelId: "m",
                               timestamp: Date(timeIntervalSince1970: 1_790_000_000.123456), tokens: TokenBreakdown(input: 1, output: 2, cacheRead: 3, cacheWrite5m: 4, cacheWrite1h: 5, cacheWriteUnknown: 6),
                               sourceKind: "k", providerCostUSD: 1e-9, speed: "fast")
         let events = [full, event("bare", 1)]
         XCTAssertEqual(try openLedger(dir).append(events), 2)
-        XCTAssertEqual(openLedger(dir).allEvents, events)
+        var expected = events
+        expected[0].timestamp = Date(timeIntervalSince1970: 1_790_000_000)
+        XCTAssertEqual(try Data(contentsOf: ledgerFile(dir)), ledgerLines(expected))
+        XCTAssertEqual(openLedger(dir).allEvents, expected)
     }
 
     // (h)
@@ -102,7 +105,7 @@ final class LedgerStorageTests: XCTestCase {
 
     // (k)
     func testRetentionCutoffIsExact() throws {
-        let now = Date(timeIntervalSince1970: 1_790_000_000.75)
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
         let cutoff = UsageLedger.retentionCutoff(retentionDays: 92, now: now)
         let ledger = openLedger(makeTempDir())
         func at(_ id: String, _ offset: Double) -> UsageEvent {
@@ -115,6 +118,12 @@ final class LedgerStorageTests: XCTestCase {
         }
         XCTAssertEqual(ledger.newestRetainedEvent(retentionDays: 92, now: now)?.id, "after")
         XCTAssertEqual(try ledger.append([at("at", 0)]), 0)
+
+        // The ledger keeps whole seconds: an event in the second of the cutoff counts as its start.
+        let fraction = openLedger(makeTempDir())
+        fraction.add([at("same second", 0.8), at("next second", 1)])
+        try fraction.deleteExpired(retentionDays: 92, now: now.addingTimeInterval(0.75))
+        XCTAssertEqual(fraction.allEvents.map(\.id), ["next second"])
     }
 
     // Project names and paths go with the last event that used them; another instance's memory of them must not leak in.
@@ -228,7 +237,7 @@ final class LedgerStorageTests: XCTestCase {
         let dir = makeTempDir()
         let ledger = openLedger(dir)
         ledger.add([event("a")])
-        for name in ["usage.sqlite", "usage.sqlite-wal", "usage.sqlite-shm"] {
+        for name in [UsageLedger.indexName, UsageLedger.indexName + "-wal", UsageLedger.indexName + "-shm", "ledger.jsonl"] {
             let attributes = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent(name).path)
             XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600, name)
         }
@@ -236,7 +245,7 @@ final class LedgerStorageTests: XCTestCase {
     }
 
     // (p)
-    func testDatabaseOfANewerVersionIsRefusedAndUnchanged() throws {
+    func testDatabaseOfANewerVersionIsRebuiltFromLedger() throws {
         let dir = makeTempDir()
         do {
             let ledger = openLedger(dir)
@@ -245,21 +254,11 @@ final class LedgerStorageTests: XCTestCase {
         }
         // Not in WAL mode, so that even switching the mode would show as a change.
         do { try rawDatabase(dir).execute("PRAGMA user_version=2; PRAGMA journal_mode=DELETE") }
-        let file = dir.appendingPathComponent("usage.sqlite")
-        let before = try Data(contentsOf: file)
-        do {
-            let ledger = openLedger(dir)
-            XCTAssertNotNil(ledger.loadError)
-            XCTAssertThrows { try ledger.append([self.event("b")]) }
-            XCTAssertThrows { try ledger.deleteExpired(retentionDays: 0) }
-            XCTAssertThrows { _ = try ledger.scanState(providerId: "codex") }
-            XCTAssertEqual(ledger.allEvents.count, 0)
-            ledger.recover()
-            XCTAssertNotNil(ledger.loadError, "still refused")
-            let mock = MockAdapter("codex") { state in (AdapterRefreshResult(events: [self.event("c")]), state) }
-            XCTAssertTrue(refreshAndWait(UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]), adapters: [mock])).skipped)
-        }
-        XCTAssertTrue(try Data(contentsOf: file) == before)
+        let ledger = openLedger(dir)
+        XCTAssertNil(ledger.loadError)
+        XCTAssertEqual(ledger.allEvents.map(\.id), ["a"])
+        XCTAssertEqual(try ledger.append([event("b")]), 1)
+        XCTAssertEqual(openLedger(dir).allEvents.map(\.id), ["a", "b"])
     }
 
     // (q)
@@ -332,6 +331,7 @@ final class LedgerStorageTests: XCTestCase {
                                      sourceKind: "s", providerCostUSD: provider == "opencode" ? Double.random(in: 0.001...2, using: &random) : nil,
                                      speed: [nil, nil, "fast", "turbo"].randomElement(using: &random)!))
         }
+        events = events.map { var e = $0; e.timestamp = Date(timeIntervalSince1970: e.timestamp.timeIntervalSince1970.rounded(.down)); return e }
         let dir = makeTempDir()
         var rest = events[...]
         while !rest.isEmpty {

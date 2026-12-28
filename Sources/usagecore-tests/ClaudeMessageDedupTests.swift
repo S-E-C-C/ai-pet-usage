@@ -52,7 +52,7 @@ final class ClaudeMessageDedupTests: XCTestCase {
 
     func testHistoryIsKeptWhenALogIsGone() throws {
         let logs = try makeLogs(), dir = makeTempDir()
-        let ledger = dir.appendingPathComponent("usage.sqlite")
+        let ledger = ledgerFile(dir)
         func rows() -> [UsageEvent] { UsageLedger(fileURL: ledger).allEvents.sorted { $0.id < $1.id } }
         _ = refresh(dir, logs.root)
         let before = rows()
@@ -65,7 +65,7 @@ final class ClaudeMessageDedupTests: XCTestCase {
 
     func testMessageSplitAcrossTwoRefreshesCountsOnce() throws {
         let root = makeTempDir(), dir = makeTempDir()
-        let log = root.appendingPathComponent("a.jsonl"), ledger = dir.appendingPathComponent("usage.sqlite")
+        let log = root.appendingPathComponent("a.jsonl"), ledger = ledgerFile(dir)
         try Data(line("m1", uuid: "1", second: 0).utf8).write(to: log)
         _ = refresh(dir, root)
         let handle = try FileHandle(forWritingTo: log)

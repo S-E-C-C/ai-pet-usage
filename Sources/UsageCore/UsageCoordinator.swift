@@ -338,7 +338,7 @@ public actor UsageCoordinator {
             return .failed("another AI Pet Usage process holds the data lock")
         }
         defer { refreshLock.release() }
-        ledger.recover(refreshLockHeld: true)   // an import still to come would bring the old totals back
+        ledger.recover(refreshLockHeld: true)
         if let error = ledger.loadError { return .failed("the stored usage cannot be read: \(error)") }
 
         // 與正常路徑同一個 census(同一 authorizer / privacy boundary);
@@ -516,10 +516,10 @@ public actor UsageCoordinator {
         self.refreshLockTimeout = refreshLockTimeout
         try? AppPaths.ensureDirectory(dir)
         self.refreshLock = FileLock(url: dir.appendingPathComponent("refresh.lock"))
-        self.ledger = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
-        self.limits = LimitEngine(ledger: ledger)
+        self.ledger = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
+        self.limits = LimitEngine(fileURL: dir.appendingPathComponent("limits-state.json"))
         // #50:借 #64 的 DurabilityOps syscall contract,不抽共用 store。
-        self.anchorStore = CumulativeAnchorStore(fileURL: dir.appendingPathComponent(LegacyLedgerImport.anchors),
+        self.anchorStore = CumulativeAnchorStore(fileURL: dir.appendingPathComponent("cumulative-anchors.json"),
                                                  durabilityOps: anchorDurabilityOps)
         self.pricing = PricingRegistry.loadDefault(overridesURL: dir.appendingPathComponent("pricing-overrides.json"))
     }
@@ -776,16 +776,17 @@ public actor UsageCoordinator {
                         AntigravityQuotaStore.save(quota, dataDir: dataDir)
                     }
                     inserted += try ledger.append(retained(result.events))
-                    // Events first, then limits and scan marks together. A crash in between only means reading lines again;
-                    // stored ids make that harmless.
+                    // Events first, then limits, then scan marks. A crash in between only means reading lines again;
+                    // stored ids and the times of the readings make that harmless.
                     let firstContact = state.files.isEmpty && !limits.hasState(providerId: pid)
                     switch limits.ingest(readings: result.rateLimits, settings: settings, firstContact: firstContact,
-                                         isHistory: state.files.isEmpty && !newState.files.isEmpty, now: now,
-                                         also: { try ledger.saveScanState(newState, replacing: state, providerId: pid) }) {
+                                         isHistory: state.files.isEmpty && !newState.files.isEmpty, now: now) {
                     case .unchanged:
+                        try ledger.saveScanState(newState, replacing: state, providerId: pid)
                         refreshErrors[pid] = nil
                     case .committed(let t):
                         transitions += t
+                        try ledger.saveScanState(newState, replacing: state, providerId: pid)
                         refreshErrors[pid] = nil
                     case .failed(let err):
                         refreshQualityNotes.append("\(pid): limits could not be saved — the logs are read again at the next refresh")

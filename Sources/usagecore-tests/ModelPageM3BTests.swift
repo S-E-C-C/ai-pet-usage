@@ -18,7 +18,7 @@ private let m3bFixtureTotal = m2bFixtureEvents().reduce(0) { $0 + $1.tokens.tota
 /// read-only coordinator over an on-disk copy of the m2b fixture (same wiring as testM2b_ProjectionBuiltOncePerPage).
 private func m3bCoordinator(retentionDays: Int = 3650, events: [UsageEvent] = m2bFixtureEvents()) -> UsageCoordinator {
     let dir = m2bTempDir()
-    _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add(events)
+    _ = UsageLedger(fileURL: ledgerFile(dir)).add(events)
     var settings = CoreSettings(enabledProviders: ["codex", "grok-code", "claude-code", "opencode", "mock"])
     settings.retentionDays = retentionDays
     return UsageCoordinator(dataDir: dir, settings: settings, adapters: [])

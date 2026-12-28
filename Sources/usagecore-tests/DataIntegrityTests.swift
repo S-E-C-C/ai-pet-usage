@@ -13,7 +13,7 @@ final class DataIntegrityReadTests: XCTestCase {
     func testUnreadableLedgerIsPoisonedNotEmpty() throws {
         let dir = makeTempDir()
         let file = dir.appendingPathComponent("ledger.jsonl")
-        try legacyLedger([event("e1", "2026-01-15T10:00:00Z")]).write(to: file)
+        try ledgerLines([event("e1", "2026-01-15T10:00:00Z")]).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
         guard (try? Data(contentsOf: file)) == nil else { return }   // 環境允許擁有者讀取(如 root)→ 無法模擬,略過
@@ -64,16 +64,15 @@ final class DataIntegrityReadTests: XCTestCase {
     // acceptance #3: stored limits that cannot be read are not overwritten, and the refresh stops.
     func testUnreadableStoredLimitsAreNotOverwritten() throws {
         let dir = makeTempDir()
-        _ = openLedger(dir)
-        let database = try rawDatabase(dir)
-        try database.execute("INSERT INTO limits VALUES('codex', '{ not valid json')")
+        let file = limitsFile(dir)
+        try Data("{ not valid json".utf8).write(to: file)
         let limits = LimitEngine(dataDir: dir)
         XCTAssertNotNil(limits.loadError)
         let window = RateLimitWindowReading(usedPercent: 40, windowMinutes: 300, resetsAt: nil)
         guard case .failed = limits.ingest(readings: [RateLimitReading(providerId: "codex", observedAt: Date(), primary: window, secondary: nil)],
                                            settings: CoreSettings()) else { XCTAssertTrue(false, "must fail"); return }
-        XCTAssertEqual(try database.texts("SELECT state FROM limits"), ["{ not valid json"])
-        try database.execute("DELETE FROM limits")
+        XCTAssertEqual(try Data(contentsOf: file), Data("{ not valid json".utf8))
+        try FileManager.default.removeItem(at: file)
         limits.reload()
         XCTAssertNil(limits.loadError)
     }
@@ -187,13 +186,13 @@ final class DataIntegrityRefreshTests: XCTestCase {
     func testIdOfUnreadableLineCanBeStoredOnceWhenReadFromItsLog() throws {
         let dir = makeTempDir()
         let raw = #"{"id":"rr-x","providerId":"mock","timestamp":"not-an-iso-date","tokens":{"input":2,"output":0,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0},"sourceKind":"mock"}"#
-        try (legacyLedger([diEvent("rr-a")]) + Data((raw + "\n").utf8)).write(to: dir.appendingPathComponent("ledger.jsonl"))
+        try (ledgerLines([diEvent("rr-a")]) + Data((raw + "\n").utf8)).write(to: dir.appendingPathComponent("ledger.jsonl"))
         let ledger = openLedger(dir)
         XCTAssertEqual(ledger.allEvents.map(\.id), ["rr-a"], "the unreadable line is not counted")
         XCTAssertTrue(ledger.hasUnreadableLines(providerId: "mock"))
-        XCTAssertEqual(try ledger.append([diEvent("rr-x")]), 1)
         XCTAssertEqual(try ledger.append([diEvent("rr-x")]), 0)
-        XCTAssertEqual(ledger.totals(in: DateInterval(start: .distantPast, end: .distantFuture)).input, 200)
+        XCTAssertEqual(try ledger.append([diEvent("rr-x")]), 0)
+        XCTAssertEqual(ledger.totals(in: DateInterval(start: .distantPast, end: .distantFuture)).input, 100)
     }
 
     // Logs older than the retention period are read again after lost marks; their events must not stay.
@@ -241,7 +240,8 @@ final class DataIntegrityLedgerTests: XCTestCase {
             let coordinator = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["claude-code"]), adapters: [adapter])
             XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 1)
             XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 0)
-            XCTAssertEqual(try Data(contentsOf: file), Data(content.utf8))
+            XCTAssertTrue(try Data(contentsOf: file).starts(with: Data(content.utf8)))
+            XCTAssertEqual(openLedger(dir).allEvents.count, 1)
         }
     }
 

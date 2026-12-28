@@ -753,7 +753,7 @@ final class LedgerTests: XCTestCase {
 
     func testDedupeAndPersistence() {
         let dir = makeTempDir()
-        let file = dir.appendingPathComponent("usage.sqlite")
+        let file = ledgerFile(dir)
         let l1 = UsageLedger(fileURL: file)
         XCTAssertEqual(l1.add([event("a", "2026-01-15T10:00:00Z"), event("a", "2026-01-15T10:00:00Z"),
                                   event("b", "2026-01-15T09:00:00Z")]), 2)

@@ -71,7 +71,7 @@ final class OpenCode50GroundTruthTests: XCTestCase {
     }
 
     private func ledger(_ dir: URL) -> UsageLedger {
-        UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+        UsageLedger(fileURL: ledgerFile(dir))
     }
 
     private func ledgerInputTotal(_ dir: URL) -> Int {

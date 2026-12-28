@@ -159,7 +159,7 @@ Task {
         }
 
     case "reindex":
-        fputs("reindex: removed. Logs are read again automatically if usage.sqlite is lost; use `aipet status --refresh` to read new usage.\n", stderr)
+        fputs("reindex: removed. Logs are read again automatically if usage-index.sqlite is lost; use `aipet status --refresh` to read new usage.\n", stderr)
         exit(2)
 
     default:

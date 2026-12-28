@@ -99,10 +99,10 @@ final class ScanStateCacheTests: XCTestCase {
         #""primary":{"used_percent":\#(percent),"window_minutes":300,"resets_at":\#(Int(Date().timeIntervalSince1970) + seconds)},"secondary":null"#
     }
 
-    /// Marks ahead of the limits would hide readings until the next use; limits ahead of the marks are harmless, but the
-    /// two are one transaction, so neither can be stored alone.
-    func testLimitsAndMarksAreStoredTogether() throws {
-        for table in ["limits", "marks"] {
+    /// Marks ahead of the limits would hide readings until the next use, so limits are stored first. Limits ahead of the
+    /// marks are harmless: the same lines are read again and change nothing.
+    func testLimitsAreStoredBeforeMarks() throws {
+        for failing in ["limits", "marks"] {
             let dataDir = ramTempDir()
             defer { try? FileManager.default.removeItem(at: dataDir) }
             let (root, rollout) = try writeCodexFixture(input: 100)
@@ -115,62 +115,64 @@ final class ScanStateCacheTests: XCTestCase {
 
             try addCodexReading(rollout, input: 300, secondsAgo: 200, limits: fiveHour(100))
             let database = try rawDatabase(dataDir)
-            try database.execute("CREATE TRIGGER broken BEFORE INSERT ON \(table) BEGIN SELECT RAISE(ABORT, 'injected'); END")
+            if failing == "limits" { try failLimitWrites(dataDir) } else {
+                try database.execute("CREATE TRIGGER broken BEFORE INSERT ON marks BEGIN SELECT RAISE(ABORT, 'injected'); END")
+            }
             let failed = runRefresh(coordinator)
-            XCTAssertEqual(failed.insertedEvents, 1, table)
-            XCTAssertEqual(failed.transitions.count, 0, "\(table): nothing is announced that is not stored")
-            XCTAssertEqual(percent(failed), 20, table)
-            XCTAssertEqual(try ledger.scanState(providerId: "codex"), marks, table)
-            XCTAssertEqual(storedLimits(dataDir), limits, table)
+            XCTAssertEqual(failed.insertedEvents, 1, failing)
+            XCTAssertEqual(try ledger.scanState(providerId: "codex"), marks, failing)
+            XCTAssertEqual(percent(failed), failing == "limits" ? 20 : 100, failing)
+            XCTAssertEqual(storedLimits(dataDir) == limits, failing == "limits", failing)
+            XCTAssertEqual(failed.transitions.isEmpty, failing == "limits", "\(failing): announced only if stored")
+            XCTAssertNotNil(failed.dashboard.snapshots.first { $0.providerId == "codex" }?.errorMessage, failing)
 
-            try database.execute("DROP TRIGGER broken")
+            if failing == "limits" { try allowLimitWrites(dataDir) } else { try database.execute("DROP TRIGGER broken") }
             let repaired = runRefresh(coordinator)
-            XCTAssertEqual(percent(repaired), 100, table)
-            XCTAssertEqual(repaired.insertedEvents, 0, "\(table): nothing is counted twice")
-            XCTAssertGreaterThan(repaired.transitions.count, 0, "\(table): announced now")
-            XCTAssertEqual(runRefresh(coordinator).transitions.count, 0, "\(table): and only once")
+            XCTAssertEqual(percent(repaired), 100, failing)
+            XCTAssertEqual(repaired.insertedEvents, 0, "\(failing): nothing is counted twice")
+            XCTAssertEqual(repaired.transitions.isEmpty, failing == "marks", "\(failing): announced once")
+            XCTAssertTrue(try ledger.scanState(providerId: "codex") != marks, failing)
+            XCTAssertEqual(runRefresh(coordinator).transitions.count, 0, failing)
         }
     }
 
-    /// After an update, or if the database was lost: the limits come from the logs and old news is not announced again,
-    /// with or without a `limits-state.json` left by an earlier version.
+    /// When the logs are read from the start (first use, or the index was lost) the limits come from them and old news is
+    /// not announced again, with or without stored limits. Only a stored window that has just ended is news, once.
     func testFirstReadOfTheLogsRestoresLimitsQuietly() throws {
         for (label, readings, left, expected) in [
             ("crossed thresholds", [(20, 300.0, 7200), (100, 200, 7200)], nil, 100.0),
-            ("crossed thresholds, old file", [(20, 300, 7200), (100, 200, 7200)], (20, 300.0, 7200), 100),
+            ("crossed thresholds, stored", [(20, 300, 7200), (100, 200, 7200)], (20, 300.0, 7200), 100),
             ("one decrease at the end", [(60, 300, 7200), (45, 200, 7200)], nil, 45),
             ("a reset just now", [(60, 300, -60)], nil, 0),
-            ("a reset just now, old file", [(60, 300, -60)], (60, 300, -60), 0)] as [(String, [(Int, Double, Int)], (Int, Double, Int)?, Double)] {
+            ("a reset just now, stored", [(60, 300, -60)], (60, 300, -60), 0)] as [(String, [(Int, Double, Int)], (Int, Double, Int)?, Double)] {
             let dataDir = ramTempDir()
             defer { try? FileManager.default.removeItem(at: dataDir) }
             let (root, rollout) = try writeCodexFixture(input: 100)
             defer { try? FileManager.default.removeItem(at: root) }
             let limitsFile = dataDir.appendingPathComponent("limits-state.json")
-            var old: Data?
             if let left {
                 let window = LimitEngine.PersistedWindow(percent: Double(left.0), resetsAt: Date().addingTimeInterval(Double(left.2)),
                                                          observedAt: Date().addingTimeInterval(-left.1), windowMinutes: 300,
                                                          corrected: false, expiryHandled: false, history: [])
                 try AtomicJSON.write(["codex": LimitEngine.PersistedProvider(primary: window)], to: limitsFile)
-                old = try Data(contentsOf: limitsFile)
             }
             for (i, reading) in readings.enumerated() {
                 try addCodexReading(rollout, input: 200 + i, secondsAgo: reading.1, limits: fiveHour(reading.0, resetsIn: reading.2))
             }
             for round in 1...2 {
                 if round == 2 {
-                    for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: dataDir.appendingPathComponent("usage.sqlite" + suffix)) }
+                    for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: dataDir.appendingPathComponent(UsageLedger.indexName + suffix)) }
                 }
                 let coordinator = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(enabledProviders: ["codex"]), adapters: [CodexAdapter(roots: [root])])
                 // Refreshing another provider first must not announce anything either.
-                XCTAssertEqual(runRefresh(coordinator, only: ["claude-code"]).transitions.count, 0, label)
+                XCTAssertEqual(runRefresh(coordinator, only: ["claude-code"]).transitions.count,
+                               label == "a reset just now, stored" && round == 1 ? 1 : 0, "\(label), round \(round)")
                 for _ in 1...2 {
                     let outcome = runRefresh(coordinator)
                     XCTAssertEqual(outcome.dashboard.limitStates.first?.fiveHour.usedPercent, expected, "\(label), round \(round)")
                     XCTAssertEqual(outcome.transitions.count, 0, "\(label), round \(round)")
                 }
             }
-            XCTAssertEqual(try? Data(contentsOf: limitsFile), old, "\(label): an older version can go on from its file")
         }
     }
 
@@ -250,7 +252,7 @@ final class RetentionObservabilityCharacterizationTests: XCTestCase {
         let dir = ramTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let now = ISO8601.parse("2026-09-02T00:00:00Z")!
-        let ledger = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+        let ledger = UsageLedger(fileURL: ledgerFile(dir))
         let old = ramEvent("old", "claude-code", at: now.addingTimeInterval(-100 * 86400), input: 100)
         let edge = ramEvent("edge", "claude-code", at: now.addingTimeInterval(-92 * 86400 + 3600), input: 20)
         let fresh = ramEvent("new", "claude-code", at: now.addingTimeInterval(-3600), input: 3)

@@ -28,7 +28,7 @@
 - 🧮 **本機帳本 + 額度引擎** —— 配額、重置視窗、token 消耗率,以及來自定價註冊表(每筆皆註明來源與日期)的各模型花費。
 - 📄 **離線 HTML 報表匯出** —— 一份可離線閱讀的本機快照,涵蓋 Today、Limits、Projects、定價假設與資料品質註記。
 - 🖥️ **macOS 桌面小工具** —— 小、中、大三種尺寸,顯示各供應商的 5 小時與週限額。週數值超過 30 分鐘未更新時(Claude、Antigravity、Cursor)會以淡色顯示,VoiceOver 會讀出資料時間(「as of 10h ago」),與選單列一致。簽署與安裝說明見 [`docs/macOS_WIDGET.md`](docs/macOS_WIDGET.md)。
-- 🪶 **輕量** —— 使用歷史存在磁碟上的小型資料庫,且只讀有變動的 log,因此即使有數個月的歷史,閒置時記憶體仍約 20 MB。
+- 🪶 **輕量** —— 使用歷史存在磁碟上的 `ledger.jsonl`,且只讀有變動的 log,因此記憶體用量不會隨歷史增加:啟動後約 20 MB,連續執行數天後低於 40 MB。
 - 👀 **即時更新與排程匯出** —— FSEvents 檔案監看讓資料保持新鮮;報表匯出可依排程執行。
 - 🎨 **外觀** —— Settings → General:System / Light / Dark、字型樣式(System、Rounded、Serif、Monospaced)與文字大小、儀表板文字顏色(System、High contrast,或自訂主/次文字顏色),以及選單列徽章選項 —— 標籤樣式(短代碼、短名稱或全名)、文字顏色(跟隨選單列、淺色、深色或自訂),並可為各供應商自訂徽章標籤。
 - ⌨️ **無頭 `aipet` CLI** —— 從終端機取得狀態與報表。
@@ -125,9 +125,9 @@ open "dist/AI Pet Usage.app"
 
 app 與 `aipet` CLI 共用 `~/Library/Application Support/AIPetUsage/`。這在設計上是安全的:
 
-- CLI 的 `status`/`report` **預設唯讀** —— 直接呈現磁碟上既有的帳本與額度狀態(加 `--refresh` 才重新掃描 provider 記錄)。只有第一次執行會寫入:建立 `usage.sqlite`,從舊版更新時並把舊帳本轉入其中。沒有寫入權限時仍會顯示已儲存的數字。
+- CLI 的 `status`/`report` **預設唯讀** —— 直接呈現磁碟上既有的帳本與額度狀態(加 `--refresh` 才重新掃描 provider 記錄)。不加 `--refresh` 時,只有索引不存在或與帳本不一致才會寫入,而且只建立索引;絕不會寫入 `ledger.jsonl`。沒有寫入權限時仍會顯示已儲存的數字。
 - 每個寫入階段(app 刷新、CLI `--refresh`)都會取得一把獨占的跨行程檔案鎖(`refresh.lock`,以 flock 實作)。無法在 60 秒內取得鎖的行程會略過寫入,在資料品質註記回報「refresh skipped」,並提供快取資料。
-- 使用量事件存在單一 SQLite 檔(`usage.sqlite`),刷新寫入時 app 仍可讀取。事件 ID 以內容為準恆定,同一份 log 讀兩次也不會重複計數。
+- 使用量事件存在 `ledger.jsonl`。`usage-index.sqlite` 是供查詢的副本,隨時可以刪除;刪除後會從 `ledger.jsonl` 再建立,並從頭把 log 讀一次。事件 ID 以內容為準恆定,同一份 log 讀兩次也不會重複計數。
 
 ## 🧭 產品方向
 

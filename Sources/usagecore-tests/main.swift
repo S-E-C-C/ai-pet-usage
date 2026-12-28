@@ -474,7 +474,7 @@ runSuite("CompactionLockTests", [
 let scanStateCache = ScanStateCacheTests()
 runSuite("ScanStateCacheTests", [
     ("testIdleRefreshSkipsScanStateRewrite", scanStateCache.testIdleRefreshSkipsScanStateRewrite),
-    ("testLimitsAndMarksAreStoredTogether", scanStateCache.testLimitsAndMarksAreStoredTogether),
+    ("testLimitsAreStoredBeforeMarks", scanStateCache.testLimitsAreStoredBeforeMarks),
     ("testFirstReadOfTheLogsRestoresLimitsQuietly", scanStateCache.testFirstReadOfTheLogsRestoresLimitsQuietly),
     ("testPagesShowUsageAndLimitsOfTheSameRefresh", scanStateCache.testPagesShowUsageAndLimitsOfTheSameRefresh),
     ("testCrossProcessScanStateChangeObservedAndPreserved",
@@ -759,7 +759,6 @@ let oc50acc = OpenCode50AcceptanceTests()
 runSuite("OpenCode50AcceptanceTests", [
     ("testRebaselineNeedsAnImportedLedger", oc50acc.testRebaselineNeedsAnImportedLedger),
     ("testFailedReadIsNotTakenAsNoEarlierUse", oc50acc.testFailedReadIsNotTakenAsNoEarlierUse),
-    ("testUsageCountedByAnOlderVersionIsNeitherLostNorDoubled", oc50acc.testUsageCountedByAnOlderVersionIsNeitherLostNorDoubled),
     ("testFirstContactEstablishesZeroDeltaAndDoesNotBackfill", oc50acc.testFirstContactEstablishesZeroDeltaAndDoesNotBackfill),
     ("testA1A3SourceRowGoneRecoveryReplaysExactPreparedEvent", oc50acc.testA1A3SourceRowGoneRecoveryReplaysExactPreparedEvent),
     ("testA2LedgerAlreadyHasEventFinalizesWithoutDuplicate", oc50acc.testA2LedgerAlreadyHasEventFinalizesWithoutDuplicate),
@@ -1226,11 +1225,11 @@ runSuite("LedgerImportTests", [
     ("testLinesAcrossTheReadChunk", ledgerImport.testLinesAcrossTheReadChunk),
     ("testProviderOfUnreadableLinesIsRemembered", ledgerImport.testProviderOfUnreadableLinesIsRemembered),
     ("testGarbageFileIsRefusedAndImportedOnceRepaired", ledgerImport.testGarbageFileIsRefusedAndImportedOnceRepaired),
+    ("testDamagedLimitsStateIsLoadErrorAndPreserved", ledgerImport.testDamagedLimitsStateIsLoadErrorAndPreserved),
     ("testOldMarksNeverHideMissingEvents", ledgerImport.testOldMarksNeverHideMissingEvents),
-    ("testSourceFilesStayAsTheyAreAndAreReadOnce", ledgerImport.testSourceFilesStayAsTheyAreAndAreReadOnce),
+    ("testLedgerChangesAreFollowedAndMarksResetWhenTheIndexIsLost", ledgerImport.testLedgerChangesAreFollowedAndMarksResetWhenTheIndexIsLost),
     ("testFreshInstallWithoutOldFiles", ledgerImport.testFreshInstallWithoutOldFiles),
-    ("testLimitsOfEarlierVersionsAreImportedOnce", ledgerImport.testLimitsOfEarlierVersionsAreImportedOnce),
-    ("testCopiedOpenCodeTotalsAreOnDiskBeforeTheImportCommits", ledgerImport.testCopiedOpenCodeTotalsAreOnDiskBeforeTheImportCommits),
+    ("testLimitsOfEarlierVersionsAreCorrectedOnLoad", ledgerImport.testLimitsOfEarlierVersionsAreCorrectedOnLoad),
     ("testImportDoesNotKeepTheOldFileInMemory", ledgerImport.testImportDoesNotKeepTheOldFileInMemory),
     ("testAgyBecomesAntigravity", ledgerImport.testAgyBecomesAntigravity),
     ("testProviderAndProjectSurviveChangesOfWriteAccess", ledgerImport.testProviderAndProjectSurviveChangesOfWriteAccess),
@@ -1240,10 +1239,37 @@ runSuite("LedgerImportTests", [
     ("testFailureInTheMiddleOfTheImportLeavesNothing", ledgerImport.testFailureInTheMiddleOfTheImportLeavesNothing),
 ])
 
+let ledgerJournal = LedgerJournalTests()
+runSuite("LedgerJournalTests", [
+    ("testAppendSyncFileFailure", ledgerJournal.testAppendSyncFileFailure),
+    ("testAppendSyncDirectoryFailureOnCreate", ledgerJournal.testAppendSyncDirectoryFailureOnCreate),
+    ("testCrashBetweenLedgerWriteAndIndexCommit", ledgerJournal.testCrashBetweenLedgerWriteAndIndexCommit),
+    ("testAppendAfterCutOffLastLine", ledgerJournal.testAppendAfterCutOffLastLine),
+    ("testCorruptOrMissingIndexRebuildsFromLedger", ledgerJournal.testCorruptOrMissingIndexRebuildsFromLedger),
+    ("testLedgerReplacedWithSameSizeContents", ledgerJournal.testLedgerReplacedWithSameSizeContents),
+    ("testLedgerDeletedWhileIndexHasEvents", ledgerJournal.testLedgerDeletedWhileIndexHasEvents),
+    ("testDeleteExpiredBytePreservingAndDailyThrottle", ledgerJournal.testDeleteExpiredBytePreservingAndDailyThrottle),
+    ("testDeleteExpiredRenameFailure", ledgerJournal.testDeleteExpiredRenameFailure),
+    ("testUndecodableLineReservesId", ledgerJournal.testUndecodableLineReservesId),
+    ("testTwoInstancesAlternatingAppends", ledgerJournal.testTwoInstancesAlternatingAppends),
+    ("testRebuiltIndexEqualsIncrementalIndex", ledgerJournal.testRebuiltIndexEqualsIncrementalIndex),
+    ("testCleaningUpNeverLeavesALedgerThatIsRefused", ledgerJournal.testCleaningUpNeverLeavesALedgerThatIsRefused),
+    ("testMemoryStaysLowWhileTheIndexIsMade", ledgerJournal.testMemoryStaysLowWhileTheIndexIsMade),
+    ("testIndexReplacedByAnotherProcess", ledgerJournal.testIndexReplacedByAnotherProcess),
+    ("testLimitsLeftUnconfirmedByAnotherProcessAreConfirmed", ledgerJournal.testLimitsLeftUnconfirmedByAnotherProcessAreConfirmed),
+    ("testReservedIdsGiveTheSameUsageAfterARebuild", ledgerJournal.testReservedIdsGiveTheSameUsageAfterARebuild),
+    ("testReservedIdsGoWithTheirExpiredLines", ledgerJournal.testReservedIdsGoWithTheirExpiredLines),
+    ("testReservedIdsStayIfTheLedgerIsNotCleaned", ledgerJournal.testReservedIdsStayIfTheLedgerIsNotCleaned),
+    ("testCleanedIndexEqualsOneMadeAnew", ledgerJournal.testCleanedIndexEqualsOneMadeAnew),
+    ("testLimitsAfterAFailedSaveComeBackWithTheNextReading", ledgerJournal.testLimitsAfterAFailedSaveComeBackWithTheNextReading),
+    ("testExpiredUsageIsNotShownAfterARebuild", ledgerJournal.testExpiredUsageIsNotShownAfterARebuild),
+    ("testIndexWithoutWritePermissionIsMadeAgain", ledgerJournal.testIndexWithoutWritePermissionIsMadeAgain),
+])
+
 let ledgerStorage = LedgerStorageTests()
 runSuite("LedgerStorageTests", [
     ("testAPageShowsOneStateOfTheDatabase", ledgerStorage.testAPageShowsOneStateOfTheDatabase),
-    ("testFieldsAndFractionalSecondsSurviveAppend", ledgerStorage.testFieldsAndFractionalSecondsSurviveAppend),
+    ("testFieldsAndFractionalSecondsAreCutToWholeSecondsOnAppend", ledgerStorage.testFieldsAndFractionalSecondsAreCutToWholeSecondsOnAppend),
     ("testFailedAppendStoresNothingAndNamesStayRight", ledgerStorage.testFailedAppendStoresNothingAndNamesStayRight),
     ("testAppendWaitsForAnotherWriter", ledgerStorage.testAppendWaitsForAnotherWriter),
     ("testAnIdIsStoredOnceWithinABatchAndAcrossInstances", ledgerStorage.testAnIdIsStoredOnceWithinABatchAndAcrossInstances),
@@ -1255,7 +1281,7 @@ runSuite("LedgerStorageTests", [
     ("testRevision", ledgerStorage.testRevision),
     ("testQueriesAndWritesInsideAWalk", ledgerStorage.testQueriesAndWritesInsideAWalk),
     ("testDatabaseFilesAreReadableByTheUserOnly", ledgerStorage.testDatabaseFilesAreReadableByTheUserOnly),
-    ("testDatabaseOfANewerVersionIsRefusedAndUnchanged", ledgerStorage.testDatabaseOfANewerVersionIsRefusedAndUnchanged),
+    ("testDatabaseOfANewerVersionIsRebuiltFromLedger", ledgerStorage.testDatabaseOfANewerVersionIsRebuiltFromLedger),
     ("testMarks", ledgerStorage.testMarks),
     ("testAggregationsMatchAPlainComputation", ledgerStorage.testAggregationsMatchAPlainComputation),
 ])
@@ -1268,7 +1294,7 @@ runSuite("RefreshIntegrityTests", [
     ("testChangedLogsGiveTheTotalsOfReadingThemFromScratch", refreshIntegrity.testChangedLogsGiveTheTotalsOfReadingThemFromScratch),
     ("testGrownAndTruncatedRunningTotals", refreshIntegrity.testGrownAndTruncatedRunningTotals),
     ("testMarksUnderTheOldSpellingOfALinkedFolder", refreshIntegrity.testMarksUnderTheOldSpellingOfALinkedFolder),
-    ("testRefreshIsSkippedWhileTheDatabaseIsUnusableAndRecovers", refreshIntegrity.testRefreshIsSkippedWhileTheDatabaseIsUnusableAndRecovers),
+    ("testRefreshIsSkippedWhileTheIndexCannotBeMadeAndRecovers", refreshIntegrity.testRefreshIsSkippedWhileTheIndexCannotBeMadeAndRecovers),
     ("testStoredUsageIsShownWithoutWriteAccess", refreshIntegrity.testStoredUsageIsShownWithoutWriteAccess),
     ("testPendingJournalWithoutWriteAccessIsNotIgnored", refreshIntegrity.testPendingJournalWithoutWriteAccessIsNotIgnored),
     ("testDamageWhileRunningIsNoticedAndNothingIsLost", refreshIntegrity.testDamageWhileRunningIsNoticedAndNothingIsLost),

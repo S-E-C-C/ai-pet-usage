@@ -167,7 +167,7 @@ final class ProjectModelBreakdownM2bTests: XCTestCase {
     // coordinator/page lookups. Seam = coordinator projectPage-lookup invocation counter (r3-D). M-HOVERSCAN flips.
     func testM2b_ProjectionBuiltOncePerPage_NotPerHover() {
         let dir = m2bTempDir()
-        let ledgerURL = dir.appendingPathComponent("usage.sqlite")
+        let ledgerURL = ledgerFile(dir)
         _ = UsageLedger(fileURL: ledgerURL).add(m2bFixtureEvents())
         var settings = CoreSettings(enabledProviders: ["codex", "grok-code", "claude-code", "opencode"])
         settings.retentionDays = 3650   // 固定歷史日期 fixture:不讓 retention clamp 掉 2026-07 事件(同既有 projectPage 測試)

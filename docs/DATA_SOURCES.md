@@ -281,20 +281,21 @@ Most app-owned data lives in `~/Library/Application Support/AIPetUsage/`:
 
 | file | content |
 |---|---|
-| `usage.sqlite` (+ `-wal`, `-shm`) | normalized usage events (92-day retention); for each log file, how far it has been read plus parse context; and the folded rate-limit windows with plan/tier labels |
+| `usage-index.sqlite` (+ `-wal`, `-shm`) | disposable copy for queries (mode 0600): token counts, model IDs, project paths and names, and times — except the source log path of each event — plus for each log file its path, how far it was read and parse context. Delete it at any time and it is made again from `ledger.jsonl`; the logs are read once from the start |
 | `pricing-overrides.json` | user model-price overrides (highest precedence) |
 | `settings.json` | app settings (`core` section is shared with the CLI) |
 | `refresh.lock` | flock file serializing app↔CLI write phases |
-| `opencode-anchors.json` | how much of OpenCode's running totals is already counted, and an event that is just being stored (`cumulative-anchors.json` is the copy an earlier version used) |
-| `ledger.jsonl`, `scan-state.json`, `limits-state.json` | left from earlier versions: the ledger and the limits are imported into `usage.sqlite` once and the logs are then read once from the start; none of these files is changed. Keep them to go back to an older version, or delete them |
-| `pet-state.json`, `claude-statusline.json`, `claude-statusline-hook.sh` | left from earlier versions, no longer read. Delete them once your `statusLine` setting no longer points to the script |
+| `cumulative-anchors.json` | OpenCode totals (mode 0600) and, until the next successful refresh, possibly one event per changed session |
+| `ledger.jsonl` | plain text (mode 0600): token counts, model IDs, project paths and names, source log paths and times. Events older than the retention period leave the numbers at the next refresh; their lines leave `ledger.jsonl` when the file is next rewritten, at most once a day |
+| `limits-state.json` | plain text (mode 0600): limit percentages, reset times and the plan label |
+| `scan-state.json`, `pet-state.json`, `claude-statusline.json`, `claude-statusline-hook.sh` | left from earlier versions, no longer read. Delete them once your `statusLine` setting no longer points to the script |
 
 **Local paths persist on disk (but are redacted in what you share).** A ledger event's `projectId` is the
 source's project identifier — when the source provides a local cwd, that is a **local path** — and each
-event also records its `sourcePath` (the log file it was read from). The scan marks are keyed by the
-**full log-file paths** and may hold parse context such as the last `cwd`. These are used
+event also records its `sourcePath` (the log file it was read from). The scan marks in `usage-index.sqlite` are keyed by the
+**full log-file paths** and may hold parse context such as the last `cwd`. The index holds the same event fields as `ledger.jsonl` except each event's source log path. These are used
 only for stable grouping / incremental resume. The UI and HTML reports display only **redacted project
-names** (basename), never the full path — but the raw `usage.sqlite` (and an old `ledger.jsonl` / `scan-state.json`) on disk do contain
+names** (basename), never the full path — but `ledger.jsonl`, `usage-index.sqlite` and `cumulative-anchors.json` on disk do contain
 paths, so **sharing those files is not as safe as sharing an HTML report.**
 
 **Not all state is in that folder.** Update-check preferences (auto-check toggle, last-check time, skipped

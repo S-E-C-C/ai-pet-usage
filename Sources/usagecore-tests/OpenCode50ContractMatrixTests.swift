@@ -86,12 +86,12 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
     }
 
     private func ledger(_ dir: URL) -> UsageLedger {
-        UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+        UsageLedger(fileURL: ledgerFile(dir))
     }
     private func inputTotal(_ dir: URL) -> Int {
         ledger(dir).allEvents.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
-    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("opencode-anchors.json") }
+    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("cumulative-anchors.json") }
     private func authority(_ dir: URL) -> CumulativeAuthority? {
         AtomicJSON.read(CumulativeAuthority.self, from: authorityURL(dir))
     }

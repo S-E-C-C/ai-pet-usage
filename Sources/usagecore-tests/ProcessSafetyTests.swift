@@ -107,7 +107,7 @@ final class CompactionLockTests: XCTestCase {
         let old = UsageEvent(id: "old", providerId: "codex",
                              timestamp: Date().addingTimeInterval(-200 * 86400),
                              tokens: TokenBreakdown(input: 10), sourceKind: "test")
-        let seed = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
+        let seed = UsageLedger(fileURL: ledgerFile(dataDir))
         seed.add([old])
 
         // init(以及唯讀的 dashboard())不得改寫帳本檔
@@ -120,7 +120,7 @@ final class CompactionLockTests: XCTestCase {
 
             // refresh(持鎖)後,過期事件應被壓縮掉
             _ = await coordinator.refresh()
-            let reloaded = UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite"))
+            let reloaded = UsageLedger(fileURL: ledgerFile(dataDir))
             XCTAssertTrue(reloaded.allEvents.isEmpty, "保留期外的事件應在持鎖壓縮時移除")
             semaphore.signal()
         }

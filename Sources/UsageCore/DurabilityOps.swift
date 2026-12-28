@@ -28,4 +28,24 @@ struct DurabilityOps {
             return r
         }
     )
+
+    /// Replaces a small file. When this returns the new contents are on disk. If only the last step failed, they are
+    /// already visible but could be lost in a power cut.
+    func replace(_ file: URL, with data: Data) throws {
+        let new = file.appendingPathExtension("tmp")
+        let folder = file.deletingLastPathComponent()
+        try AppPaths.ensureDirectory(folder)
+        unlink(new.path)   // left by a crash
+        let fd = open(new.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else { throw LedgerJournal.lastError() }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            guard syncFile(fd) == 0, renameFile(new.path, file.path) == 0 else { throw LedgerJournal.lastError() }
+        } catch {
+            unlink(new.path)
+            throw error
+        }
+        guard syncDirectory(folder.path) == 0 else { throw LedgerJournal.lastError() }
+    }
 }

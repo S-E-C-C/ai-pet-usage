@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 @testable import UsageCore
 
-/// The one-time import of `ledger.jsonl` into `usage.sqlite`.
+/// Reading and following `ledger.jsonl` into the disposable query index.
 final class LedgerImportTests: XCTestCase {
     private func ledgerFile(_ dir: URL) -> URL { dir.appendingPathComponent("ledger.jsonl") }
     private func marksFile(_ dir: URL) -> URL { dir.appendingPathComponent("scan-state.json") }
@@ -26,7 +26,7 @@ final class LedgerImportTests: XCTestCase {
         let empty = UsageEvent(id: "empty", providerId: "codex", accountId: "", projectId: "", projectName: "", modelId: "",
                                timestamp: date("2026-10-01T10:20:32Z"), tokens: .zero, sourceKind: "", sourcePath: "",
                                providerCostUSD: 0, speed: "")
-        var data = legacyLedger([full, bare, empty])
+        var data = ledgerLines([full, bare, empty])
         data.append(Data(#"{"id":"frac","providerId":"codex","timestamp":"2026-10-01T10:20:33.125+08:00","tokens":{"input":7,"output":0,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0},"sourceKind":"k"}"#.utf8 + [0x0A]))
         try data.write(to: ledgerFile(dir))
         let ledger = openLedger(dir)
@@ -36,9 +36,8 @@ final class LedgerImportTests: XCTestCase {
         let expected = [frac, full, bare, empty].map { e -> UsageEvent in var e = e; e.sourcePath = nil; return e }
         XCTAssertEqual(ledger.allEvents, expected)
         XCTAssertEqual(openLedger(dir).allEvents, expected)
-        frac.sourcePath = nil
-        XCTAssertEqual(try rawDatabase(dir).texts("SELECT n.text FROM events e LEFT JOIN names n ON n.id = e.path ORDER BY e.seq"),
-                       ["/logs/ü/a.jsonl", nil, "", nil], "the source path is stored")
+        XCTAssertNil(ledger.allEvents.first(where: { $0.id == "frac" })?.sourcePath,
+                     "sourcePath is not loaded into the query index")
     }
 
     /// `id`s are one per line, so the expected result is simply the list.
@@ -53,7 +52,7 @@ final class LedgerImportTests: XCTestCase {
 
     // (b)
     func testOddLines() throws {
-        let line = { (id: String, s: Double) in legacyLedger([self.event(id, s)]) }
+        let line = { (id: String, s: Double) in ledgerLines([self.event(id, s)]) }
         try checkImport(line("a", 0) + line("b", 1) + line("c", 2).dropLast(20), ["a", "b"], "torn last line")
         try checkImport(line("a", 0) + line("b", 1).dropLast(), ["a", "b"], "complete last line without newline")
         try checkImport(Data("\n\n".utf8) + line("a", 0) + Data("\n".utf8) + line("b", 1) + Data("\n\n".utf8), ["a", "b"], "blank lines")
@@ -62,7 +61,7 @@ final class LedgerImportTests: XCTestCase {
         try checkImport(line("late", 9) + line("early", 0) + line("same1", 5) + line("same2", 5), ["early", "same1", "same2", "late"], "order")
 
         let dir = makeTempDir()
-        try (legacyLedger([event("dup", 0, input: 5), event("x", 1, input: 1), event("dup", 2, provider: "claude-code", input: 700)]))
+        try (ledgerLines([event("dup", 0, input: 5), event("x", 1, input: 1), event("dup", 2, provider: "claude-code", input: 700)]))
             .write(to: ledgerFile(dir))
         XCTAssertEqual(openLedger(dir).allEvents, [event("dup", 0, input: 5), event("x", 1, input: 1)], "the first copy wins")
     }
@@ -71,13 +70,13 @@ final class LedgerImportTests: XCTestCase {
     func testLinesAcrossTheReadChunk() throws {
         let chunk = 1 << 20
         func padded(_ id: String, _ s: Double, bytes: Int, fill: String = "x") -> Data {
-            let base = legacyLedger([event(id, s, project: "")]).count
+            let base = ledgerLines([event(id, s, project: "")]).count
             let count = (bytes - base) / fill.utf8.count
             let pad = String(repeating: fill, count: count) + String(repeating: "y", count: bytes - base - count * fill.utf8.count)
-            return legacyLedger([event(id, s, project: pad)])
+            return ledgerLines([event(id, s, project: pad)])
         }
         XCTAssertEqual(padded("a", 0, bytes: 5000, fill: "é").count, 5000, "helper")
-        let b = legacyLedger([event("b", 1)]), c = legacyLedger([event("c", 2)])
+        let b = ledgerLines([event("b", 1)]), c = ledgerLines([event("c", 2)])
         for size in [chunk - 1, chunk, chunk + 1, chunk - b.count / 2, chunk - b.count] {
             try checkImport(padded("a", 0, bytes: size) + b + c, ["a", "b", "c"], "first line of \(size) bytes")
         }
@@ -87,11 +86,11 @@ final class LedgerImportTests: XCTestCase {
         // The long value itself arrives unchanged, with characters cut by the chunk edge.
         let dir = makeTempDir()
         let long = event("long", 0, project: String(repeating: "é日😀", count: 200_000))
-        try legacyLedger([long]).write(to: ledgerFile(dir))
+        try ledgerLines([long]).write(to: ledgerFile(dir))
         XCTAssertTrue(openLedger(dir).allEvents == [long])
         // Many ordinary lines over several chunks.
         let many = (0..<12_000).map { event("e\($0)", Double($0), project: "/p/\($0 % 50)") }
-        let data = legacyLedger(many)
+        let data = ledgerLines(many)
         XCTAssertGreaterThan(data.count, 2 * chunk)
         try checkImport(data, many.map(\.id), "many lines")
     }
@@ -100,8 +99,10 @@ final class LedgerImportTests: XCTestCase {
     func testProviderOfUnreadableLinesIsRemembered() throws {
         let dir = makeTempDir()
         let bad = #"{"id":"x","providerId":"PROVIDER","timestamp":"yesterday","tokens":{"input":1},"sourceKind":"k"}"# + "\n"
-        try (legacyLedger([event("a")]) + Data(bad.replacingOccurrences(of: "PROVIDER", with: "opencode").utf8)
-            + Data(bad.replacingOccurrences(of: "PROVIDER", with: "agy").utf8)).write(to: ledgerFile(dir))
+        let secondBad = bad.replacingOccurrences(of: "PROVIDER", with: "agy")
+            .replacingOccurrences(of: #""id":"x""#, with: #""id":"y""#)
+        try (ledgerLines([event("a")]) + Data(bad.replacingOccurrences(of: "PROVIDER", with: "opencode").utf8)
+            + Data(secondBad.utf8)).write(to: ledgerFile(dir))
         for ledger in [openLedger(dir), openLedger(dir)] {
             XCTAssertTrue(ledger.hasUnreadableLines(providerId: "opencode"))
             XCTAssertTrue(ledger.hasUnreadableLines(providerId: "antigravity"))
@@ -121,7 +122,7 @@ final class LedgerImportTests: XCTestCase {
             XCTAssertEqual(ledger.allEvents.count, 0)
             XCTAssertEqual(try Data(contentsOf: ledgerFile(dir)), garbage)
         }
-        try legacyLedger([event("a"), event("b", 1)]).write(to: ledgerFile(dir))
+        try ledgerLines([event("a"), event("b", 1)]).write(to: ledgerFile(dir))
         let ledger = openLedger(dir)
         XCTAssertNil(ledger.loadError)
         XCTAssertEqual(ledger.allEvents.map(\.id), ["a", "b"])
@@ -144,7 +145,7 @@ final class LedgerImportTests: XCTestCase {
             let (all, state) = try claude(root).refreshUsage(state: ScanState())
             XCTAssertEqual(state.files.count, 1)
             let damage = marks == "complete" ? try AtomicJSON.encoder().encode(["claude-code": state]) : Data(marks.utf8)
-            try legacyLedger(all.events.dropLast()).write(to: ledgerFile(dir))
+            try ledgerLines(all.events.dropLast()).write(to: ledgerFile(dir))
             try damage.write(to: marksFile(dir))
             let ledger = openLedger(dir)
             XCTAssertNil(ledger.loadError)
@@ -159,9 +160,9 @@ final class LedgerImportTests: XCTestCase {
     }
 
     // (e)
-    func testSourceFilesStayAsTheyAreAndAreReadOnce() throws {
+    func testLedgerChangesAreFollowedAndMarksResetWhenTheIndexIsLost() throws {
         let dir = makeTempDir()
-        try legacyLedger([event("a"), event("b", 1)]).write(to: ledgerFile(dir))
+        try ledgerLines([event("a"), event("b", 1)]).write(to: ledgerFile(dir))
         // As written by the last version with Full Reindex, with its extra keys.
         try Data(#"{"codex":{"ackGeneration":3,"files":{"/logs/a.jsonl":{"context":{"cwd":"/p ü","in":"5"},"offset":12,"size":34},"/logs/b.jsonl":{"offset":1,"size":1}},"pendingFullReconcile":true}}"#.utf8)
             .write(to: marksFile(dir))
@@ -175,12 +176,12 @@ final class LedgerImportTests: XCTestCase {
         XCTAssertEqual(try ledger.scanState(providerId: "codex"), ScanState())
         ledger.add([event("c", 2)])
         try ledger.saveScanState(ScanState(files: ["/logs/a.jsonl": FileScanMark(offset: 34, size: 34)]), replacing: ScanState(), providerId: "codex")
-        XCTAssertEqual(try [identity(ledgerFile(dir)), identity(marksFile(dir))], before)
-        // An older app version went on writing: not imported a second time.
-        try legacyLedger([event("a"), event("b", 1), event("old-app", 3)]).write(to: ledgerFile(dir))
+        XCTAssertEqual(try identity(marksFile(dir)), before[1])
+        // The ledger is the source of truth and is followed when it changes.
+        try ledgerLines([event("a"), event("b", 1), event("old-app", 3)]).write(to: ledgerFile(dir))
         let again = openLedger(dir)
-        XCTAssertEqual(again.allEvents.map(\.id), ["a", "b", "c"])
-        XCTAssertEqual(try again.scanState(providerId: "codex").files.count, 1)
+        XCTAssertEqual(again.allEvents.map(\.id), ["a", "b", "old-app"])
+        XCTAssertEqual(try again.scanState(providerId: "codex"), ScanState())
     }
 
     func testFreshInstallWithoutOldFiles() throws {
@@ -195,8 +196,8 @@ final class LedgerImportTests: XCTestCase {
         XCTAssertEqual(try openLedger(orphan).scanState(providerId: "codex"), ScanState())
     }
 
-    // Limits read by a live check are in no log, so the ones an earlier version stored are taken over, once.
-    func testLimitsOfEarlierVersionsAreImportedOnce() throws {
+    // Limits read by a live check are in no log, so the ones an earlier version stored go on being used.
+    func testLimitsOfEarlierVersionsAreCorrectedOnLoad() throws {
         let dir = makeTempDir(), file = dir.appendingPathComponent("limits-state.json")
         func window(_ percent: Int, _ minutes: Int, _ more: String = "") -> String {
             #"{"corrected":false,"expiryHandled":false,"history":[],"observedAt":"2026-01-15T10:00:00Z","percent":\#(percent),"resetsAt":"2099-01-20T00:00:00Z","windowMinutes":\#(minutes)\#(more)}"#
@@ -208,43 +209,37 @@ final class LedgerImportTests: XCTestCase {
              "codex":{"primary":\(window(46, 10080)),"secondary":\(window(17, 10080))}}
             """.utf8)
         try old.write(to: file)
-        XCTAssertNil(openLedger(dir).loadError)
+        let engine = LimitEngine(dataDir: dir)
+        XCTAssertNil(engine.loadError)
+        func reading(_ percent: Double, _ minutes: Int, _ at: String) -> RateLimitReading {
+            let window = RateLimitWindowReading(usedPercent: percent, windowMinutes: minutes, resetsAt: date("2099-01-20T00:00:00Z"))
+            return RateLimitReading(providerId: "codex", observedAt: date(at), primary: minutes == 300 ? window : nil, secondary: minutes == 300 ? nil : window)
+        }
+        guard case .unchanged = engine.ingest(readings: [reading(80, 300, "2026-01-15T09:00:00Z")], settings: CoreSettings(), now: date("2026-01-15T11:00:00Z"))
+        else { return XCTAssertTrue(false, "an older five-hour reading does not come back") }
+        XCTAssertEqual(try Data(contentsOf: file), old, "nothing new, nothing written")
+        guard case .committed = engine.ingest(readings: [reading(18, 10080, "2026-01-15T09:59:00Z"), reading(18, 10080, "2026-01-15T10:30:00Z")],
+                                              settings: CoreSettings(), now: date("2026-01-15T11:00:00Z")) else { return XCTAssertTrue(false, "a newer weekly reading counts") }
         let limits = storedLimits(dir)
-        XCTAssertEqual(limits.keys.sorted(), ["antigravity", "codex", "grok-code"])
         XCTAssertEqual(limits["antigravity"]?.primary?.percent, 42)
         XCTAssertEqual(limits["antigravity"]?.secondary?.sourceObservedAt, date("2026-01-15T09:00:00Z"))
         XCTAssertNil(limits["codex"]?.primary)
-        XCTAssertEqual(limits["codex"]?.codexFiveHourAbsentSince, date("2026-01-15T10:00:00Z"))
-        let late = LimitEngine(dataDir: dir)
-        _ = late.ingest(readings: [RateLimitReading(providerId: "codex", observedAt: date("2026-01-15T09:00:00Z"),
-                                                    primary: RateLimitWindowReading(usedPercent: 80, windowMinutes: 300, resetsAt: date("2099-01-20T00:00:00Z")), secondary: nil)],
-                        settings: CoreSettings(), now: date("2026-01-15T11:00:00Z"))
-        XCTAssertNil(storedLimits(dir)["codex"]?.primary, "an older five-hour reading does not come back")
-        XCTAssertEqual(limits["codex"]?.secondary?.percent, 17)
+        XCTAssertEqual(limits["codex"]?.codexFiveHourAbsentSince, date("2026-01-15T10:30:00Z"))
+        XCTAssertEqual(limits["codex"]?.secondary?.percent, 18)
         XCTAssertEqual(limits["grok-code"]?.planType, "SuperGrok")
-        XCTAssertEqual(try Data(contentsOf: file), old)
-
-        try Data(#"{"claude-code":{"planType":"later"}}"#.utf8).write(to: file)
-        XCTAssertEqual(storedLimits(dir), limits, "changes made by an older version later are not taken over")
-
-        let damaged = makeTempDir()
-        try Data("{ not json".utf8).write(to: damaged.appendingPathComponent("limits-state.json"))
-        XCTAssertNil(openLedger(damaged).loadError, "the logs and the next check bring the limits back")
-        XCTAssertEqual(storedLimits(damaged).count, 0)
     }
 
-    /// The import commits only after this: usage stored without its OpenCode totals would stop the counting.
-    func testCopiedOpenCodeTotalsAreOnDiskBeforeTheImportCommits() throws {
+    func testDamagedLimitsStateIsLoadErrorAndPreserved() throws {
         let dir = makeTempDir()
-        try Data("{}".utf8).write(to: dir.appendingPathComponent("cumulative-anchors.json"))
-        var synced: [String] = []
-        var ops = DurabilityOps.production
-        ops.syncFile = { _ in synced.append("file"); return 0 }
-        ops.syncDirectory = { synced.append($0); return 0 }
-        try LegacyLedgerImport.copyAnchors(in: dir, ops: ops)
-        XCTAssertEqual(synced, ["file", dir.path])
-        ops.syncDirectory = { _ in errno = EIO; return -1 }
-        XCTAssertThrows { try LegacyLedgerImport.copyAnchors(in: dir, ops: ops) }
+        let file = limitsFile(dir)
+        let damaged = Data("{ not json".utf8)
+        try damaged.write(to: file)
+        let limits = LimitEngine(dataDir: dir)
+        XCTAssertNotNil(limits.loadError)
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
+        let outcome = refreshAndWait(UsageCoordinator(dataDir: dir, settings: CoreSettings(), adapters: []))
+        XCTAssertTrue(outcome.skipped)
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
     }
 
     /// The app imports on its main thread, whose outer autorelease pool is emptied only when it quits.
@@ -252,7 +247,7 @@ final class LedgerImportTests: XCTestCase {
         let dir = makeTempDir()
         let pad = String(repeating: "x", count: 1 << 16)
         var data = Data()
-        for i in 0..<320 { data.append(legacyLedger([event("e\(i)", Double(i))]).dropLast(2) + Data(",\"pad\":\"\(pad)\"}\n".utf8)) }
+        for i in 0..<320 { data.append(ledgerLines([event("e\(i)", Double(i))]).dropLast(2) + Data(",\"pad\":\"\(pad)\"}\n".utf8)) }
         try data.write(to: ledgerFile(dir))
         data = Data()
         try autoreleasepool {
@@ -270,7 +265,7 @@ final class LedgerImportTests: XCTestCase {
         guard geteuid() != 0 else { return }
         let dir = makeTempDir()
         let events = [event("a", input: 10, project: "/p/a"), event("b", 1, provider: "claude-code", input: 20, project: "/p/b")]
-        try legacyLedger(events).write(to: ledgerFile(dir))
+        try ledgerLines(events).write(to: ledgerFile(dir))
         chmod(dir.path, 0o500)
         defer { chmod(dir.path, 0o700) }
         let ledger = openLedger(dir)
@@ -301,7 +296,7 @@ final class LedgerImportTests: XCTestCase {
 
     func testAgyBecomesAntigravity() throws {
         let dir = makeTempDir()
-        try Data(String(decoding: legacyLedger([event("g", provider: "antigravity"), event("c", 1)]), as: UTF8.self)
+        try Data(String(decoding: ledgerLines([event("g", provider: "antigravity"), event("c", 1)]), as: UTF8.self)
             .replacingOccurrences(of: "\"antigravity\"", with: "\"agy\"").utf8).write(to: ledgerFile(dir))
         XCTAssertEqual(openLedger(dir).allEvents.map(\.providerId), ["antigravity", "codex"])
     }
@@ -311,7 +306,7 @@ final class LedgerImportTests: XCTestCase {
         let events = (0..<3000).map { event("e\($0)", Double($0), project: "/p/\($0 % 40)") }
         for round in 0..<8 {
             let dir = makeTempDir()
-            try legacyLedger(events).write(to: ledgerFile(dir))
+            try ledgerLines(events).write(to: ledgerFile(dir))
             var ledgers = [UsageLedger?](repeating: nil, count: 2)
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: 2) { i in
@@ -329,11 +324,11 @@ final class LedgerImportTests: XCTestCase {
     // An older version in the middle of a refresh has not written everything yet.
     func testImportWaitsForARunningRefresh() throws {
         let dir = makeTempDir()
-        try legacyLedger([event("a")]).write(to: ledgerFile(dir))
+        try ledgerLines([event("a")]).write(to: ledgerFile(dir))
         let lock = FileLock(url: dir.appendingPathComponent("refresh.lock"))
         XCTAssertTrue(lock.acquire(timeout: 0))
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
-            try? legacyLedger([self.event("a"), self.event("b", 1)]).write(to: self.ledgerFile(dir))
+            try? ledgerLines([self.event("a"), self.event("b", 1)]).write(to: self.ledgerFile(dir))
             lock.release()
         }
         let ledger = openLedger(dir)
@@ -347,7 +342,7 @@ final class LedgerImportTests: XCTestCase {
     func testFailureInTheMiddleOfTheImportLeavesNothing() throws {
         let dir = makeTempDir()
         let events = (0..<20_000).map { event("event-number-\($0)", Double($0), project: "/project/\($0 % 100)") }
-        let source = legacyLedger(events)
+        let source = ledgerLines(events)
         try source.write(to: ledgerFile(dir))
 
         let previousHandler = signal(SIGXFSZ, SIG_IGN)

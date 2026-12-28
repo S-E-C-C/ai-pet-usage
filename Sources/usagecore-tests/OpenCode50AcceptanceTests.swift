@@ -76,14 +76,14 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     }
 
     private func ledger(_ dir: URL) -> UsageLedger {
-        UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+        UsageLedger(fileURL: ledgerFile(dir))
     }
 
     private func inputTotal(_ dir: URL) -> Int {
         ledger(dir).allEvents.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
 
-    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("opencode-anchors.json") }
+    private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("cumulative-anchors.json") }
 
     private func anchors(_ dir: URL) -> [String: CumulativeAnchor] {
         guard let a = AtomicJSON.read(CumulativeAuthority.self, from: authorityURL(dir)) else { return [:] }
@@ -106,42 +106,6 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     private func establish(_ dir: URL, _ dbURL: URL) {
         runRefresh(coord(dir, dbURL))
         XCTAssertEqual(inputTotal(dir), 0, "establishment 不得產生事件")
-    }
-
-    /// An older version keeps its own ledger and totals. What it counts, before or after the update, must not be missing
-    /// here or counted twice.
-    func testUsageCountedByAnOlderVersionIsNeitherLostNorDoubled() throws {
-        let dir = makeTempDir()
-        let dbURL = dir.appendingPathComponent("opencode.db")
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        func grow(to input: Int) { update(dbURL, Row(id: "s1", ti: input, tu: now)) }
-        makeDb(at: dbURL, [Row(id: "s1", ti: 1_000, tu: now - Self.msPerDay)])
-        establish(dir, dbURL)
-        grow(to: 1_100)
-        runRefresh(coord(dir, dbURL))
-        XCTAssertEqual(inputTotal(dir), 100)
-
-        // Turn the folder into what the older version leaves behind, then update.
-        let fm = FileManager.default
-        let oldLedger = dir.appendingPathComponent("ledger.jsonl"), oldAnchors = dir.appendingPathComponent("cumulative-anchors.json")
-        try legacyLedger(ledger(dir).allEvents).write(to: oldLedger)
-        try fm.moveItem(at: authorityURL(dir), to: oldAnchors)
-        for side in ["", "-wal", "-shm"] { try? fm.removeItem(at: dir.appendingPathComponent("usage.sqlite" + side)) }
-        let before = try Data(contentsOf: oldAnchors)
-        grow(to: 1_250)
-        runRefresh(coord(dir, dbURL))
-        XCTAssertEqual(inputTotal(dir), 250, "imported and newly counted")
-        XCTAssertEqual(try Data(contentsOf: oldAnchors), before, "the older version's file is left alone")
-
-        // The older version runs again and counts up to 1,400 in its own files.
-        let store = CumulativeAnchorStore(fileURL: oldAnchors, durabilityOps: .production)
-        try store.saveDurably(CumulativeAuthority(providers: ["opencode": [
-            key("s1", Self.tc): CumulativeAnchor(epoch: 0, accountedThrough: AnchorCounters(input: 1_400))]]))
-        grow(to: 1_500)
-        runRefresh(coord(dir, dbURL))
-        XCTAssertEqual(inputTotal(dir), 500)
-        runRefresh(coord(dir, dbURL))
-        XCTAssertEqual(inputTotal(dir), 500)
     }
 
     // MARK: - first-contact 產品 contract regression
@@ -362,7 +326,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
                             timestamp: Date(timeIntervalSince1970: Double(now) / 1000 - 86400),
                             tokens: TokenBreakdown(input: legacyBaseline),
                             sourceKind: "opencode-session", sourcePath: dbURL.path, providerCostUSD: nil)
-        _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add([ev])
+        _ = UsageLedger(fileURL: ledgerFile(dir)).add([ev])
         var ss = ScanState()
         ss.files[dbURL.path] = FileScanMark(offset: now, size: 0,
             context: ["schema": "1", "s:s1": "1,\(legacyBaseline),0,0,0,0.000000"])
@@ -390,7 +354,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         let coordinator = coord(dir, dbURL)
         guard case .failed = rebaseline(coordinator) else { return XCTAssertTrue(false, "accepted without a ledger") }
         XCTAssertTrue(anchors(dir).isEmpty)
-        try legacyLedger([UsageEvent(id: "a", providerId: "codex", timestamp: Date(), tokens: TokenBreakdown(input: 1),
+        try ledgerLines([UsageEvent(id: "a", providerId: "codex", timestamp: Date(), tokens: TokenBreakdown(input: 1),
                                      sourceKind: "test")]).write(to: old)
         XCTAssertEqual(rebaseline(coordinator), .ok(sessions: 1))
         XCTAssertEqual(ledger(dir).allEvents.map(\.id), ["a"], "imported by the same step")
@@ -417,7 +381,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         makeDb(at: dbURL, [Row(id: "s1", ti: 500, tu: now - Self.msPerDay)])
         let ledgerURL = dir.appendingPathComponent("ledger.jsonl")
-        try legacyLedger([
+        try ledgerLines([
             UsageEvent(id: "cc:1", providerId: "claude-code", timestamp: Date(),
                        tokens: TokenBreakdown(input: 1), sourceKind: "test"),
         ]).write(to: ledgerURL)

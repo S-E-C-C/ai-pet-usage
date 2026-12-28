@@ -606,7 +606,7 @@ final class ReportedLimitFieldTests: XCTestCase {
         let note = "claude-code: percent unavailable — no current reading from `claude /usage`"
         for (age, expected) in [(hour, true), (6 * hour, false)] {
             let dir = makeTempDir()
-            UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add([
+            UsageLedger(fileURL: ledgerFile(dir)).add([
                 UsageEvent(id: "e1", providerId: "claude-code", timestamp: plus(-age),
                            tokens: TokenBreakdown(input: 800), sourceKind: "test")])
             var settings = CoreSettings()

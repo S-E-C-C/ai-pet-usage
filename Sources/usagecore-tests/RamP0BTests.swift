@@ -51,7 +51,7 @@ final class ClassifierUnificationTests: XCTestCase {
         for i in 0..<Self.gapTimestamps.count {
             XCTAssertFalse(ledger.allEvents.contains { $0.id == "gap-\(i)" },
                            "gap-\(i) must not be typed")
-            XCTAssertFalse(ledger.containsEvent(id: "gap-\(i)"))
+            XCTAssertTrue(ledger.containsEvent(id: "gap-\(i)"), "gap-\(i) is reserved by the ledger")
         }
     }
 
@@ -109,7 +109,7 @@ final class ClassifierUnificationTests: XCTestCase {
                        timestamp: Date().addingTimeInterval(Double(-i) * 3600),
                        tokens: TokenBreakdown(input: 1), sourceKind: "test")
         }
-        try legacyLedger(events).write(to: dir.appendingPathComponent("ledger.jsonl"))
+        try ledgerLines(events).write(to: dir.appendingPathComponent("ledger.jsonl"))
         let reloaded = openLedger(dir)
         XCTAssertNil(reloaded.loadError)
         XCTAssertEqual(reloaded.allEvents.count, 5, "self-written lines are always classifier-accepted")
@@ -123,7 +123,7 @@ final class RetentionVisibilityTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ram-p0b-vis-\(UUID().uuidString)")
         try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("usage.sqlite")
+        let url = ledgerFile(dir)
         return (UsageLedger(fileURL: url), url)
     }
 

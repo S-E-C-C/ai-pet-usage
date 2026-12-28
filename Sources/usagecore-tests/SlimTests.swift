@@ -15,7 +15,7 @@ final class SlimTests: XCTestCase {
         XCTAssertEqual(plan.providers(changed: ["/b/s.jsonl"]), ["claude-code", "grok-code"])
         XCTAssertEqual(plan.providers(changed: ["/a/logs/1", "/data/probe.json"]), ["codex", "claude-code"])
         XCTAssertEqual(plan.providers(changed: ["/a/logs-old/1"]), [], "a folder that only starts with the same name")
-        XCTAssertEqual(plan.providers(changed: ["/data/usage.sqlite", "/data/probe.json.tmp"]), [], "our own files")
+        XCTAssertEqual(plan.providers(changed: ["/data/usage-index.sqlite", "/data/probe.json.tmp"]), [], "our own files")
         XCTAssertEqual(plan.providers(changed: []), [])
     }
 

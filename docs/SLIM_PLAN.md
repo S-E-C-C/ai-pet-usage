@@ -35,10 +35,12 @@ The prototypes are simpler than the real panel. Treat their numbers as a floor.
 The plan below proposed separate processes for the refresh, the dashboard and an AppKit panel. Measuring showed they are not
 needed, so the interface stayed as it was:
 
-- **Storage:** `usage.sqlite` holds the events, the scan marks and the limits. Every total is computed by walking the rows, so the
-  numbers are exactly those of the old in-memory ledger. `ledger.jsonl` and `limits-state.json` are imported once and kept;
-  the old scan marks are not used, so the first refresh reads all logs once (about 2 s) and fills any gap.
-  Limits and scan marks are stored in one transaction, so they cannot disagree. Reading
+- **Storage** (changed on 2026-12-28; the first version kept everything in `usage.sqlite`). That version was never merged into
+  `main` or released, and ran on one Mac, without OpenCode. Its data is converted there once with a separate script, checked
+  on a copy (every event id and all token totals equal), so the app has no code for it. Released versions use the same
+  `ledger.jsonl`, `limits-state.json` and `cumulative-anchors.json` as this one and need no conversion. `ledger.jsonl` is the record of usage. `usage-index.sqlite` is a disposable copy for queries: it holds the events and the scan marks, and limits are in `limits-state.json`. Every total is computed by walking the rows, so the
+  numbers are exactly those of the ledger. Events are written, then limits, then marks.
+  Delete the index at any time and it is made again from `ledger.jsonl`; the logs are read once from the start, and stored ids prevent double counting. Reading
   the logs from the start announces nothing, so old notifications are not repeated.
 - **Scanning:** folders are walked without caching names; logs are read in 1 MB pieces. A change only re-reads that provider.
 - **Memory given back:** `MallocSpaceEfficient=1` in Info.plist (`LSEnvironment`). Without it macOS keeps freed scan memory

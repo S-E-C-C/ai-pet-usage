@@ -211,7 +211,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
     /// 讀 log 尾端(最後 ≤2MiB)的 billing 行,取**最後一筆非空** subscriptionTier。
     /// 缺檔/缺鍵/解析失敗 → nil(絕不猜值)。有界讀取:log 可能很大,只看尾部。
     /// billing 行只在 grok CLI 啟動時寫入,重度使用下可能沉到很深(實測 ~1MB);
-    /// tier 一經 ingest 便持久化於 `usage.sqlite`(nil 讀數不清除),tail 抓到一次即可。
+    /// tier 一經 ingest 便持久化於 `limits-state.json`(nil 讀數不清除),tail 抓到一次即可。
     public static func readSubscriptionTier(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024) -> String? {
         readBillingTail(from: urls, tailBytes: tailBytes, needTier: true, needWeekly: false).tier
     }

@@ -18,7 +18,7 @@ private func dtcEvent(_ id: String, at ts: Date, input: Int) -> UsageEvent {
 
 private func dtcCoordinator(events: [UsageEvent]) -> UsageCoordinator {
     let dir = dtcTempDir()
-    _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite")).add(events)
+    _ = UsageLedger(fileURL: ledgerFile(dir)).add(events)
     var settings = CoreSettings(enabledProviders: [])
     settings.retentionDays = 3650
     return UsageCoordinator(dataDir: dir, settings: settings, adapters: [])
@@ -103,7 +103,7 @@ final class DashboardTodayChromeTests: XCTestCase {
     func testUsageJSONIdenticalWithoutTodayChrome() {
         let now = date("2026-08-15T12:00:00Z")
         let dir = dtcTempDir()
-        _ = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+        _ = UsageLedger(fileURL: ledgerFile(dir))
             .add((0..<4).map { dtcEvent("u\($0)", at: now.addingTimeInterval(-Double($0 + 1) * 600), input: 50 + $0) })
         var settings = CoreSettings(enabledProviders: ["codex"])
         settings.retentionDays = 3650
@@ -152,7 +152,7 @@ final class DashboardTodayChromeTests: XCTestCase {
 
     func testOutOfOrderAppendComesBackSorted() {
         let dir = dtcTempDir()
-        let ledger = UsageLedger(fileURL: dir.appendingPathComponent("usage.sqlite"))
+        let ledger = UsageLedger(fileURL: ledgerFile(dir))
         let t0 = date("2026-08-15T10:00:00Z")
         XCTAssertEqual(ledger.add([dtcEvent("a", at: t0, input: 1)]), 1)
         XCTAssertEqual(ledger.add([dtcEvent("b", at: t0.addingTimeInterval(60), input: 2)]), 1)

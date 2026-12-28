@@ -20,11 +20,13 @@ extension UsageLedger {
 }
 
 /// The ledger of a data folder, opened as another process would.
-func openLedger(_ dataDir: URL) -> UsageLedger { UsageLedger(fileURL: dataDir.appendingPathComponent("usage.sqlite")) }
+func openLedger(_ dataDir: URL) -> UsageLedger { UsageLedger(fileURL: ledgerFile(dataDir)) }
+func ledgerFile(_ dataDir: URL) -> URL { dataDir.appendingPathComponent("ledger.jsonl") }
+func limitsFile(_ dataDir: URL) -> URL { dataDir.appendingPathComponent("limits-state.json") }
 
-/// A second raw connection to a data folder's database, for what `UsageLedger` does not show and to cause failures.
+/// A second raw connection to a data folder's index, for what `UsageLedger` does not show and to cause failures.
 func rawDatabase(_ dataDir: URL) throws -> SQLiteDB {
-    try SQLiteDB(path: dataDir.appendingPathComponent("usage.sqlite").path)
+    try SQLiteDB(path: dataDir.appendingPathComponent(UsageLedger.indexName).path)
 }
 
 extension SQLiteDB {
@@ -43,28 +45,29 @@ extension SQLiteDB {
         try execute("CREATE TRIGGER failInsert BEFORE INSERT ON events WHEN \(condition) BEGIN SELECT RAISE(ABORT, 'injected'); END")
     }
     func allowEventInserts() throws { try execute("DROP TRIGGER failInsert") }
-    /// Storing limits fails while `condition` holds for the new row.
-    func failLimitWrites(when condition: String = "1") throws {
-        try execute("CREATE TRIGGER failLimits BEFORE INSERT ON limits WHEN \(condition) BEGIN SELECT RAISE(ABORT, 'injected'); END")
-    }
-    func allowLimitWrites() throws { try execute("DROP TRIGGER failLimits") }
+}
+
+/// Storing limits fails until `allowLimitWrites`: the temporary file cannot be created.
+func failLimitWrites(_ dataDir: URL) throws {
+    try FileManager.default.createDirectory(at: limitsFile(dataDir).appendingPathExtension("tmp"), withIntermediateDirectories: true)
+}
+func allowLimitWrites(_ dataDir: URL) throws {
+    try FileManager.default.removeItem(at: limitsFile(dataDir).appendingPathExtension("tmp"))
 }
 
 extension LimitEngine {
     /// In memory.
-    convenience init() { self.init(ledger: UsageLedger(fileURL: nil)) }
-    /// As after a restart: its own connection to the folder's database.
-    convenience init(dataDir: URL) { self.init(ledger: openLedger(dataDir)) }
+    convenience init() { self.init(fileURL: nil) }
+    /// As after a restart.
+    convenience init(dataDir: URL) { self.init(fileURL: limitsFile(dataDir)) }
 }
 
 func storedLimits(_ dataDir: URL) -> [String: LimitEngine.PersistedProvider] {
-    try! openLedger(dataDir).storedLimits().mapValues {
-        try AtomicJSON.decoder().decode(LimitEngine.PersistedProvider.self, from: Data($0.utf8))
-    }
+    try! AtomicJSON.readOrThrow([String: LimitEngine.PersistedProvider].self, from: limitsFile(dataDir)) ?? [:]
 }
 
-/// `ledger.jsonl` as versions before `usage.sqlite` wrote it.
-func legacyLedger(_ events: [UsageEvent]) -> Data {
+/// The contents of a `ledger.jsonl` with these events.
+func ledgerLines(_ events: [UsageEvent]) -> Data {
     var data = Data()
     for event in events {
         data.append(try! AtomicJSON.encoder().encode(event))

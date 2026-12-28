@@ -82,6 +82,7 @@ final class RefreshIntegrityTests: XCTestCase {
             var round = 0
             return MockAdapter(provider) { _ in
                 round += 1
+                if round == 2 { provider == "pa" ? try! failLimitWrites(dir) : try! allowLimitWrites(dir) }
                 let at = Date().addingTimeInterval(Double(round) * 10 - 1000)
                 let reading = RateLimitReading(providerId: provider, observedAt: at,
                                                primary: RateLimitWindowReading(usedPercent: Double(round) * 10, windowMinutes: 300, resetsAt: Date().addingTimeInterval(7200)),
@@ -95,13 +96,10 @@ final class RefreshIntegrityTests: XCTestCase {
         func offset(_ provider: String) throws -> Int64? { try openLedger(dir).scanState(providerId: provider).files["/\(provider)"]?.offset }
         _ = refreshAndWait(coordinator)
         XCTAssertEqual([try offset("pa"), try offset("pb")], [1, 1])
-        let database = try rawDatabase(dir)
-        try database.failLimitWrites(when: "NEW.provider = 'pa'")
-        let outcome = refreshAndWait(coordinator)
+        let outcome = refreshAndWait(coordinator)   // storing fails for pa and works again for pb
         XCTAssertEqual([try offset("pa"), try offset("pb")], [1, 2], "pa's limits were not saved")
         XCTAssertTrue(outcome.dashboard.dataQuality.contains { $0.hasPrefix("pa: limits could not be saved") })
         XCTAssertEqual(outcome.insertedEvents, 2, "its events are stored all the same")
-        try database.allowLimitWrites()
         _ = refreshAndWait(coordinator)
         XCTAssertEqual(first.lastSeenState?.files["/pa"]?.offset, 1, "read again from the old mark")
         XCTAssertEqual([try offset("pa"), try offset("pb")], [3, 3])
@@ -169,7 +167,7 @@ final class RefreshIntegrityTests: XCTestCase {
             events += result.events
             marks[adapter.providerId] = state
         }
-        try legacyLedger(events).write(to: dir.appendingPathComponent("ledger.jsonl"))
+        try ledgerLines(events).write(to: dir.appendingPathComponent("ledger.jsonl"))
         try AtomicJSON.write(marks, to: dir.appendingPathComponent("scan-state.json"))
         let coordinator = UsageCoordinator(dataDir: dir, settings: settings("claude-code", "codex"), adapters: adapters(link))
         XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 0)
@@ -177,19 +175,17 @@ final class RefreshIntegrityTests: XCTestCase {
     }
 
     // (n)
-    func testRefreshIsSkippedWhileTheDatabaseIsUnusableAndRecovers() throws {
+    func testRefreshIsSkippedWhileTheIndexCannotBeMadeAndRecovers() throws {
         let fm = FileManager.default
         let causes: [(String, (URL) throws -> Void, (URL) throws -> Void)] = [
-            ("not a database", { try Data(repeating: 0x41, count: 8192).write(to: $0) }, { try fm.removeItem(at: $0) }),
             ("a folder in its place", { try fm.createDirectory(at: $0, withIntermediateDirectories: false) }, { try fm.removeItem(at: $0) }),
-            ("no permission", { try Data().write(to: $0); chmod($0.path, 0) }, { chmod($0.path, 0o600) }),
+            ("locked", { try Data().write(to: $0); chflags($0.path, UInt32(UF_IMMUTABLE)) }, { chflags($0.path, 0) }),
         ]
         for (label, damage, repair) in causes {
             let dir = makeTempDir(), root = makeTempDir()
-            let file = dir.appendingPathComponent("usage.sqlite")
+            let file = dir.appendingPathComponent(UsageLedger.indexName)
             try write(claudeLine("m1", 10), root.appendingPathComponent("a.jsonl"))
             try damage(file)
-            if label == "no permission", fm.isReadableFile(atPath: file.path) { continue }   // running as root
             let before = try? Data(contentsOf: file)
             let adapter = MockAdapter("claude-code") { try! self.claude(root).refreshUsage(state: $0) }
             let coordinator = UsageCoordinator(dataDir: dir, settings: settings("claude-code"), adapters: [adapter])
@@ -201,7 +197,7 @@ final class RefreshIntegrityTests: XCTestCase {
             }
             XCTAssertNil(adapter.lastSeenState, "\(label): no log is read")
             XCTAssertEqual(try? Data(contentsOf: file), before, "\(label): the file is left alone")
-            XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("limits-state.json").path), label)
+            for name in ["limits-state.json", "ledger.jsonl"] { XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent(name).path), label) }
             try repair(file)
             XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 1, "\(label): works again without a new coordinator")
             XCTAssertEqual(inputs(dir), [10], label)
@@ -216,7 +212,7 @@ final class RefreshIntegrityTests: XCTestCase {
             try write(claudeLine("m1", 10), log)
             var writer: UsageLedger?
             if state == "old ledger only" {
-                try legacyLedger(claude(root).refreshUsage(state: ScanState()).0.events).write(to: dir.appendingPathComponent("ledger.jsonl"))
+                try ledgerLines(claude(root).refreshUsage(state: ScanState()).0.events).write(to: dir.appendingPathComponent("ledger.jsonl"))
             } else {
                 _ = refreshAndWait(UsageCoordinator(dataDir: dir, settings: settings("claude-code"), adapters: [claude(root)]))
                 if state == "journal not empty" {   // held open, so its last write stays in the journal
@@ -225,7 +221,7 @@ final class RefreshIntegrityTests: XCTestCase {
                 }
                 if state.contains("gone") {
                     try rawDatabase(dir).execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                    for side in ["-wal", "-shm"] { try? FileManager.default.removeItem(at: dir.appendingPathComponent("usage.sqlite" + side)) }
+                    for side in ["-wal", "-shm"] { try? FileManager.default.removeItem(at: dir.appendingPathComponent(UsageLedger.indexName + side)) }
                 }
             }
             func contents() throws -> [String: Data] {
@@ -257,7 +253,8 @@ final class RefreshIntegrityTests: XCTestCase {
         }
     }
 
-    /// A journal that still holds usage, without the index file SQLite needs to read it: say so, never show old totals.
+    /// An index whose last changes are only in its own journal, without the side file SQLite needs to read that: never
+    /// show old totals.
     func testPendingJournalWithoutWriteAccessIsNotIgnored() throws {
         guard geteuid() != 0 else { return }
         let source = makeTempDir(), dir = makeTempDir()
@@ -269,12 +266,13 @@ final class RefreshIntegrityTests: XCTestCase {
         try rawDatabase(source).execute("PRAGMA wal_checkpoint(TRUNCATE)")
         writer.add(claudeEvents("b"))
         for suffix in ["", "-wal"] {
-            try FileManager.default.copyItem(at: source.appendingPathComponent("usage.sqlite" + suffix), to: dir.appendingPathComponent("usage.sqlite" + suffix))
+            try FileManager.default.copyItem(at: source.appendingPathComponent(UsageLedger.indexName + suffix), to: dir.appendingPathComponent(UsageLedger.indexName + suffix))
         }
+        try FileManager.default.copyItem(at: ledgerFile(source), to: ledgerFile(dir))
         chmod(dir.path, 0o500)
         let ledger = openLedger(dir)
-        let shown = ledger.allEvents.map(\.id).sorted()
-        XCTAssertTrue(ledger.loadError != nil || shown == ["a", "b"], "shown: \(shown)")
+        XCTAssertNil(ledger.loadError)
+        XCTAssertEqual(ledger.allEvents.map(\.id).sorted(), ["a", "b"])
         chmod(dir.path, 0o700)
         XCTAssertEqual(openLedger(dir).allEvents.map(\.id).sorted(), ["a", "b"])
     }
@@ -283,7 +281,7 @@ final class RefreshIntegrityTests: XCTestCase {
     // and one started after the repair must find everything stored before and read what came meanwhile.
     func testDamageWhileRunningIsNoticedAndNothingIsLost() throws {
         let dir = makeTempDir(), root = makeTempDir()
-        let log = root.appendingPathComponent("a.jsonl"), file = dir.appendingPathComponent("usage.sqlite")
+        let log = root.appendingPathComponent("a.jsonl"), file = dir.appendingPathComponent(UsageLedger.indexName)
         try write((0..<400).map { claudeLine("m\($0)", 1) }.joined(), log)
         let coordinator = UsageCoordinator(dataDir: dir, settings: settings("claude-code"), adapters: [claude(root)])
         XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 400)
@@ -296,10 +294,10 @@ final class RefreshIntegrityTests: XCTestCase {
         }
         try overwrite(Data(repeating: 0x5A, count: good.count))
         try append(claudeLine("new", 7), log)
-        XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 0)
-        try overwrite(good)
-        XCTAssertEqual(openLedger(dir).allEvents.count, 400)
         XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 1)
+        try overwrite(good)
+        XCTAssertEqual(openLedger(dir).allEvents.count, 401)
+        XCTAssertEqual(refreshAndWait(coordinator).insertedEvents, 0)
         let restarted = UsageCoordinator(dataDir: dir, settings: settings("claude-code"), adapters: [claude(root)])
         XCTAssertEqual(refreshAndWait(restarted).insertedEvents, 0)
         XCTAssertEqual(openLedger(dir).allEvents.count, 401)
