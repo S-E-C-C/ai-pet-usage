@@ -1,7 +1,7 @@
 # Slim plan (2026-12-23, measured at 683c31e)
 
 Goal from the owner: about 50% less code, 20 MB of memory, instant reading.
-Status: A and B approved 2026-12-23, on branch `slim/core`. The owner keeps OpenCode and OpenRouter.
+Status 2026-12-28: A and B done, in PR #167. C is not decided. Results: [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md#progress-2026-12-28). The owner keeps OpenCode and OpenRouter.
 
 ## Core functions (keep)
 

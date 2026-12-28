@@ -1,6 +1,6 @@
 # Improvement plan — accuracy, RAM, OpenBot-aligned UX
 
-**Status:** Draft (2026-12-18); progress through 2026-12-19 in [Progress](#progress-2026-12-19)  
+**Status:** Draft (2026-12-18); latest status in [Progress 2026-12-28](#progress-2026-12-28), which replaces the open list of [2026-12-19](#progress-2026-12-19)  
 **Reviewers:** gpt-6.1-sol (codex), gemini-4-neon-high (agy), grok-4.7 (cursor) — packets in `scratchpad/improvement-plan-packet.md` (local).  
 **Related:** [EFFICIENCY_PROGRAM.md](EFFICIENCY_PROGRAM.md), [TRACK-2-ingest.md](TRACK-2-ingest.md)
 
@@ -122,6 +122,49 @@ All commits below are on `local/integration` and in upstream PR #161 (which now 
 - Stage-1 grok can open with a preamble line, which the first-line parser counts as FIX; re-run when that happens (session logs).
 - Menu: when Grok reports >100%, the warning icon shifts that row's percentage (~15 pt, reported by the menu session, not re-measured).
 - P0 still open: `Scripts/measure-s2-soak.sh` does not exist; S1 has no seeded fixture yet (`fixture_seed` is null).
+
+---
+
+## Progress (2026-12-28)
+
+The memory goal of this plan is met. The way there was [SLIM_PLAN.md](SLIM_PLAN.md) (features removed, usage read from disk) instead of rollups and a hot window. Everything is on branch `slim/core` at 88ce71f and in upstream PR #167, which replaced #161.
+
+| Goal | Before | Now |
+|------|--------|-----|
+| Release app settled, dashboard closed, target ≤100 MB | 126 MB (683c31e) | 19–21 MB with about 52,600 real events and five providers |
+| Highest memory at start | 840 MB (683c31e) | 63 MB (first start, reads all logs) |
+| Just after a refresh | not measured | 35 MB (one reading) |
+| `aipet status` from stored data | 0.25–0.28 s | about 0.014 s |
+| Swift lines in `Sources` without tests | 30,816 (683c31e) | 20,838 (−32%) |
+
+Measured on one Mac by hand, not with the S1 script or a seeded fixture. Growth check with the command-line tool on copies: a normal refresh peaks at 9 MB, and at 10 MB with ten times the data. The daily clean-up peaks at 15 MB and 19 MB.
+
+**Done on 2026-12-28**
+
+- **Storage (88ce71f):** `ledger.jsonl` is the main record again, as the upstream owner asked. `usage-index.sqlite` is a copy for queries that is rebuilt when it is missing, damaged or out of date. This keeps the plan's rule that the JSONL ledger stays authoritative.
+- **Clean-up:** usage older than 92 days is removed from the ledger and the index, at most once a day.
+- **Review:** stage 1 (sol + grok) returned PROCEED on the seventh run. Real findings were reproduced by a failing test first. 885 tests pass. As the owner decided, this commit had no other second stage.
+- **Installed** on this Mac. All 48,386 earlier records were kept and 4,238 were converted from the SQLite-only version, with equal token totals. Old data files were deleted; backups are kept.
+- **PR #167:** pushed, title and description rewritten, conflict with `main` gone. Its two workflows wait for a maintainer's approval, so there is no CI result yet.
+
+**Plan items that changed since 2026-12-19**
+
+| Plan item | Status | Note |
+|-----------|--------|------|
+| T2-1: listing cache | Removed | Folders are walked without a cache since 98e5ef7, so the listing cache follow-ups are obsolete |
+| T2-2: `affectedProviders` routing | Done | A changed log only re-reads its own provider (98e5ef7) |
+| P3: SQLite rollups, hot window, shadow parity | Replaced | Totals are computed by walking the rows of the index, so there are no rollups to keep equal |
+| Scan-state write per refresh | Gone | Scan marks are in the index |
+| Stage-1 verdict parser | Changed | Fails closed since 1313dd9. A preamble with the word "FIX" still blocks an approval; run the gate again |
+
+**Open**
+
+- PR #167: maintainer's approval of the workflows, the decision on the removed features, and the check of the Claude Fable 5.2 price. We suggested merging it before #169, whose test gate would otherwise block it.
+- SLIM_PLAN group C (widget, HTML reports, Colab, update checker, fonts and colours): not decided. The 50% code goal is not reached without more cuts.
+- T2-3: debounce max-wait and minimum refresh interval. Not started.
+- T2-4: `LimitEngine` percent-parity tests. Not started.
+- P0: no `Scripts/measure-s2-soak.sh` and no seeded S1 fixture. In `measure-s1-footprint.sh`, a missing binary still exits 1, the same code as "over budget". `S1_BUDGET_MB=100` is therefore not a CI gate yet.
+- Memory of the installed app over a normal day, and with the dashboard open, has not been measured on 88ce71f.
 
 ---
 
