@@ -127,25 +127,27 @@ All commits below are on `local/integration` and in upstream PR #161 (which now 
 
 ## Progress (2026-12-28)
 
-The memory goal of this plan is met. The way there was [SLIM_PLAN.md](SLIM_PLAN.md) (features removed, usage read from disk) instead of rollups and a hot window. Everything is on branch `slim/core` at 88ce71f and in upstream PR #167, which replaced #161.
+The memory goal of this plan is met. The way there was [SLIM_PLAN.md](SLIM_PLAN.md) (features removed, usage read from disk) instead of rollups and a hot window. Everything is on branch `slim/core` at 3f970ee and in upstream PR #167, which replaced #161.
 
 | Goal | Before | Now |
 |------|--------|-----|
-| Release app settled, dashboard closed, target ≤100 MB | 126 MB (683c31e) | 19–21 MB with about 52,600 real events and five providers |
-| Highest memory at start | 840 MB (683c31e) | 63 MB (first start, reads all logs) |
-| Just after a refresh | not measured | 35 MB (one reading) |
-| `aipet status` from stored data | 0.25–0.28 s | about 0.014 s |
-| Swift lines in `Sources` without tests | 30,816 (683c31e) | 20,838 (−32%) |
+| Release app settled, dashboard closed, target ≤100 MB | 126 MB (683c31e) | 17–21 MB with about 52,600 real events and five providers |
+| Highest memory at start | 777–840 MB (683c31e) | 59–66 MB |
+| Just after a refresh | not measured | 35 MB and 47 MB (one reading each); the second was back at 19 MB within about 25 s |
+| `aipet status` from stored data | 0.26 s | 0.013 s |
+| First run from all logs (`aipet`) | 1.88 s, peak 742 MB | 1.87 s, peak 23 MB (no faster) |
+| Swift lines in `Sources` without tests | 30,816 (683c31e) | 20,891 (−32%; 20,838 at 88ce71f) |
 
-Measured on one Mac by hand, not with the S1 script or a seeded fixture. Growth check with the command-line tool on copies: a normal refresh peaks at 9 MB, and at 10 MB with ten times the data. The daily clean-up peaks at 15 MB and 19 MB.
+Measured on one Mac by hand, not with the S1 script or a seeded fixture. A side-by-side benchmark of 683c31e and 88ce71f on the same data, with its limits, is in [SLIM_PLAN.md](SLIM_PLAN.md#benchmark-before-and-after-2026-12-28). Growth check with the command-line tool on copies: a normal refresh peaks at 9 MB, and at 10 MB with ten times the data. The daily clean-up peaks at 15 MB and 19 MB.
 
 **Done on 2026-12-28**
 
 - **Storage (88ce71f):** `ledger.jsonl` is the main record again, as the upstream owner asked. `usage-index.sqlite` is a copy for queries that is rebuilt when it is missing, damaged or out of date. This keeps the plan's rule that the JSONL ledger stays authoritative.
 - **Clean-up:** usage older than 92 days is removed from the ledger and the index, at most once a day.
-- **Review:** stage 1 (sol + grok) returned PROCEED on the seventh run. Real findings were reproduced by a failing test first. 885 tests pass. As the owner decided, this commit had no other second stage.
-- **Installed** on this Mac. All 48,386 earlier records were kept and 4,238 were converted from the SQLite-only version, with equal token totals. Old data files were deleted; backups are kept.
-- **PR #167:** pushed, title and description rewritten, conflict with `main` gone. Its two workflows wait for a maintainer's approval, so there is no CI result yet.
+- **Review of 88ce71f:** stage 1 (sol + grok) returned PROCEED on the seventh run. Real findings were reproduced by a failing test first. 885 tests pass. As the owner decided, this commit had no other second stage.
+- **Fable use and reset date (fde6e0d):** when `claude /usage` gives no Fable limit, the Claude Code card shows Fable tokens and estimated cost for the last 7 days. A weekly reset date printed with a year is now read; before, it was left blank. 886 tests pass; an independent review, then sol + grok, returned PROCEED.
+- **Installed** on this Mac: 88ce71f, then fde6e0d. The reset date was confirmed in the installed app; the Fable row was only checked in a rendered image. With 88ce71f, all 48,386 earlier records were kept and 4,238 were converted from the SQLite-only version, with equal token totals. Old data files were deleted; backups are kept.
+- **PR #167:** pushed, title and description rewritten, conflict with `main` gone. The description now has the benchmark and the fde6e0d changes. Its two workflows still wait for a maintainer's approval, so there is no CI result yet.
 
 **Plan items that changed since 2026-12-19**
 
@@ -164,7 +166,8 @@ Measured on one Mac by hand, not with the S1 script or a seeded fixture. Growth 
 - T2-3: debounce max-wait and minimum refresh interval. Not started.
 - T2-4: `LimitEngine` percent-parity tests. Not started.
 - P0: no `Scripts/measure-s2-soak.sh` and no seeded S1 fixture. In `measure-s1-footprint.sh`, a missing binary still exits 1, the same code as "over budget". `S1_BUDGET_MB=100` is therefore not a CI gate yet.
-- Memory of the installed app over a normal day, and with the dashboard open, has not been measured on 88ce71f.
+- Memory of the installed app over a normal day, and with the dashboard open, has not been measured. The installed fde6e0d was only watched for the first minutes: 19 MB settled, peak 66 MB.
+- Fable row: look at it once in the installed app.
 
 ---
 
