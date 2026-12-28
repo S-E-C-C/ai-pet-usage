@@ -541,6 +541,7 @@ struct TodayView: View {
                                   antigravityQuota: snap.providerId == "antigravity" ? dash.antigravityQuota : nil,
                                   cursorQuota: snap.providerId == "cursor-ide" && model.cursorPlanQuotaActive
                                     ? model.cursorQuota.status.snapshot : nil,
+                                  fableWeek: snap.providerId == "claude-code" ? dash.fableWeek : nil,
                                   now: now)
                     }
                 }
@@ -761,6 +762,7 @@ struct AgentCard: View {
     let reported: ProviderReportedLimits?
     let antigravityQuota: AntigravityQuotaSnapshot?
     let cursorQuota: CursorQuotaSnapshot?
+    let fableWeek: FableWeekUsage?
     /// 相對時間片段的單一時刻(D46/D51:投影不自讀 `Date()`)。
     let now: Date
 
@@ -796,6 +798,12 @@ struct AgentCard: View {
             if limits.groups.isEmpty {
                 Text("Limits · not provided by this source").foregroundStyle(Theme.textMuted)
             }
+            // With a current Fable limit its meter is above; otherwise show the use, without a bar.
+            if let fableWeek, limit?.modelScopedWeekly?.contains(where: {
+                ClaudeScopedDisplay.chromeId(forDisplayName: $0.displayName) == ClaudeScopedDisplay.fableId
+            }) != true {
+                fableUsage(fableWeek)
+            }
             activityLine
 
             if let err = snapshot.shareSafeError {
@@ -808,6 +816,25 @@ struct AgentCard: View {
         // owner spike#3 §3:卡片填滿 LazyVGrid 列高 → 同一列的灰卡等高。
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func fableUsage(_ use: FableWeekUsage) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Fable").font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 4)
+                Text("no limit reading").font(.caption2).foregroundStyle(Theme.textMuted)
+            }
+            HStack(spacing: 6) {
+                Text("7 days").frame(width: 78, alignment: .leading).foregroundStyle(Theme.textMuted)
+                Text("\(tk(use.tokens.total)) tokens · \(costText(use.cost))")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+        .help("Fable use in Claude Code on this Mac in the last 7 days; the cost is an estimate. The app has no current Fable limit reading from claude /usage.")
     }
 
     /// Burn rate, when the limit will run out at this pace, and the last use.

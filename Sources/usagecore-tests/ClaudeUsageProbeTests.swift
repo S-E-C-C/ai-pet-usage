@@ -88,6 +88,12 @@ final class ClaudeUsageProbeTests: XCTestCase {
         XCTAssertEqual(ClaudeUsageProbe.parseReset("Resets Jan 2 at 7am (UTC)", now: date("2026-12-30T10:00:00Z")),
                        date("2027-01-02T07:00:00Z"))
         // 畫面截斷的時區 / 垃圾 → nil(不猜)。
+        // Real screen, Claude Code 2.1.358: a reset in another year carries the year, and text follows the zone.
+        XCTAssertEqual(ClaudeUsageProbe.parseReset("Resets Jan 1, 2027 at 7am (Asia/Tokyo) · day 4 of 7", now: date("2026-12-28T01:00:00Z")),
+                       date("2026-12-31T22:00:00Z"))
+        XCTAssertEqual(ClaudeUsageProbe.parseReset("Resets Jan 1, 2028 at 7am (UTC)", now: date("2026-12-28T01:00:00Z")),
+                       date("2028-01-01T07:00:00Z"), "a printed year is used as is, not the nearest one")
+        XCTAssertNil(ClaudeUsageProbe.parseReset("Resets Feb 29, 2027 at 7am (UTC)", now: date("2026-12-28T01:00:00Z")))
         XCTAssertNil(ClaudeUsageProbe.parseReset("Resets 7am (Asia/Toky)", now: early))
         XCTAssertNil(ClaudeUsageProbe.parseReset("Resets soon", now: early))
         XCTAssertNil(ClaudeUsageProbe.parseReset("Resets 13pm (UTC)", now: early))

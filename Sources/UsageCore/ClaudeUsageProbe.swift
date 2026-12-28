@@ -168,17 +168,17 @@ public enum ClaudeUsageProbe {
     /// "Resets 11:59am (Asia/Tokyo)" / "Resets Nov 20 at 7am (Asia/Tokyo)" → Date。
     /// 時區無法辨識(畫面被截斷,如 "Asia/Toky")或格式不符 → nil(重置時間可缺,不猜)。
     static func parseReset(_ line: String, now: Date) -> Date? {
-        let pattern = #"Resets\s+(?:([A-Z][a-z]{2})\s+(\d{1,2})\s+at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)"#
+        let pattern = #"Resets\s+(?:([A-Z][a-z]{2})\s+(\d{1,2})(?:,\s*(\d{4}))?\s+at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)"#
         guard let re = try? NSRegularExpression(pattern: pattern),
               let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
         func group(_ i: Int) -> String? {
             guard let r = Range(m.range(at: i), in: line) else { return nil }
             return String(line[r])
         }
-        guard let tzName = group(6), let tz = TimeZone(identifier: tzName),
-              let hour12 = group(3).flatMap(Int.init), (1...12).contains(hour12),
-              let ampm = group(5) else { return nil }
-        let minute = group(4).flatMap(Int.init) ?? 0
+        guard let tzName = group(7), let tz = TimeZone(identifier: tzName),
+              let hour12 = group(4).flatMap(Int.init), (1...12).contains(hour12),
+              let ampm = group(6) else { return nil }
+        let minute = group(5).flatMap(Int.init) ?? 0
         guard (0...59).contains(minute) else { return nil }
         let hour = (hour12 % 12) + (ampm == "pm" ? 12 : 0)
 
@@ -206,9 +206,10 @@ public enum ClaudeUsageProbe {
         if let mon = group(1), let day = group(2).flatMap(Int.init) {
             let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
             guard let mi = months.firstIndex(of: mon), (1...31).contains(day), let year = comps.year else { return nil }
-            // 畫面不帶年份:取前一年/今年/明年中離 now 最近者(Dec 30 看到 "Jan 2" → 明年;
+            // 畫面帶年份("Jan 1, 2027")就用該年;不帶年份:取前一年/今年/明年中離 now 最近者(Dec 30 看到 "Jan 2" → 明年;
             // Jan 1 看到剛過的 "Dec 31" → 去年)。不存在的日期("Nov 31")→ nil,不滾成下個月。
-            let candidates = [year - 1, year, year + 1].compactMap { y -> Date? in
+            let years = group(3).flatMap(Int.init).map { [$0] } ?? [year - 1, year, year + 1]
+            let candidates = years.compactMap { y -> Date? in
                 var c = comps
                 c.year = y
                 c.month = mi + 1

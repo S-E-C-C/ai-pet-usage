@@ -32,6 +32,12 @@ public struct TodayUTCTotals: Sendable, Equatable {
     }
 }
 
+/// Fable use in Claude Code over the last 7 days, from the local logs. Not a limit: there is no percentage.
+public struct FableWeekUsage: Sendable, Equatable {
+    public var tokens = TokenBreakdown.zero
+    public var cost = CostResult.zero
+}
+
 public struct DashboardState: Sendable {
     public var generatedAt: Date
     public var snapshots: [UsageSnapshot]
@@ -52,6 +58,8 @@ public struct DashboardState: Sendable {
     public var lastRefreshAt: Date?
     /// Official multi-bucket quota from `agy /usage` (Gemini / Claude+GPT).
     public var antigravityQuota: AntigravityQuotaSnapshot?
+    /// nil when Claude Code is off.
+    public var fableWeek: FableWeekUsage?
     /// `false` when `dashboard(todayChrome: false)` omitted chart slices; carry-forward uses `preservingTodayAnalytics`.
     public var todayAnalyticsIncluded: Bool
     /// Charts were copied from a prior dashboard (eligible as carry source on the next lite refresh).
@@ -78,7 +86,7 @@ public struct DashboardState: Sendable {
                 dataQuality: [String], lastRefreshAt: Date?,
                 antigravityQuota: AntigravityQuotaSnapshot? = nil,
                 todayAnalyticsIncluded: Bool = true, todayChartsCarriedForward: Bool = false,
-                todayUTC: TodayUTCTotals = .zero) {
+                todayUTC: TodayUTCTotals = .zero, fableWeek: FableWeekUsage? = nil) {
         self.generatedAt = generatedAt
         self.snapshots = snapshots
         self.limitStates = limitStates
@@ -87,6 +95,7 @@ public struct DashboardState: Sendable {
         self.todayCost = todayCost
         self.todayByProvider = todayByProvider
         self.todayUTC = todayUTC
+        self.fableWeek = fableWeek
         self.burnRateTokensPerHour = burnRateTokensPerHour
         self.burnCostPerHour = burnCostPerHour
         self.hourly = hourly
@@ -957,6 +966,17 @@ public actor UsageCoordinator {
         }
         let burnCost = burnCostAcc.knownUSD
 
+        var fableWeek: FableWeekUsage?
+        if settings.enabledProviders.contains("claude-code") {
+            var acc = FableWeekUsage()
+            ledger.forEachEvent(in: DateInterval(start: now.addingTimeInterval(-7 * 86400), end: now),
+                                providerId: "claude-code", modelContaining: "fable") {
+                acc.tokens = acc.tokens + $0.tokens
+                acc.cost = acc.cost + self.pricing.cost(of: $0)
+            }
+            fableWeek = acc
+        }
+
         var quality: [String] = []
         // C-MF8:狀態檔 poison 由 loadError 中央推導 → report/diag/status 重算 dashboard 時也看得到
         //(不只 refresh 當下的暫時 dash);兩個 sink 皆辨識為誠實、無路徑的固定模板。
@@ -1021,7 +1041,8 @@ public actor UsageCoordinator {
             // frozen past reading and must not be presented as the live official quota.
             antigravityQuota: antigravityOfficialQuotaEnabled ? AntigravityQuotaStore.load(dataDir: dataDir) : nil,
             todayAnalyticsIncluded: todayChrome,
-            todayUTC: TodayUTCTotals(totals: utcTotals, cost: utcCost, tokensByProvider: utcByProvider)
+            todayUTC: TodayUTCTotals(totals: utcTotals, cost: utcCost, tokensByProvider: utcByProvider),
+            fableWeek: fableWeek
         )
     }
 

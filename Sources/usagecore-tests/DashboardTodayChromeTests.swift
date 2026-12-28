@@ -68,6 +68,35 @@ final class DashboardTodayChromeTests: XCTestCase {
         XCTAssertEqual(westDash.todayUTC.totals.input, 110, "UTC day: utcOnly + both")
     }
 
+    /// The Fable row on the Claude card: Claude Code only, Fable models only, `[now - 7 days, now)`.
+    func testFableWeekCountsOnlyClaudeCodeFableInSevenDays() {
+        let now = date("2026-08-15T12:00:00Z")
+        func ev(_ id: String, _ provider: String, _ model: String?, daysAgo: Double, input: Int) -> UsageEvent {
+            UsageEvent(id: id, providerId: provider, projectId: "fable", projectName: "fable", modelId: model,
+                       timestamp: now.addingTimeInterval(-daysAgo * 86400), tokens: TokenBreakdown(input: input),
+                       sourceKind: "test")
+        }
+        func week(_ events: [UsageEvent], enabled: Set<String> = ["claude-code"]) -> FableWeekUsage? {
+            let dir = dtcTempDir()
+            _ = UsageLedger(fileURL: ledgerFile(dir)).add(events)
+            let coord = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: enabled), adapters: [])
+            return dtcDashboard(coord, now: now, todayChrome: false).fableWeek
+        }
+        let use = week([
+            ev("a", "claude-code", "claude-fable-5", daysAgo: 1, input: 1_000_000),
+            ev("edge", "claude-code", "Claude-Fable-5-1", daysAgo: 7, input: 1_000_000),
+            ev("old", "claude-code", "claude-fable-5", daysAgo: 7.001, input: 7),
+            ev("future", "claude-code", "claude-fable-5", daysAgo: 0, input: 7),
+            ev("opus", "claude-code", "claude-opus-5-6", daysAgo: 1, input: 7),
+            ev("none", "claude-code", nil, daysAgo: 1, input: 7),
+            ev("cursor", "cursor-ide", "claude-fable-5-2-medium", daysAgo: 1, input: 7),
+        ])
+        XCTAssertEqual(use?.tokens.total, 2_000_000)
+        XCTAssertTrue((use?.cost.knownUSD ?? 0) >= 10, "priced: \(String(describing: use?.cost))")
+        XCTAssertEqual(week([]), FableWeekUsage(), "no Fable use is 0, not missing")
+        XCTAssertNil(week([], enabled: ["codex"]))
+    }
+
     func testTodayChromeFalseSkipsThreeLedgerWalks() {
         // Pin the zone: in a UTC+12 zone local midnight would equal `now` and exclude every event.
         let saved = NSTimeZone.default

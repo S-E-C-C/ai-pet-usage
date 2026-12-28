@@ -510,13 +510,17 @@ public final class UsageLedger {
     /// Number of full or partial walks over the events (tests count them).
     var forEachEventWalkCount = 0
 
-    /// Calls `body` for each event in `[interval.start, interval.end)`, oldest first.
-    public func forEachEvent(in interval: DateInterval, providerId: String? = nil, _ body: (UsageEvent) -> Void) {
+    /// Calls `body` for each event in `[interval.start, interval.end)`, oldest first. `modelContaining` keeps
+    /// only models whose id contains that text (ASCII letters in any case).
+    public func forEachEvent(in interval: DateInterval, providerId: String? = nil, modelContaining: String? = nil,
+                             _ body: (UsageEvent) -> Void) {
         forEachEventWalkCount += 1
         var values: [Any?] = [interval.start.timeIntervalSince1970, interval.end.timeIntervalSince1970]
         if let providerId { values.append(providerId) }
+        if let modelContaining { values.append(modelContaining) }
         read("SELECT \(Self.columns) FROM events WHERE time >= ? AND time < ?"
              + (providerId == nil ? "" : " AND provider = (SELECT id FROM names WHERE text = ?)")
+             + (modelContaining == nil ? "" : " AND model IN (SELECT id FROM names WHERE instr(lower(text), lower(?)) > 0)")
              + " ORDER BY time, seq", values) { row in
             autoreleasepool { body(event(row)) }
             return true
