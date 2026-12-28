@@ -81,6 +81,30 @@ Estimates. Whole-file counts are measured; edits inside shared files are estimat
 
 A + B = about 31%. A + B + C = about 43%. Keeping OpenCode and OpenRouter costs about 1,950 lines of the cut.
 
+## Benchmark: before and after (2026-12-28)
+
+`683c31e` (before this plan) against `88ce71f`. Release builds on one Mac, each with its own copy of the same data (about 52,700 usage
+records, 483 MB of Claude logs, 437 MB of Codex logs), in a separate home folder with online quota checks off.
+
+| Test | Before | After |
+|---|---|---|
+| `aipet status`, saved numbers (20 runs) | 259 ms, peak 74 MB | 13 ms, peak 5 MB |
+| Refresh with nothing new (10 runs) | 0.29 s, peak 85 MB | 0.05 s, peak 11 MB |
+| First run from all logs (3 runs) | 1.88 s, peak 742 MB | 1.87 s, peak 23 MB |
+| App memory, peak since launch | 777 MB | 59 MB |
+| App memory after 45 s / 5 min / 8 min | 609 / 464 / 205 MB | 17 / 17 / 17 MB |
+| Production Swift lines | 30,816 | 20,838 (32% less) |
+| App binary / command-line binary | 11.4 / 5.9 MB | 8.9 / 4.7 MB |
+
+- **Goals:** memory is under 20 MB when settled, not at launch or during a refresh. Reading is close to instant. The code is 32% smaller,
+  not 50%. The first run is no faster.
+- **Same results:** both versions ended with the same number of records. The Codex 5h limit differed (18% before, 19% after): the old version
+  went back to an older reading.
+- **Limits of the test:** the app ran once per version, for 8 minutes, both at the same time, with the dropdown closed and a log line
+  added every 15 s. The old app was still releasing memory when the test ended. The new app ran with `MallocSpaceEfficient=1`, as its
+  Info.plist sets.
+- **Installed app** (`fde6e0d`, real data, online checks on): 19 MB settled, 47 MB seen just after a refresh, peak 66 MB since launch.
+
 ## Order
 
 1. A, one feature per commit. 2. Storage and the two-process split. 3. Rest of B. 4. Whatever is chosen from C.
