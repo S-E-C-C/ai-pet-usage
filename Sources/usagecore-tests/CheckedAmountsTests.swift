@@ -66,6 +66,12 @@ enum CheckedArithmeticChild {
             return StatusRenderer.statusText(dashboard: d, headline: "h", full: false, now: T0).contains("today: 9,223,372.04T tokens")
         }),
         ("codex-negative-then-max", { SourceFixtures.codex(["-1", "\(Int.max)"]).events.isEmpty }),
+        ("codex-stored-extreme-without-baseline", {   // 沒有基準標記時,存下的(極端)數字不參與相減:差額就是目前值
+            let stored = ["in": "\(Int.min)", "cached": "\(Int.min)", "out": "\(Int.min)"]
+            return [stored, stored.merging(["baseline": "0"]) { $1 }].allSatisfy { context in
+                SourceFixtures.codex(["7"], context: context).events.map { $0.tokens.total.value } == [7]
+            }
+        }),
         ("grok-negative-then-max", { SourceFixtures.grok(["-1", "\(Int.max)"]).events.isEmpty }),
         ("grok-1e19", { SourceFixtures.grok(["1e19", "-1e19"]).events.isEmpty }),
         ("claude-int-max", { SourceFixtures.claude(["\"input_tokens\":\(Int.max),\"output_tokens\":1"]).events.isEmpty }),
@@ -314,17 +320,55 @@ final class CheckedAggregationTests: XCTestCase {
         XCTAssertTrue(zero.isValid && zero.knownUSD == 0)
     }
 
+    /// 某個快取類別沒有費率(或寫入的 TTL 未知)時,合法的數量照舊只讓金額成為估計;無效的數量則讓金額無效,
+    /// 不得因為這一類沒被計價就消失在一個看似合法的金額裡。
+    func testInvalidCountsWithoutARateMakeTheCostInvalid() {
+        let r = registry(3, 15)   // 沒有任何快取費率
+        let kinds: [(String, (Int) -> TokenBreakdown)] = [
+            ("cacheRead", { TokenBreakdown(input: 1_000_000, cacheRead: $0) }),
+            ("cacheWrite5m", { TokenBreakdown(input: 1_000_000, cacheWrite5m: $0) }),
+            ("cacheWrite1h", { TokenBreakdown(input: 1_000_000, cacheWrite1h: $0) }),
+            ("cacheWriteUnknown", { TokenBreakdown(input: 1_000_000, cacheWriteUnknown: $0) }),
+        ]
+        for (name, tokens) in kinds {
+            let bad = r.cost(of: event("a", tokens(-5), model: "m"))
+            XCTAssertFalse(bad.knownUSD.isValid, name)
+            XCTAssertEqual(ReportGenerator.costDisplay(bad).value, "invalid", name)
+            let ok = r.cost(of: event("b", tokens(5), model: "m"))
+            XCTAssertEqual(ok.knownUSD.value, 3.0, name)   // 1,000,000 input × $3/M;5 個快取 token 沒有費率,不計
+            XCTAssertTrue(ok.isEstimated, name)
+        }
+    }
+
+    /// 報告的「用量無效」說明只看報告期間本身,不沿用 dashboard(今天)的說明。
+    func testReportNoteFollowsTheReportPeriod() {
+        let threeDaysAgo = 3 * 86_400.0
+        let c = coordinator([event("bad", TokenBreakdown(input: -5)), event("good", TokenBreakdown(input: 100), secondsAgo: threeDaysAgo)])
+        let goodDay = Calendar.current.dateInterval(of: .day, for: T0.addingTimeInterval(-threeDaysAgo))!
+        let today = sync { await c.reportData(kind: .today, now: T0) }
+        XCTAssertTrue(today.dataQuality.contains(UsageCoordinator.invalidTotalsNote), "\(today.dataQuality)")
+        let valid = sync { await c.reportData(kind: .range(goodDay, title: "t"), now: T0) }
+        XCTAssertFalse(valid.dataQuality.contains(UsageCoordinator.invalidTotalsNote), "\(valid.dataQuality)")
+        XCTAssertEqual(valid.totals.total.value, 100)
+        let both = sync { await c.reportData(kind: .range(DateInterval(start: goodDay.start, end: T0), title: "t"), now: T0) }
+        XCTAssertTrue(both.dataQuality.contains(UsageCoordinator.invalidTotalsNote), "\(both.dataQuality)")
+    }
+
     func testBundledPricesAreAllValid() {
         let prices = PricingRegistry.loadDefault(overridesURL: nil).entries + PricingRegistry.builtInDefaults
         XCTAssertGreaterThan(prices.count, 50)
         for p in prices {
             let rates = [p.inputPerMillion, p.outputPerMillion, p.cacheReadPerMillion, p.cacheWrite5mPerMillion, p.cacheWrite1hPerMillion,
                          p.fast?.inputPerMillion, p.fast?.outputPerMillion, p.fast?.cacheReadPerMillion, p.fast?.cacheWrite5mPerMillion, p.fast?.cacheWrite1hPerMillion]
+            // 判準獨立於受檢型別:有限且非負;受檢型別的判定必須與之一致。
+            XCTAssertTrue(rates.compactMap { $0 }.allSatisfy { $0.isFinite && $0 >= 0 }, p.id)
             XCTAssertTrue(rates.compactMap { $0 }.allSatisfy { CheckedDouble($0).isValid }, p.id)
         }
     }
 
-    /// 所有文字介面:無效的今日用量必須印出無效字樣;不得出現「0 tokens」或「$0.00」。
+    /// 所有文字介面:無效的今日用量必須印出無效字樣,不得印成「0 tokens」。這些 fixture 的模型沒有價目,
+    /// 金額欄的 $0.00 是「已定價部分」,一律帶著未定價／部分標記(`+`、`(partial)`、`+invalid tokens unpriced`),
+    /// 不會單獨呈現成合法的 $0.00;金額本身無效時印出無效字樣(最後一段)。
     func testEveryTextConsumerShowsInvalidInsteadOfZero() throws {
         for (name, events) in bad {
             let c = coordinator(events, budget: 1000)
@@ -340,7 +384,11 @@ final class CheckedAggregationTests: XCTestCase {
             let diag = DiagnosticReport.collect(dashboard: d, sourceStates: [], settings: CoreSettings(),
                                                 app: DiagnosticAppInfo(version: nil, channel: nil, os: "1"), now: T0)
             XCTAssertTrue(diag.quality.contains { $0.code == "usageTotalsInvalid" }, name)
-            XCTAssertFalse([diag.providers[0].input, diag.providers[0].output].contains(0) && diag.providers[0].input != nil, name)
+            // 逐 fixture 手寫:無效的欄位是 nil(不是 0);合法的欄位照實(包括真正的 0)
+            let expectedDiag: [String: [Int?]] = ["max+1": [nil, 0, 0], "total overflow": [Int.max, 1, 0], "negative then max": [nil, 0, 0],
+                                                  "negative cancels": [nil, 0, 0], "negative cancels inside one event": [nil, 5, 0]]
+            let p = diag.providers[0]
+            XCTAssertEqual([p.input, p.output, p.cache], expectedDiag[name] ?? [-1], name)
             XCTAssertTrue(MoodEngine.evaluate(dashboard: d, pet: PetStateData(now: T0), warnThreshold: 80, now: T0).summary.contains("burn invalid/h"), name)
             XCTAssertEqual(ReportGenerator.costDisplay(d.todayCost).value, "Pricing unavailable", name)
         }
@@ -352,7 +400,7 @@ final class CheckedAggregationTests: XCTestCase {
             .contains(#"<div class="k">Estimated cost</div><div class="v">invalid</div>"#))
     }
 
-    func testLimitsDoNotTurnInvalidUsageIntoAPercentOrProjection() {
+    func testLimitsDoNotTurnInvalidUsageIntoAPercentOrProjection() throws {
         var s = CoreSettings(retentionDays: 36_500, claudeFiveHourTokenBudget: 1000, claudeWeeklyTokenBudget: 1000)
         for (name, events) in bad {
             let st = LimitEngine(stateURL: nil).limitState(providerId: "claude-code", ledger: ledger(events), settings: s, now: T0)
@@ -360,10 +408,17 @@ final class CheckedAggregationTests: XCTestCase {
             XCTAssertEqual(st.fiveHour.usedTokens, .invalid, name)
             XCTAssertEqual(EstimateRowText.render(window: st.weekly, kind: .weekly, now: T0).main, "invalid tokens", name)
         }
-        // 無效的區塊用量不落地成任何數字
+        // 無效的區塊用量不落地成任何數字:先存一個合法值,再記一次無效 → 狀態檔照常寫出,用量欄位被移除(不是 0,也不是舊值)
         let url = makeTempDir().appendingPathComponent("limits-state.json")
-        _ = LimitEngine(stateURL: url).noteEstimatedBlock(providerId: "claude-code", blockEnd: T0, blockTokens: .invalid, now: T0)
-        XCTAssertFalse(String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self).contains("estimatedBlockTokens"))
+        let engine = LimitEngine(stateURL: url)
+        _ = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: T0, blockTokens: 500, now: T0)
+        let before = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(before.contains("\"estimatedBlockTokens\":500"), before)
+        _ = engine.noteEstimatedBlock(providerId: "claude-code", blockEnd: T0, blockTokens: .invalid, now: T0)
+        let after = try Data(contentsOf: url)
+        XCTAssertNotNil(try? JSONSerialization.jsonObject(with: after), "狀態檔必須仍可解碼")
+        let text = String(decoding: after, as: UTF8.self)
+        XCTAssertTrue(text.contains("estimatedBlockEnd") && !text.contains("estimatedBlockTokens"), text)
         // 極端但合法的預算:倒數不得 trap
         s.claudeFiveHourTokenBudget = .max
         let st = LimitEngine(stateURL: nil).limitState(providerId: "claude-code", ledger: ledger([event("a", TokenBreakdown(input: 1_100))]), settings: s, now: T0)

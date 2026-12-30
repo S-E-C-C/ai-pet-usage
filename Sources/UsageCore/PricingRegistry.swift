@@ -218,20 +218,27 @@ public struct PricingRegistry: Sendable {
         usd += Self.charge(t.output, perMillion: outputRate)
         if t.cacheRead > 0 {
             if let p = cacheReadRate { usd += Self.charge(t.cacheRead, perMillion: p) }
-            else { estimated = true }
+            else { Self.markUnpriced(t.cacheRead, usd: &usd, estimated: &estimated) }
         }
         if t.cacheWrite5m > 0 {
             if let p = cacheWrite5mRate { usd += Self.charge(t.cacheWrite5m, perMillion: p) }
-            else { estimated = true }
+            else { Self.markUnpriced(t.cacheWrite5m, usd: &usd, estimated: &estimated) }
         }
         if t.cacheWrite1h > 0 {
             if let p = cacheWrite1hRate { usd += Self.charge(t.cacheWrite1h, perMillion: p) }
-            else { estimated = true }
+            else { Self.markUnpriced(t.cacheWrite1h, usd: &usd, estimated: &estimated) }
         }
         // TTL 未知的快取寫入無從逐類計價 → 該部分未入帳,結果標 estimated(下界;
         // R2 codex F11:不得呈現成「免費」的精確值)。
-        if t.cacheWriteUnknown > 0 { estimated = true }
+        if t.cacheWriteUnknown > 0 { Self.markUnpriced(t.cacheWriteUnknown, usd: &usd, estimated: &estimated) }
         return CostResult(knownUSD: usd, unknownModelTokens: 0, isEstimated: estimated)
+    }
+
+    /// 沒有費率可計的 token 類別:合法的數量照舊只讓結果成為估計(下界);數量無效則金額無效 ——
+    /// 不得因為這一類沒有費率、沒被計價,就讓無效的數量消失在一個看似合法的金額裡。
+    private static func markUnpriced(_ tokens: CheckedInt, usd: inout CheckedDouble, estimated: inout Bool) {
+        estimated = true
+        if !tokens.isValid { usd = .invalid }
     }
 
     /// 單一 token 類別的費用。token 數無效、或費率為負 / 非有限(手改的覆寫檔可能如此)→ 無效金額;

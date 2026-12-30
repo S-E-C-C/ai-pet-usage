@@ -22,6 +22,27 @@ func XCTAssertEqual(_ a: Double?, _ b: Double, accuracy: Double, _ message: Stri
     XCTAssertEqual(x, b, accuracy: accuracy, message, file: file, line: line)
 }
 
+// 受檢型別的排序把無效值排在所有合法值之後(`invalid > 0` 為真),泛型的 `XCTAssertGreaterThan` 因此會
+// 讓無效值通過,連 `x ?? -1` 這種「缺席就失敗」的寫法也會失效。這兩個多載讓任一邊無效的比較一律失敗;
+// 兩邊都合法時與比較原始數值完全相同。
+func XCTAssertGreaterThan(_ a: CheckedInt, _ b: CheckedInt, _ message: String = "",
+                          file: StaticString = #file, line: UInt = #line) {
+    guard let x = a.value, let y = b.value else {
+        TestRun.assertions += 1
+        return TestRun.fail("\(a) / \(b): invalid count\(message.isEmpty ? "" : " — \(message)")", file: file, line: line)
+    }
+    XCTAssertGreaterThan(x, y, message, file: file, line: line)
+}
+
+func XCTAssertGreaterThan(_ a: CheckedDouble, _ b: CheckedDouble, _ message: String = "",
+                          file: StaticString = #file, line: UInt = #line) {
+    guard let x = a.value, let y = b.value else {
+        TestRun.assertions += 1
+        return TestRun.fail("\(a) / \(b): invalid amount\(message.isEmpty ? "" : " — \(message)")", file: file, line: line)
+    }
+    XCTAssertGreaterThan(x, y, message, file: file, line: line)
+}
+
 extension LimitWindowState {
     init(usedPercent: Double? = nil, usedTokens: Int?, budgetTokens: Int? = nil, resetAt: Date? = nil,
          windowMinutes: Int, confidence: Confidence, idle: Bool = false, corrected: Bool = false) {

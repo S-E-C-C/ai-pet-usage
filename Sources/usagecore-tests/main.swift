@@ -1406,6 +1406,8 @@ runSuite("CheckedAggregationTests", [
     ("testInvalidEventAffectsOnlyTotalsThatContainIt", checkedAggregation.testInvalidEventAffectsOnlyTotalsThatContainIt),
     ("testInvalidRatesAndAmountsMakeTheCostInvalid", checkedAggregation.testInvalidRatesAndAmountsMakeTheCostInvalid),
     ("testInvalidReportedCostNeverReadsAsZero", checkedAggregation.testInvalidReportedCostNeverReadsAsZero),
+    ("testInvalidCountsWithoutARateMakeTheCostInvalid", checkedAggregation.testInvalidCountsWithoutARateMakeTheCostInvalid),
+    ("testReportNoteFollowsTheReportPeriod", checkedAggregation.testReportNoteFollowsTheReportPeriod),
     ("testBundledPricesAreAllValid", checkedAggregation.testBundledPricesAreAllValid),
     ("testEveryTextConsumerShowsInvalidInsteadOfZero", checkedAggregation.testEveryTextConsumerShowsInvalidInsteadOfZero),
     ("testLimitsDoNotTurnInvalidUsageIntoAPercentOrProjection", checkedAggregation.testLimitsDoNotTurnInvalidUsageIntoAPercentOrProjection),

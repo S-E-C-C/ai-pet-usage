@@ -550,7 +550,8 @@ struct LimitsPricingSettings: View {
         // .unattributed(nil modelId)無模型可定價 —— D1 已將其自清單過濾,此 guard 為防禦性兜底。
         guard let modelId = m.modelId else { return }
         guard let input = Double(inputPrice), let output = Double(outputPrice) else { return }
-        // 負價、nan、inf 與無法解析的文字同樣不接受(編輯列維持開啟)。
+        // 負價、nan、inf 不接受(編輯列維持開啟);輸入與輸出價格無法解析時已在上一行拒收。
+        // 快取價格空白或無法解析時照舊視為「沒有快取價格」(與改動前相同)。
         guard [input, output, Double(cachePrice) ?? 0].allSatisfy({ CheckedDouble($0).isValid }) else { return }
         let price = ModelPrice(
             providerId: m.providerId, modelId: modelId, displayName: modelId,

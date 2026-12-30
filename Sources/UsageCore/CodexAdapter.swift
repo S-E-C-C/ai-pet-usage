@@ -219,11 +219,13 @@ public struct CodexAdapter: ProviderAdapter {
                     ctx.totalInput = input; ctx.totalCached = cached; ctx.totalOutput = output
                 }
 
-                var dIn = input - ctx.totalInput
-                var dCached = cached - ctx.totalCached
-                var dOut = output - ctx.totalOutput
-                if !ctx.hasBaseline {
-                    dIn = input; dCached = cached; dOut = output
+                // 沒有基準時差額就是目前值;存下的數字(舊版或損壞的檔案可能是極端值)只在有基準時才參與相減。
+                // 有基準時兩邊都在 [0, 2^53] 之內(不合法的基準已在上面重新定過),相減不會溢位。
+                var dIn = input
+                var dCached = cached
+                var dOut = output
+                if ctx.hasBaseline {
+                    dIn = input - ctx.totalInput; dCached = cached - ctx.totalCached; dOut = output - ctx.totalOutput
                 }
                 // 累計值倒退(異常/重置)時以目前值為新基準,不產生負事件。
                 if dIn < 0 || dCached < 0 || dOut < 0 { dIn = 0; dCached = 0; dOut = 0 }

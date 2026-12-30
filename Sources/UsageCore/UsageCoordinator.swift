@@ -1661,6 +1661,14 @@ public actor UsageCoordinator {
             }
         }
 
+        // 「用量無效」說明只看報告期間本身:dashboard 的說明是依今天算的,不得帶進一份期間有效的報告;
+        // 期間無效則一定要有(dashboard 已有就沿用原位置)。
+        let periodValid = totals.total.isValid && cost.isValid
+        let quality = periodValid
+            ? dash.dataQuality.filter { $0 != Self.invalidTotalsNote }
+            : (dash.dataQuality.contains(Self.invalidTotalsNote) ? dash.dataQuality
+                                                                  : dash.dataQuality + [Self.invalidTotalsNote])
+
         return ReportData(
             title: title,
             period: period,
@@ -1675,8 +1683,7 @@ public actor UsageCoordinator {
             buckets: buckets,
             pricingRows: pricingRows,
             unknownModels: unknown,
-            dataQuality: dash.dataQuality.contains(Self.invalidTotalsNote) || (totals.total.isValid && cost.isValid)
-                ? dash.dataQuality : dash.dataQuality + [Self.invalidTotalsNote],
+            dataQuality: quality,
             petSummary: petSummary,
             streak: ledger.usageStreak(in: UsageLedger.retainedInterval(retentionDays: settings.retentionDays, now: now),
                                        now: now),   // v3.3 §1:streak 綁 retained window
