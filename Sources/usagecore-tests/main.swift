@@ -6,6 +6,9 @@ if ProcessInfo.processInfo.environment["AIPET_P2_BENCH"] == "1" {
     MemoryP2GuardBenchmark().runFromEnvironmentAndExit()   // never returns
 }
 
+// Checked arithmetic:會讓行程 trap 的邊界案例在子行程執行(由 CheckedAmountsTests 以此 env 重新啟動本執行檔);平時不設,無影響。
+if let name = ProcessInfo.processInfo.environment["AIPET_CHECKED_CHILD"] { CheckedArithmeticChild.run(name) }   // never returns
+
 // 手動註冊(無 XCTest runtime 探索可用)。新增測試方法時記得加進對應清單。
 
 let iso = ISO8601Tests()
@@ -1381,6 +1384,46 @@ runSuite("ProjectInspectorSelectionTests", [
     ("testRetainedKeepsSurvivingSelection", projectInspectorSelection.testRetainedKeepsSurvivingSelection),
     ("testRetainedClearsRemovedSelection", projectInspectorSelection.testRetainedClearsRemovedSelection),
     ("testRetainedNeverResurrects", projectInspectorSelection.testRetainedNeverResurrects),
+])
+
+// Checked arithmetic:受檢型別、彙總與成本傳播、provider 來源數值。
+let checkedAmounts = CheckedAmountsTests()
+runSuite("CheckedAmountsTests", [
+    ("testBoundaryCasesDoNotTerminateTheProcess", checkedAmounts.testBoundaryCasesDoNotTerminateTheProcess),
+    ("testCheckedIntAdditionBoundaries", checkedAmounts.testCheckedIntAdditionBoundaries),
+    ("testCheckedIntSumIsOrderIndependent", checkedAmounts.testCheckedIntSumIsOrderIndependent),
+    ("testInvalidIsNeverZeroInComparisons", checkedAmounts.testInvalidIsNeverZeroInComparisons),
+    ("testCheckedDoubleBoundaries", checkedAmounts.testCheckedDoubleBoundaries),
+    ("testValidArithmeticIsBitIdenticalToPlainTypes", checkedAmounts.testValidArithmeticIsBitIdenticalToPlainTypes),
+    ("testCodingKeepsPersistedBytes", checkedAmounts.testCodingKeepsPersistedBytes),
+    ("testCheckedTypesKeepTheMemoryLayout", checkedAmounts.testCheckedTypesKeepTheMemoryLayout),
+])
+
+let checkedAggregation = CheckedAggregationTests()
+runSuite("CheckedAggregationTests", [
+    ("testLedgerAggregatesFlagInvalidUsage", checkedAggregation.testLedgerAggregatesFlagInvalidUsage),
+    ("testEmptyAndZeroUsageStayValidZero", checkedAggregation.testEmptyAndZeroUsageStayValidZero),
+    ("testInvalidEventAffectsOnlyTotalsThatContainIt", checkedAggregation.testInvalidEventAffectsOnlyTotalsThatContainIt),
+    ("testInvalidRatesAndAmountsMakeTheCostInvalid", checkedAggregation.testInvalidRatesAndAmountsMakeTheCostInvalid),
+    ("testInvalidReportedCostNeverReadsAsZero", checkedAggregation.testInvalidReportedCostNeverReadsAsZero),
+    ("testBundledPricesAreAllValid", checkedAggregation.testBundledPricesAreAllValid),
+    ("testEveryTextConsumerShowsInvalidInsteadOfZero", checkedAggregation.testEveryTextConsumerShowsInvalidInsteadOfZero),
+    ("testLimitsDoNotTurnInvalidUsageIntoAPercentOrProjection", checkedAggregation.testLimitsDoNotTurnInvalidUsageIntoAPercentOrProjection),
+    ("testFeedingIgnoresInvalidUsage", checkedAggregation.testFeedingIgnoresInvalidUsage),
+    ("testNoSourceDefaultsACheckedValueToZero", checkedAggregation.testNoSourceDefaultsACheckedValueToZero),
+])
+
+let sourceValue = SourceValueTests()
+runSuite("SourceValueTests", [
+    ("testSourceRanges", sourceValue.testSourceRanges),
+    ("testClaudeInvalidCountsAreRejectedNotZeroed", sourceValue.testClaudeInvalidCountsAreRejectedNotZeroed),
+    ("testCodexInvalidCumulativeLeavesTheBaselineUntouched", sourceValue.testCodexInvalidCumulativeLeavesTheBaselineUntouched),
+    ("testInvalidStoredBaselineIsRebasedOnce", sourceValue.testInvalidStoredBaselineIsRebasedOnce),
+    ("testGrokInvalidRecordsLeaveTheBaselineUntouched", sourceValue.testGrokInvalidRecordsLeaveTheBaselineUntouched),
+    ("testOpenCodeRejectsCoercedCounters", sourceValue.testOpenCodeRejectsCoercedCounters),
+    ("testOpenCodeInvalidCostKeepsTheAnchor", sourceValue.testOpenCodeInvalidCostKeepsTheAnchor),
+    ("testInvalidLimitPercentIsNotZeroPercent", sourceValue.testInvalidLimitPercentIsNotZeroPercent),
+    ("testImpossibleResetTimeNeitherTrapsNorPoisonsLimitState", sourceValue.testImpossibleResetTimeNeitherTrapsNorPoisonsLimitState),
 ])
 
 finishTestRun()
