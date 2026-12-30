@@ -74,7 +74,7 @@ public enum MoodEngine {
             return "\(code) —"
         }
         let head = providerParts.isEmpty ? "no providers" : providerParts.joined(separator: " · ")
-        let summary = "\(head) · burn \(ReportGenerator.fmtTokens(Int(dashboard.burnRateTokensPerHour)))/h"
+        let summary = "\(head) · burn \(ReportGenerator.fmtTokens(dashboard.burnRateTokensPerHour))/h"
 
         let warnPct = Int(warnThreshold.rounded())
         // 額度來源的可信度(provenance):估計值絕不呈現得像官方(cross-model SEV1)。

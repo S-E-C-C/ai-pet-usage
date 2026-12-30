@@ -475,8 +475,8 @@ final class CumulativeAnchorStore {
                 for (name, v) in [("input", t.input), ("output", t.output), ("cacheRead", t.cacheRead),
                                   ("cacheWrite5m", t.cacheWrite5m), ("cacheWrite1h", t.cacheWrite1h),
                                   ("cacheWriteUnknown", t.cacheWriteUnknown)] {
-                    if v < 0 { return "anchor \(rawKey) pending.event token \(name) is negative" }
-                    if v > counterSaneCap {
+                    guard let n = v.value else { return "anchor \(rawKey) pending.event token \(name) is negative" }
+                    if n > counterSaneCap {
                         return "anchor \(rawKey) pending.event token \(name) exceeds the source sane cap"
                     }
                 }
@@ -489,9 +489,9 @@ final class CumulativeAnchorStore {
                                 output: p.target.output - p.previous.output,
                                 cacheRead: p.target.cacheRead - p.previous.cacheRead,
                                 cacheWrite: p.target.cacheWrite - p.previous.cacheWrite)
-                guard t.input == expected.input, t.output == expected.output,
-                      t.cacheRead == expected.cacheRead,
-                      eventCacheWrite == expected.cacheWrite else {
+                guard t.input.value == expected.input, t.output.value == expected.output,
+                      t.cacheRead.value == expected.cacheRead,
+                      eventCacheWrite.value == expected.cacheWrite else {
                     return "anchor \(rawKey) pending.event tokens do not equal the previous→target delta"
                 }
 

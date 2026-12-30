@@ -99,8 +99,10 @@ public struct CodexAdapter: ProviderAdapter {
                             parseErrors += 1
                             return
                         }
-                        Self.parseLine(line, ctx: &ctx, fileStem: fileStem, byteOffset: hit.byteOffset,
-                                       sourcePath: url.path, events: &events, readings: &readings)
+                        if !Self.parseLine(line, ctx: &ctx, fileStem: fileStem, byteOffset: hit.byteOffset,
+                                           sourcePath: url.path, events: &events, readings: &readings) {
+                            parseErrors += 1
+                        }
                     }
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
                 } catch {
@@ -127,9 +129,11 @@ public struct CodexAdapter: ProviderAdapter {
             guard let dict else { return }
             cwd = dict["cwd"]
             model = dict["model"]
-            totalInput = Int(dict["in"] ?? "") ?? 0
-            totalCached = Int(dict["cached"] ?? "") ?? 0
-            totalOutput = Int(dict["out"] ?? "") ?? 0
+            // 缺鍵 = 0;有鍵卻不是整數 = 損壞的基準(-1,視為無效):當成 0 會把整段累計重算一次。
+            func total(_ key: String) -> Int { dict[key].map { Int($0) ?? -1 } ?? 0 }
+            totalInput = total("in")
+            totalCached = total("cached")
+            totalOutput = total("out")
             hasBaseline = dict["baseline"] == "1"
         }
 
@@ -143,6 +147,9 @@ public struct CodexAdapter: ProviderAdapter {
             d["baseline"] = hasBaseline ? "1" : "0"
             return d
         }
+
+        /// 基準可用於差額計算(舊版可能把負的累計值存成基準)。
+        var baselineIsValid: Bool { [totalInput, totalCached, totalOutput].allSatisfy(SourceValue.isValidCount) }
     }
 
     /// Codex rollout 行的**窄 Decodable**:只宣告解析所需的用量/中繼欄位。session_meta 的
@@ -180,9 +187,11 @@ public struct CodexAdapter: ProviderAdapter {
         }
     }
 
+    /// 回傳 false = 這一行含不合法的數值(該部分不採用,呼叫端計入 parseErrors)。
     static func parseLine(_ line: CodexLine, ctx: inout FileContext, fileStem: String, byteOffset: Int64,
-                          sourcePath: String, events: inout [UsageEvent], readings: inout [RateLimitReading]) {
-        guard let type = line.type else { return }
+                          sourcePath: String, events: inout [UsageEvent], readings: inout [RateLimitReading]) -> Bool {
+        guard let type = line.type else { return true }
+        var valid = true
         let payload = line.payload
         // 與舊碼同義的逐欄後援:外層 timestamp 缺/壞 → 用 payload.timestamp(皆經 ISO8601.parse)。
         let timestamp = line.timestamp.flatMap { ISO8601.parse($0) } ?? payload?.timestamp.flatMap { ISO8601.parse($0) }
@@ -194,13 +203,21 @@ public struct CodexAdapter: ProviderAdapter {
             if let cwd = payload?.cwd { ctx.cwd = cwd }
             if let model = payload?.model { ctx.model = model }
         case "event_msg":
-            guard payload?.type == "token_count" else { return }
-            guard let ts = timestamp else { return }
+            guard payload?.type == "token_count" else { return true }
+            guard let ts = timestamp else { return true }
 
-            if let totals = payload?.info?.total_token_usage {
+            if let totals = payload?.info?.total_token_usage,
+               ![totals.input_tokens, totals.cached_input_tokens, totals.output_tokens].allSatisfy(SourceValue.isValidCount) {
+                valid = false   // 累計值不合法:不產生事件,也不動基準(下一筆合法累計會補回這段差額)
+            } else if let totals = payload?.info?.total_token_usage {
                 let input = totals.input_tokens ?? 0
                 let cached = totals.cached_input_tokens ?? 0
                 let output = totals.output_tokens ?? 0
+                // 既存基準不合法:到目前累計值之間的差額無從得知 → 計一次無效,以目前值重新定基準、不產生事件。
+                if ctx.hasBaseline, !ctx.baselineIsValid {
+                    valid = false
+                    ctx.totalInput = input; ctx.totalCached = cached; ctx.totalOutput = output
+                }
 
                 var dIn = input - ctx.totalInput
                 var dCached = cached - ctx.totalCached
@@ -231,7 +248,11 @@ public struct CodexAdapter: ProviderAdapter {
                 }
             }
 
-            if let limits = payload?.rate_limits {
+            if let limits = payload?.rate_limits,
+               ![limits.primary, limits.secondary].allSatisfy({ $0?.used_percent.map(SourceValue.isValidPercent) ?? true }) {
+                // 任一窗的百分比不合法 → 整筆讀值不採用。只丟掉壞的那一窗會被引擎解讀成「5h 已撤回」而清掉 5h 槽。
+                valid = false
+            } else if let limits = payload?.rate_limits {
                 // Codex 的 primary/secondary 欄位「不」固定對應 5h/週(觀察到 Codex 暫撤 5h 時
                 // 只回報週窗口且放在 primary、secondary 為 null),故以 window_minutes 分類到
                 // 5h/週兩槽,而非 JSON 位置。RateLimitReading 契約:primary=5h、secondary=週。
@@ -254,6 +275,7 @@ public struct CodexAdapter: ProviderAdapter {
         default:
             break
         }
+        return valid
     }
 
     static func parseWindow(_ w: CodexLine.Window?, observedAt: Date) -> RateLimitWindowReading? {
@@ -261,9 +283,9 @@ public struct CodexAdapter: ProviderAdapter {
         let windowMinutes = w.window_minutes ?? 0
         var resetsAt: Date?
         if let unix = w.resets_at {
-            resetsAt = Date(timeIntervalSince1970: unix)
+            resetsAt = SourceValue.date(Date(timeIntervalSince1970: unix))
         } else if let inSeconds = w.resets_in_seconds {
-            resetsAt = observedAt.addingTimeInterval(inSeconds)
+            resetsAt = SourceValue.date(observedAt.addingTimeInterval(inSeconds))
         }
         return RateLimitWindowReading(usedPercent: percent, windowMinutes: windowMinutes, resetsAt: resetsAt)
     }

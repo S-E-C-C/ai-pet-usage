@@ -243,9 +243,10 @@ final class EngineV2Driver: NSObject, @preconcurrency PosePresenting {
     /// 全部取自既有正規化欄位(各 provider 的 lastEventAt 取最新 / 全域 burnRateTokensPerHour)。
     private func currentWorkingTier() -> Int {
         guard let dashboard = model?.dashboard,
-              let lastEvent = dashboard.limitStates.compactMap(\.lastEventAt).max() else { return 0 }
+              let lastEvent = dashboard.limitStates.compactMap(\.lastEventAt).max(),
+              let rate = dashboard.burnRateTokensPerHour.value else { return 0 }   // 速率無效 → 不套用工作動畫
         return EngineV2.workingTier(secondsSinceLastEvent: Date().timeIntervalSince(lastEvent),
-                                    tokensPerHour: dashboard.burnRateTokensPerHour)
+                                    tokensPerHour: rate)
     }
 
     private func quietOrReduceMotionMasks() -> BehaviorMasks {

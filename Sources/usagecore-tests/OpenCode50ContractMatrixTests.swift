@@ -90,7 +90,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
     private func ledger(_ dir: URL) -> UsageLedger {
         UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
     }
-    private func inputTotal(_ dir: URL) -> Int {
+    private func inputTotal(_ dir: URL) -> CheckedInt {
         ledger(dir).events.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
     private func authorityURL(_ dir: URL) -> URL { dir.appendingPathComponent("cumulative-anchors.json") }
@@ -228,7 +228,7 @@ final class OpenCode50ContractMatrixTests: XCTestCase {
         let prev = AnchorCounters(input: 100)
         let target = AnchorCounters(input: 160)
         var tokens = TokenBreakdown(input: 60)
-        tokens.cacheWrite5m = Int.max
+        tokens.cacheWrite5m = CheckedInt(Int.max)
         tokens.cacheWrite1h = 1                       // 相加即溢位
         let ev = UsageEvent(id: "oc2:x", providerId: "opencode", timestamp: Date(),
                             tokens: tokens, sourceKind: "opencode-session")

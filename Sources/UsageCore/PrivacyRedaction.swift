@@ -51,6 +51,7 @@ public enum PrivacyRedaction {
         }
         if lower.contains("history kept") { return prefixed("history kept (provider unavailable during reindex)") }
         if lower.hasPrefix("state read failed") { return "State file unreadable — refresh skipped; existing data preserved" }
+        if lower.hasPrefix("usage totals invalid") { return "Usage totals invalid — a recorded token count, cost or price cannot be added" }
         if lower.hasPrefix("scan-state write failed") { return "State write failed — a rescan will reconcile next refresh" }
         if lower.contains("reindex blocked — compaction unavailable") {
             return prefixed("reindex blocked — compaction unavailable this refresh; history preserved")

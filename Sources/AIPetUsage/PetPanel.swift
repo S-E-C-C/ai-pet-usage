@@ -713,7 +713,7 @@ struct PetView: View {
             let pet = model.petState
             return "\(model.mood.shortReason)\n"
                 + "Lv.\(pet.level) · full \(Int(pet.hunger))%\n"
-                + "\(model.treatsAvailable) treats · \(tk(Int(model.dashboard.burnRateTokensPerHour)))/h"
+                + "\(model.treatsAvailable) treats · \(tk(model.dashboard.burnRateTokensPerHour))/h"
         default:
             let refreshed = timeAgo(model.dashboard.lastRefreshAt)
             let flags = model.orderedLimitStates.map { st in

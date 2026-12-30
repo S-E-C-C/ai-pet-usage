@@ -9,7 +9,8 @@ public enum ResetLabel {
         guard let date else { return "—" }
         let s = date.timeIntervalSince(now)
         if s <= 0 { return "now" }
-        let h = Int(s) / 3600, m = (Int(s) % 3600) / 60
+        guard let whole = Int(exactly: s.rounded(.towardZero)) else { return "—" }   // 遠超任何真實窗口:無法倒數
+        let h = whole / 3600, m = (whole % 3600) / 60
         if h > 48 { return "\(h / 24)d \(h % 24)h" }
         return h > 0 ? "\(h)h \(m)m" : "\(m)m"
     }

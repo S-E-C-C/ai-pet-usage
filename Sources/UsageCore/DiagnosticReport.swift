@@ -73,6 +73,8 @@ public enum QualityCode: String, Codable, Sendable {
     case reindexHistoryMismatch
     /// #48 gate-r1 luna L2/L1:compact 失敗或 raw 可疑而跳過 ⇒ 本輪不得比較,history preserved。
     case reindexCompactionUnavailable
+    /// 彙總含負值、非有限值或溢位;對應的 token 欄位在診斷中為 null。
+    case usageTotalsInvalid
     case other
 }
 
@@ -236,6 +238,7 @@ public struct DiagnosticReport: Encodable, Sendable {
         case .reindexKeptCumulative: return "reindex kept cumulative history — source is not fully rebuildable"
         case .reindexHistoryMismatch: return "reindex blocked — candidate would lose or alter retained history; slice preserved"
         case .reindexCompactionUnavailable: return "reindex blocked — compaction unavailable this refresh; history preserved"
+        case .usageTotalsInvalid: return "usage totals invalid — a recorded token count, cost or price cannot be added"
         case .other: return "other data-quality note (details withheld)"
         }
     }
@@ -263,9 +266,9 @@ public extension DiagnosticReport {
                 status: snap.status.rawValue,
                 error: snap.errorMessage != nil ? DiagnosticErrorCode.refreshFailed.rawValue : nil,
                 lastDataAge: snap.updatedAt.map { AgeBucket(seconds: now.timeIntervalSince($0)).rawValue },
-                input: hasData ? snap.tokenInput : nil,
-                output: hasData ? snap.tokenOutput : nil,
-                cache: hasData ? snap.tokenCache : nil,
+                input: hasData ? snap.tokenInput?.value : nil,
+                output: hasData ? snap.tokenOutput?.value : nil,
+                cache: hasData ? snap.tokenCache?.value : nil,
                 fiveHour: limit.map { window($0.fiveHour, now: now) },
                 weekly: limit.map { window($0.weekly, now: now) }
             ))
@@ -317,7 +320,7 @@ public extension DiagnosticReport {
             guard !w.idle, let p = w.usedPercent, p.isFinite else { return nil }
             return p
         }()
-        let resetIn: Int? = w.resetAt.map { max(0, Int(($0.timeIntervalSince(now) / 60).rounded())) }
+        let resetIn: Int? = w.resetAt.flatMap { Int(exactly: ($0.timeIntervalSince(now) / 60).rounded()) }.map { max(0, $0) }
         return Window(usedPercent: pct, confidence: w.confidence.rawValue,
                       windowMinutes: w.windowMinutes, resetInMinutes: resetIn,
                       idle: w.idle, corrected: w.corrected)
@@ -341,6 +344,9 @@ public extension DiagnosticReport {
         // 無 pid 前綴:state-read 失敗 / 兩種 refresh-skipped
         if s.hasPrefix("state read failed") {
             return Quality(code: QualityCode.stateReadFailed.rawValue, provider: nil, count: nil)
+        }
+        if s.hasPrefix("usage totals invalid") {
+            return Quality(code: QualityCode.usageTotalsInvalid.rawValue, provider: nil, count: nil)
         }
         if s.hasPrefix("scan-state write failed") {
             return Quality(code: QualityCode.stateWriteFailed.rawValue, provider: nil, count: nil)

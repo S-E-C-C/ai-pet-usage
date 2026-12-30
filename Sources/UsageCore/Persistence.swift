@@ -277,6 +277,8 @@ public extension Dictionary where Key == String, Value == Any {
         return nil
     }
     func double(_ key: String) -> Double? {
+        // JSON true / false 會橋接成 1.0 / 0.0:布林不是數字,不得變成看似合法的 0。
+        if let n = self[key] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
         if let v = self[key] as? Double { return v }
         if let v = self[key] as? Int { return Double(v) }
         if let v = self[key] as? NSNumber { return v.doubleValue }

@@ -103,13 +103,13 @@ public enum StatusRenderer {
                 }
             }
             if let limit {
-                lines.append("  burn: \(ReportGenerator.fmtTokens(Int(limit.burnRateTokensPerHour)))/h" +
+                lines.append("  burn: \(ReportGenerator.fmtTokens(limit.burnRateTokensPerHour))/h" +
                              (limit.projectedExhaustionAt.map { "  → limit at \(fmtDate($0))" } ?? "") +
                              (limit.planType.map { "  plan: \(safePlanLabel($0))" } ?? ""))
             }
         }
         lines.append(String(repeating: "─", count: 72))
-        lines.append("today: \(ReportGenerator.fmtTokens(dash.todayTotals.total)) tokens, ~\(ReportGenerator.fmtUSD(dash.todayCost.knownUSD))" +
+        lines.append("today: \(ReportGenerator.fmtTokens(dash.todayTotals.total)) tokens, ~\(ReportGenerator.fmtUSD(checked: dash.todayCost.knownUSD))" +
                      (dash.todayCost.unknownModelTokens > 0 ? " (+\(ReportGenerator.fmtTokens(dash.todayCost.unknownModelTokens)) tokens unpriced)" : ""))
         if !dash.topProjects.isEmpty {
             lines.append("top projects:")
