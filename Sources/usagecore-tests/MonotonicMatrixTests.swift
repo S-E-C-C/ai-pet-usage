@@ -351,14 +351,12 @@ final class MonotonicMatrixTests: XCTestCase {
         }
     }
 
-    // MX16b:frozen dataset 隔離副本測試入口(本輪僅入口)。未設 env ⇒ 記為 SKIP;
+    // MX16b:frozen dataset 隔離副本測試入口(本輪僅入口)。未設 env ⇒ 明示 XCTSkip(conditional,不算已執行);
     // 指向 production forensics 原件 ⇒ 直接失敗(保護原件);指向隔離副本 ⇒ 唯讀驗證。
     func testMX16b_frozenIsolatedCopyEntryPoint() throws {
         guard let dirPath = ProcessInfo.processInfo.environment["AIPET_MX_FROZEN_COPY_DIR"],
               !dirPath.isEmpty else {
-            print("  ⚪ MX16b skipped — AIPET_MX_FROZEN_COPY_DIR 未設定(入口保留,預設不執行)")
-            XCTAssertTrue(true, "MX16b SKIPPED")
-            return
+            throw XCTSkip("AIPET_MX_FROZEN_COPY_DIR 未設定(conditional 入口保留,預設不執行)")
         }
         // Owner-binding fixture safety(2026-07-30 裁決):在 stat/open 任何 fixture 資料檔前——
         // (1) canonical path resolve;(2) 拒絕 production forensics 原件;(3) 驗證隔離副本 sentinel。
@@ -459,12 +457,11 @@ final class MonotonicMatrixTests: XCTestCase {
         let fm = FileManager.default
         try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)   // 目錄唯讀 → 原子替換必失敗
         defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
-        // root 會無視 mode bits(sibling 測試同款防護):可寫則自我跳過,不產生假紅。
+        // root 會無視 mode bits(sibling 測試同款防護):可寫則明示 XCTSkip,不產生假紅也不假綠。
         let probe = dir.appendingPathComponent(".mx-probe")
         if (try? Data("x".utf8).write(to: probe)) != nil {
             try? fm.removeItem(at: probe)
-            print("  ⚪ MX18 skipped — 目錄唯讀無效(root?),無法注入寫入失敗")
-            return
+            throw XCTSkip("目錄唯讀無效(root?),無法注入寫入失敗")
         }
         var threw = false
         do { _ = try ledger.replaceProviderSlice("mx", with: [mxEvent("mx-e3")]) } catch { threw = true }

@@ -18,7 +18,7 @@ final class DataIntegrityReadTests: XCTestCase {
         try seed.write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
-        guard (try? Data(contentsOf: file)) == nil else { return }   // 環境允許擁有者讀取(如 root)→ 無法模擬,略過
+        guard (try? Data(contentsOf: file)) == nil else { throw XCTSkip("環境允許擁有者讀取 mode 0 檔案(如 root)→ 無法模擬不可讀帳本") }
         let ledger = UsageLedger(fileURL: file)
         XCTAssertNotNil(ledger.loadError, "unreadable ledger → poisoned, not silently empty")
         XCTAssertTrue(ledger.events.isEmpty)
@@ -80,7 +80,7 @@ final class DataIntegrityReadTests: XCTestCase {
         XCTAssertEqual(ledger.events.map(\.id), ["e1"])
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
-        if let h = try? FileHandle(forWritingTo: file) { try? h.close(); return }   // 可寫(如 root)→ 無法模擬,略過
+        if let h = try? FileHandle(forWritingTo: file) { try? h.close(); throw XCTSkip("唯讀檔仍可寫(如 root)→ 無法模擬落盤失敗") }
         let n = ledger.append([event("e2", "2026-01-15T11:00:00Z")])
         XCTAssertNotNil(ledger.writeError, "落盤失敗 → writeError")
         XCTAssertEqual(n, 0, "落盤失敗回 0")
@@ -332,7 +332,7 @@ final class DataIntegrityReindexTests: XCTestCase {
         XCTAssertFalse(ledger.hasUnreconciledSnapshot, "初始載入穩定 → 無未對帳快照")
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
-        if let h = try? FileHandle(forWritingTo: file) { try? h.close(); return }   // 可寫(如 root)→ 無法模擬,略過
+        if let h = try? FileHandle(forWritingTo: file) { try? h.close(); throw XCTSkip("唯讀檔仍可寫(如 root)→ 無法模擬落盤失敗") }
         _ = ledger.append([diEvent("blocked")])
         XCTAssertTrue(ledger.hasUnreconciledSnapshot, "append 落盤失敗 → 未對帳快照旗標設立")
         var threwCAS = false
@@ -361,7 +361,7 @@ final class DataIntegrityReindexTests: XCTestCase {
         let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock])   // 載入於 chmod 前(typed 含過期 → compactWouldAct)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
-        guard (try? Data(contentsOf: url)) == nil else { return }   // 仍可讀(如 root)→ 無法模擬,略過
+        guard (try? Data(contentsOf: url)) == nil else { throw XCTSkip("mode 0 檔案仍可讀(如 root)→ 無法模擬 raw 不可讀") }
         let outcome = runRefresh(coord, fullReindex: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         XCTAssertEqual(try Data(contentsOf: url), blob, "raw 不可讀 ⇒ compact 必須跳過,檔案逐位元組未變(過期行未被修剪)")
@@ -396,7 +396,7 @@ final class DataIntegrityReindexTests: XCTestCase {
                       diEvent("cu-recent")])
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
-        if let h = try? FileHandle(forWritingTo: file) { try? h.close(); return }   // 可寫(如 root)→ 無法模擬,略過
+        if let h = try? FileHandle(forWritingTo: file) { try? h.close(); throw XCTSkip("唯讀檔仍可寫(如 root)→ 無法模擬落盤失敗") }
         _ = a.append([diEvent("cu-blocked")])   // 落盤失敗 → needsReload
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
         let before = try Data(contentsOf: file)
@@ -450,7 +450,7 @@ final class DataIntegrityReindexTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: dir.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
         let probe = dir.appendingPathComponent(".probe")
-        if (try? Data("x".utf8).write(to: probe)) != nil { try? FileManager.default.removeItem(at: probe); return }   // root → 略過
+        if (try? Data("x".utf8).write(to: probe)) != nil { try? FileManager.default.removeItem(at: probe); throw XCTSkip("mode 0 目錄仍可寫(如 root)→ 無法模擬不可 stat 路徑") }
         var threwCAS = false
         do { _ = try a.replaceProviderSlice("mock", with: [diEvent("cand")], expectedRevision: revision) }
         catch UsageLedger.CASError.revisionChanged { threwCAS = true }
@@ -832,7 +832,7 @@ final class DataIntegrityLedgerTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
         let listing = JSONLScanner.listFiles(root: root, pathExtension: "jsonl")
-        guard !listing.complete else { return }   // 環境未阻擋列舉(如 root)→ 無法模擬,略過
+        guard !listing.complete else { throw XCTSkip("環境未阻擋 mode 0 子目錄列舉(如 root)→ 無法模擬") }
         XCTAssertTrue(listing.files.contains { $0.url.lastPathComponent == "readable.jsonl" }, "可讀檔仍應列出")
     }
 
@@ -870,9 +870,9 @@ final class DataIntegrityLedgerTests: XCTestCase {
         let ledger = UsageLedger(fileURL: file)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: dir.path)   // 目錄不可 traverse → stat(file) 失敗
         var st = stat()
-        guard stat(file.path, &st) != 0 else {   // 環境仍可 stat(如 root)→ 無法模擬,還原並略過
+        guard stat(file.path, &st) != 0 else {   // 環境仍可 stat(如 root)→ 無法模擬,還原並明示 skip
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
-            return
+            throw XCTSkip("不可 traverse 目錄內的檔案仍可 stat(如 root)→ 無法模擬")
         }
         let n = ledger.append([diEvent("e2")])
         XCTAssertEqual((ledger.writeError as? CocoaError)?.code, .fileWriteUnknown,

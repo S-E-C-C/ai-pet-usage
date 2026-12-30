@@ -56,8 +56,11 @@ final class OpenCode50AuthorityTests: XCTestCase {
     // MARK: 檔案不存在 = absent(尚無 authority),不是 rejected
     func testAbsentFileIsAbsentNotRejected() {
         let dir = makeTempDir()
-        if case .absent = store(dir).load() { return }
-        XCTAssertTrue(false, "檔案不存在應為 .absent —— 這是合法初始狀態")
+        // 原 oracle 的 predicate(load() == .absent)不變,只改為在成功路徑也明示 assert(WS0-P / owner D1)。
+        let loaded = store(dir).load()
+        let isAbsent: Bool
+        if case .absent = loaded { isAbsent = true } else { isAbsent = false }
+        XCTAssertTrue(isAbsent, "檔案不存在應為 .absent —— 這是合法初始狀態;實得 \(loaded)")
     }
 
     // MARK: integrity —— 事後移除一筆 record(digest 未重算)必須被擋

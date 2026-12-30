@@ -1220,10 +1220,11 @@ check "swift-tests 有跑新的 signing-pipeline 套件" \
 for p in build-app.sh notarize-app.sh test-signing-pipeline.sh keychain-bootstrap.sh; do
     check "swift-tests push paths 含 Scripts/$p" "$(grep -cF "'Scripts/$p'" "$ROOT/.github/workflows/swift-tests.yml")" 1
 done
-# pull_request 無 paths filter(bare)→ 每個 PR 都跑此 required check(故不需更新 PR paths)。pull_request 的下一列
-# 應是 2 空格縮排的 push:(非 4 空格的 paths: 子鍵)。
-check "swift-tests 的 pull_request 無 paths filter(每個 PR 都跑)" \
-    "$(grep -A1 '^  pull_request:' "$ROOT/.github/workflows/swift-tests.yml" | grep -c '^    ')" 0
+# pull_request 底下只能有 `branches: [main]`:沒有 paths filter → 每個以 main 為目標的 PR 都跑此 required check(故不需更新
+# PR paths);限定 main 的理由見 swift-tests.yml(gate 取自目標分支,別的分支不得回報同名 check)。取到下一個同層鍵為止、略過整列註解。
+check "swift-tests 的 pull_request 只有 branches: [main],無 paths filter(每個以 main 為目標的 PR 都跑)" \
+    "$(awk '/^  pull_request:/ { on = 1; print; next } /^ ? ?[^ #]/ { on = 0 } on && !/^ *#/' "$ROOT/.github/workflows/swift-tests.yml")" \
+    "$(printf '  pull_request:\n    branches: [main]')"
 
 # ================================================================ YAML parse(若有 ruby)
 if command -v ruby >/dev/null 2>&1; then

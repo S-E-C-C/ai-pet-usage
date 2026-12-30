@@ -254,13 +254,12 @@ final class DiagnosticReportTests: XCTestCase {
     }
 
     // 子行程層級:aipet diag 對「不存在的資料目錄」必須零副作用(目錄仍不存在)。
-    // 只有在已建置 .build/debug/aipet 時執行(否則略過,不失敗)。
+    // 需要已建置的 .build/debug/aipet(cwd 相對);不存在時明示 XCTSkip(gate 會判 required skip 為非 PASS)。
     func testCLIDiagNoFilesystemMutation() throws {
         let cwd = FileManager.default.currentDirectoryPath
         let bin = URL(fileURLWithPath: cwd).appendingPathComponent(".build/debug/aipet")
         guard FileManager.default.fileExists(atPath: bin.path) else {
-            XCTAssertTrue(true, "skipped — .build/debug/aipet not built")
-            return
+            throw XCTSkip(".build/debug/aipet not built")
         }
         let tmpParent = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("aipet-diag-nomut-\(ProcessInfo.processInfo.processIdentifier)")
