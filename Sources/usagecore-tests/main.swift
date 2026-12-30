@@ -1426,4 +1426,18 @@ runSuite("SourceValueTests", [
     ("testImpossibleResetTimeNeitherTrapsNorPoisonsLimitState", sourceValue.testImpossibleResetTimeNeitherTrapsNorPoisonsLimitState),
 ])
 
+// 不合法的 Claude 行不佔訊息 id;去重、掃描完整性與保留期在這種情況下的行為。
+let claudeInvalidLineDedupe = ClaudeInvalidLineDedupeTests()
+runSuite("ClaudeInvalidLineDedupeTests", [
+    ("testInvalidLineDoesNotReserveTheMessageID", claudeInvalidLineDedupe.testInvalidLineDoesNotReserveTheMessageID),
+    ("testAcceptedEventSurvivesALaterInvalidRepeat", claudeInvalidLineDedupe.testAcceptedEventSurvivesALaterInvalidRepeat),
+    ("testInvalidRepeatsProduceNoEvent", claudeInvalidLineDedupe.testInvalidRepeatsProduceNoEvent),
+    ("testValidRepeatsKeepTheFirstAroundAnInvalidLine", claudeInvalidLineDedupe.testValidRepeatsKeepTheFirstAroundAnInvalidLine),
+    ("testInvalidLineInAnEarlierRootLeavesTheIDFree", claudeInvalidLineDedupe.testInvalidLineInAnEarlierRootLeavesTheIDFree),
+    ("testRepeatInALaterRefreshKeepsTheRecordedEvent", claudeInvalidLineDedupe.testRepeatInALaterRefreshKeepsTheRecordedEvent),
+    ("testALaterValidLineDoesNotCompleteTheScan", claudeInvalidLineDedupe.testALaterValidLineDoesNotCompleteTheScan),
+    ("testExpiredFirstLineStillHoldsTheID", claudeInvalidLineDedupe.testExpiredFirstLineStillHoldsTheID),
+    ("testExpiredInvalidLineLeavesTheIDFree", claudeInvalidLineDedupe.testExpiredInvalidLineLeavesTheIDFree),
+])
+
 finishTestRun()
