@@ -21,9 +21,9 @@ struct UsageTimelineProvider: TimelineProvider {
         let snap = WidgetSnapshotStore.read(from: .widgetExtension) ?? .empty
         let now = Date()
         var entryDates: [Date] = [now]
-        // Re-render at UTC midnight and limit resets so expiry uses `entry.date`, not only reload policy.
-        let utc = WidgetSnapshot.utcDayCalendar
-        if let midnight = utc.nextDate(after: now, matching: DateComponents(hour: 0, minute: 0, second: 0),
+        // Re-render at local midnight (the day `isFromSameDay` uses) and at limit resets, so expiry uses
+        // `entry.date`, not only the reload policy.
+        if let midnight = Calendar.current.nextDate(after: now, matching: DateComponents(hour: 0, minute: 0, second: 0),
                                         matchingPolicy: .nextTime) {
             entryDates.append(midnight)
         }
