@@ -29,16 +29,16 @@ struct AIPetUsageApp: App {
         .menuBarExtraStyle(.window)
 
         Window("AI Pet Usage", id: "dashboard") {
-            DashboardRoot()
+            // 字型 / 文字色是 Theme 的靜態值(SwiftUI 觀察不到),由 DashboardRoot 只重建分頁內容;視窗根視圖不換
+            // identity,分頁與選取才保得住(#163)。
+            DashboardRoot(themeGeneration: "\(model.fontStyleTick)-\(model.textColorTick)")
                 .environment(model)
-                .id("\(model.fontStyleTick)-\(model.textColorTick)")
         }
         .defaultSize(width: 920, height: 660)
 
         Settings {
-            SettingsRoot()
+            SettingsRoot(themeGeneration: model.fontStyleTick)
                 .environment(model)
-                .id(model.fontStyleTick)
         }
     }
 }

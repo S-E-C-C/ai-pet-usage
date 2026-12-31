@@ -458,10 +458,51 @@ final class AppearanceWiringGuardTests: XCTestCase {
         XCTAssertTrue(apply.contains("textColorTick &+= 1"))
         XCTAssertFalse(apply.contains("fontStyleTick"))
         let app = try read(appSource("AIPetUsageApp.swift"))
-        let settings = try section(app, from: "SettingsRoot()", to: "final class AppDelegate")
+        let settings = try section(app, from: "SettingsRoot(", to: "final class AppDelegate")
         XCTAssertFalse(settings.contains("textColorTick"))
-        let dashboard = try section(app, from: "DashboardRoot()", to: ".defaultSize")
+        let dashboard = try section(app, from: "DashboardRoot(", to: ".defaultSize")
         XCTAssertTrue(dashboard.contains("model.textColorTick"))
+    }
+
+    // #163:warn/danger 色勝過每一種 badge 墨色(Light / Dark / Custom),不只「Match menu bar」。
+    func testBadgeSeverityColorsWinOverEveryInk() throws {
+        let text = try read(appSource("MenuBarBadge.swift"))
+        let window = try section(text, from: "private func windowText", to: "} else {")
+        XCTAssertTrue(window.contains(".foregroundStyle(severityColor(w.severity) ?? baseColor)"),
+                      "a warn/danger percentage must take its severity colour under every ink")
+        XCTAssertFalse(text.contains("uniformInk"), "no ink option may turn the warn/danger colours off")
+    }
+
+    // #163:字型 / 文字色變更只重建分頁內容;分頁、專案選取、Trends 度量放在那層 identity 之上,
+    // 儀表板視窗與設定的根視圖不換 identity。
+    func testThemeChangeKeepsDashboardViewState() throws {
+        let app = try read(appSource("AIPetUsageApp.swift"))
+        let window = try section(app, from: "Window(\"AI Pet Usage\"", to: ".defaultSize")
+        XCTAssertFalse(window.contains(".id("), "the dashboard window root must keep its identity")
+        let settingsScene = try section(app, from: "Settings {", to: "final class AppDelegate")
+        XCTAssertFalse(settingsScene.contains(".id("), "the settings root must keep its identity")
+
+        let views = try read(appSource("DashboardViews.swift"))
+        let root = try section(views, from: "struct DashboardRoot: View", to: ".toolbar {")
+        for state in ["@State private var tab", "@State private var selectedProjectID", "@State private var trendsMetric"] {
+            XCTAssertTrue(root.contains(state), "DashboardRoot must own `\(state)` so a theme rebuild keeps it")
+        }
+        XCTAssertTrue(root.contains(".id(themeGeneration)"), "only the tab content takes the theme identity")
+        XCTAssertTrue(root.contains("selectedProjectID = nil"), "closing the window still clears the selection")
+        let projects = try section(views, from: "struct ProjectsView: View", to: "struct ProjectTable: View")
+        XCTAssertFalse(projects.contains("@State private var selectedProjectID"))
+        XCTAssertFalse(projects.contains(".onDisappear"), "a theme rebuild must not clear the selection")
+        let table = try section(views, from: "struct ProjectTable: View", to: "struct ProjectModelInspector")
+        XCTAssertTrue(table.contains(".onAppear { scrollSelectionIntoView(proxy) }"),
+                      "after a rebuild the selected row is scrolled back into view")
+
+        let trends = try read(appSource("TrendsView.swift"))
+        XCTAssertFalse(trends.contains("@State private var metric"), "the Trends metric lives in DashboardRoot")
+
+        let settings = try read(appSource("SettingsViews.swift"))
+        let settingsRoot = try section(settings, from: "struct SettingsRoot: View", to: "// MARK: - General")
+        XCTAssertTrue(settingsRoot.contains("@State private var tab"))
+        XCTAssertTrue(settingsRoot.contains(".id(themeGeneration)"))
     }
 
     // MARK: 路徑

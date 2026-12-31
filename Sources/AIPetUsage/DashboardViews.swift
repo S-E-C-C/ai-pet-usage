@@ -35,7 +35,12 @@ enum DashboardTab: Hashable {
 
 struct DashboardRoot: View {
     @Environment(AppModel.self) private var model
+    /// 字型 / 文字色代次。變了只重建下面的 TabView(`.id`),本視圖的狀態不動(#163)。
+    let themeGeneration: String
     @State private var tab: DashboardTab = .today
+    // 以下原本是 ProjectsView / TrendsView 的 @State;放在重建邊界之上,換字型或文字色時才不會被重置(#163)。
+    @State private var selectedProjectID: String?
+    @State private var trendsMetric: TrendMetric = .tokens
 
     var body: some View {
         TabView(selection: $tab) {
@@ -43,19 +48,25 @@ struct DashboardRoot: View {
             // isActive:Projects 是否為當前分頁。切離 → 清除 bottom inspector 的選取;切回 → inspector 一律從關閉開始
             // (Usage-M3 A1 owner ruling 2026-09-29)。`tab` 是本地 @State,於 body 讀取不違反 RAM-P0 的 Observation
             // 隔離(只追蹤 $tab,不回讀 model 可觀測屬性)。
-            ProjectsView(isActive: tab == .projects)
+            ProjectsView(isActive: tab == .projects, selectedProjectID: $selectedProjectID)
                 .tabItem { Label("Projects", systemImage: "folder") }.tag(DashboardTab.projects)
             // Usage-M3 B:獨立 Models 分頁(自有 range / 自有投影)。無參數、不在此讀任何 model 狀態 ——
             // ModelsView 在自己的 view 邊界內消費 modelsRange/modelPage,DashboardRoot.body 仍只追蹤 $tab(RAM-P0)。
             ModelsView().tabItem { Label("Models", systemImage: "cpu") }.tag(DashboardTab.models)
-            TrendsView().tabItem { Label("Trends", systemImage: "chart.xyaxis.line") }.tag(DashboardTab.trends)
+            TrendsView(metric: $trendsMetric)
+                .tabItem { Label("Trends", systemImage: "chart.xyaxis.line") }.tag(DashboardTab.trends)
         }
+        .id(themeGeneration)
         .frame(minWidth: 860, minHeight: 600)
         .onAppear {
             model.noteDashboardTab(tab, reload: false)
             model.dashboardOpened()
         }
-        .onDisappear { model.dashboardClosed() }
+        .onDisappear {
+            // 關閉視窗時清除選取(原本在 ProjectsView.onDisappear;那裡在主題重建時也會觸發)。
+            selectedProjectID = nil
+            model.dashboardClosed()
+        }
         .onChange(of: tab) { _, newTab in model.noteDashboardTab(newTab) }
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -983,7 +994,8 @@ struct ProjectsView: View {
     //   • 同 timeframe 背景 refresh → 選取的專案仍在新清單就保留(inspector 讀新切片),不在就清除。
     //   • 離開 Projects → 清除;回到 Projects 時 inspector 一律從關閉開始。
     // pageStamp / revision 是資料身分、不是使用者意圖:**不**用來推斷 timeframe 變更。被清除的選取永不復活。
-    @State private var selectedProjectID: String?
+    // 狀態本身由 DashboardRoot 持有(主題重建時才保得住,#163);關閉視窗的清除也在那裡。
+    @Binding var selectedProjectID: String?
 
     var body: some View {
         @Bindable var model = model
@@ -1024,7 +1036,6 @@ struct ProjectsView: View {
         .task { await model.reloadProjectPage() }
         // 離開 Projects → 清除;回到 Projects 時 inspector 一律從關閉開始。
         .onChange(of: isActive) { _, active in if !active { selectedProjectID = nil } }
-        .onDisappear { selectedProjectID = nil }
     }
 }
 
@@ -1092,10 +1103,9 @@ struct ProjectTable: View {
                     .frame(minHeight: Self.listMinHeight)
                     // 選取改變(點擊 / 鍵盤 / VoiceOver)後把選取列以最小捲動帶進可視範圍。延到下一輪 runloop:inspector
                     // 出現或換高度會改變列表的可視高度,須等版面更新後再捲(否則點靠下的列可能仍被擠出畫面)。
-                    .onChange(of: selection) { _, id in
-                        guard let id else { return }
-                        DispatchQueue.main.async { proxy.scrollTo(id) }
-                    }
+                    .onChange(of: selection) { _, _ in scrollSelectionIntoView(proxy) }
+                    // 主題重建後選取仍在(#163):把選取列帶回可視範圍。
+                    .onAppear { scrollSelectionIntoView(proxy) }
                 }
                 // Bottom inspector:table / Divider / inspector 的簡單 VStack(不是 NSPanel、不是獨立視窗)。選取 id 不在
                 // 目前清單時不畫(ProjectsView 的 refresh 和解會同一輪把它清掉)。
@@ -1117,6 +1127,13 @@ struct ProjectTable: View {
         guard isActive, selection != nil else { return .ignored }
         selection = ProjectInspectorSelection.step(step, from: selection, in: projects.map(\.projectId))
         return .handled
+    }
+
+    /// 把選取列以最小捲動帶進可視範圍。延到下一輪 runloop:inspector 出現或換高度會改變列表的可視高度,須等版面
+    /// 更新後再捲(否則點靠下的列可能仍被擠出畫面)。
+    private func scrollSelectionIntoView(_ proxy: ScrollViewProxy) {
+        guard let id = selection else { return }
+        DispatchQueue.main.async { proxy.scrollTo(id) }
     }
 
     /// Esc(只在表格持有鍵盤時收到):清除選取、關閉 inspector;沒有選取時不處理。

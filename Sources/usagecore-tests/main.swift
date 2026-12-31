@@ -967,6 +967,8 @@ runSuite("AppearanceWiringGuardTests", [
     ("testSeedHexFlattensAlphaUnderAppAppearance", appearanceWiring.testSeedHexFlattensAlphaUnderAppAppearance),
     ("testBadgeLabelFieldKeepsTypingWhitespace", appearanceWiring.testBadgeLabelFieldKeepsTypingWhitespace),
     ("testTextColorChangeDoesNotReplaceSettingsIdentity", appearanceWiring.testTextColorChangeDoesNotReplaceSettingsIdentity),
+    ("testBadgeSeverityColorsWinOverEveryInk", appearanceWiring.testBadgeSeverityColorsWinOverEveryInk),
+    ("testThemeChangeKeepsDashboardViewState", appearanceWiring.testThemeChangeKeepsDashboardViewState),
 ])
 
 let codexSourceB = CodexSourceBTests()

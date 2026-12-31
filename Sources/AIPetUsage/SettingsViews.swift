@@ -1,15 +1,25 @@
 import SwiftUI
 import UsageCore
 
+enum SettingsTab: Hashable {
+    case general, providers, dataHealth, limitsPricing, dataPrivacy
+}
+
 struct SettingsRoot: View {
+    /// 字型代次。變了只重建下面的 TabView(`.id`),選中的分頁不動(#163)。
+    let themeGeneration: Int
+    @State private var tab: SettingsTab = .general
+
     var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("General", systemImage: "gear") }
-            ProviderSettings().tabItem { Label("Providers", systemImage: "puzzlepiece.extension") }
-            DataHealthSettings().tabItem { Label("Data Health", systemImage: "waveform.path.ecg") }
+        TabView(selection: $tab) {
+            GeneralSettings().tabItem { Label("General", systemImage: "gear") }.tag(SettingsTab.general)
+            ProviderSettings().tabItem { Label("Providers", systemImage: "puzzlepiece.extension") }.tag(SettingsTab.providers)
+            DataHealthSettings().tabItem { Label("Data Health", systemImage: "waveform.path.ecg") }.tag(SettingsTab.dataHealth)
             LimitsPricingSettings().tabItem { Label("Limits & Pricing", systemImage: "dollarsign.gauge.chart.lefthalf.righthalf") }
-            DataPrivacySettings().tabItem { Label("Data & Privacy", systemImage: "lock.shield") }
+                .tag(SettingsTab.limitsPricing)
+            DataPrivacySettings().tabItem { Label("Data & Privacy", systemImage: "lock.shield") }.tag(SettingsTab.dataPrivacy)
         }
+        .id(themeGeneration)
         .frame(width: 560, height: 460)
     }
 }

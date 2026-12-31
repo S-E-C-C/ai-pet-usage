@@ -40,10 +40,9 @@ struct MenuBarBadgeView: View {
     let badges: [MenuBadge]
     let creditBadges: [MenuCreditBadge]
     let showsPlaceholder: Bool
-    /// 一般文字色,依選單列深淺決定(烤圖時無法用動態色)。
+    /// 一般文字色,依選單列深淺決定(烤圖時無法用動態色)。墨色只套用 normal 百分比;warn/danger 一律用
+    /// severity 色,任何墨色選項都不關掉警示(#163)。
     let baseColor: Color
-    /// 非 automatic 時百分比也用 `baseColor`(不用 warn/danger 橘紅),使用者自訂墨色才看得到。
-    let uniformInk: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -109,7 +108,7 @@ struct MenuBarBadgeView: View {
             Text("\(w.percent)%")
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(uniformInk ? baseColor : (severityColor(w.severity) ?? baseColor))
+                .foregroundStyle(severityColor(w.severity) ?? baseColor)
         } else {
             Text("-")
                 .font(.system(size: 11, weight: .semibold))
@@ -131,11 +130,10 @@ enum MenuBarBadgeRenderer {
                       ink: MenuBarBadgeInkPreference, customInkHex: UInt32?,
                       systemIsDark: Bool) -> NSImage? {
         let base = ink.baseColor(systemIsDark: systemIsDark, customHex: customInkHex)
-        let uniformInk = ink != .automatic
         let renderer = ImageRenderer(content: MenuBarBadgeView(
             petEmoji: petEmoji, badges: badges, creditBadges: creditBadges,
             showsPlaceholder: showsPlaceholder,
-            baseColor: base, uniformInk: uniformInk))
+            baseColor: base))
         renderer.scale = 2
         guard let image = renderer.nsImage else { return nil }
         image.isTemplate = false

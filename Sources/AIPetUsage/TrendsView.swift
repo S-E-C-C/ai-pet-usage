@@ -6,8 +6,8 @@ import UsageCore
 /// tokens / est. cost。純本機、零新依賴;資料由 AppModel.trends(coordinator.trendsData)提供。
 struct TrendsView: View {
     @Environment(AppModel.self) private var model
-    /// 曲線的度量:tokens 或估算成本(兩種檢視可切換)。
-    @State private var metric: TrendMetric = .tokens
+    /// 曲線的度量:tokens 或估算成本(兩種檢視可切換)。狀態由 DashboardRoot 持有,換字型或文字色時不重置(#163)。
+    @Binding var metric: TrendMetric
 
     var body: some View {
         @Bindable var model = model
