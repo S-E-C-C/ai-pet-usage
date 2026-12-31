@@ -945,10 +945,7 @@ final class AppModel {
     }
 
     private func applyGrokChromeNormalization(_ states: [ProviderLimitState]) -> [ProviderLimitState] {
-        let quota = settings.grokQuotaEnabled ? grokQuota.status.snapshot : nil
-        return states.map {
-            GrokChromeDisplay.normalizeLimitState($0, officialQuota: $0.providerId == "grok-code" ? quota : nil)
-        }
+        states.map(GrokChromeDisplay.normalizeLimitState)
     }
 
     var orderedSnapshots: [UsageSnapshot] {

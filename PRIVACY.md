@@ -77,7 +77,7 @@ The app itself contacts the network only for these checks — the automatic ones
    The token is sent **only** to that host as auth headers (plus `User-Agent: AIPetUsage/<app-version>`;
    no OS string, no usage) over HTTPS (dedicated in-memory session, redirects refused) and is never
    stored, logged, exported, displayed, or **refreshed** — on 401 the app only shows a "run grok once"
-   hint and stops calling until the credential file changes or you press Refresh. From the reply the app reads only the credit usage % (`creditUsagePercent`) and the billing-period end, and shows them on the Grok weekly meter; a reply without the percentage shows "no usage data", and other results show a fixed status line (for example, login expired or rate limited). The rounded % and reset time are also saved in the desktop widget's snapshot file (see Notes); once the billing period has ended, the % is no longer shown. Provider env vars (e.g. `XAI_API_KEY`) are deliberately ignored.
+   hint and stops calling until the credential file changes or you press Refresh. Only the reply's HTTP status and format are checked. No percentage, period, or plan is extracted or shown — a recognized reply shows "no usage data", and other results show a fixed status line (for example, login expired or rate limited) — and nothing from the reply is saved. Provider env vars (e.g. `XAI_API_KEY`) are deliberately ignored.
 4. **Cursor plan usage** (Settings → Providers → Cursor, **Show plan usage %**): opt-in, off by default, and
    it asks once for permission (**Allow (api2.cursor.sh)**). When on, the app reads a Cursor login token from,
    in order: a bearer file you maintain (default

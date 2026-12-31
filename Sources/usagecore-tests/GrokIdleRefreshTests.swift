@@ -202,7 +202,8 @@ final class GrokIdleRefreshTests: XCTestCase {
         XCTAssertEqual(persisted(dir).secondary!.resetsAt, t.addingTimeInterval(7 * 86_400))
     }
 
-    /// End to end: idle refreshes write nothing; a new billing line still lands.
+    /// End to end: idle refreshes over tier-only billing lines write nothing; a new tier still lands, and a
+    /// creditUsagePercent in the log never becomes a weekly % (#78).
     func testIdleCoordinatorRefreshRewritesNoStateFiles() {
         let base = makeTempDir()
         let dataDir = base.appendingPathComponent("data"), root = base.appendingPathComponent("sessions")
@@ -210,14 +211,16 @@ final class GrokIdleRefreshTests: XCTestCase {
         let log = base.appendingPathComponent("unified.jsonl")
         let msFormatter = ISO8601DateFormatter()
         msFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        func line(_ percent: Int, _ ts: Date) -> String {
-            #"{"ts": "\#(msFormatter.string(from: ts))", "ctx": {"config": {"creditUsagePercent": \#(percent), "billingPeriodEnd": "2099-01-01T00:00:00.123Z"}}}"#
+        func line(_ tier: String, _ ts: Date, percent: Int? = nil) -> String {
+            let config = percent.map { #", "config": {"creditUsagePercent": \#($0), "billingPeriodEnd": "2099-01-01T00:00:00.123Z"}"# } ?? ""
+            return #"{"ts": "\#(msFormatter.string(from: ts))", "ctx": {"subscriptionTier": "\#(tier)"\#(config)}}"#
         }
-        try! (line(28, Date().addingTimeInterval(-3600.35)) + "\n").data(using: .utf8)!.write(to: log)
+        try! (line("SuperGrok", Date().addingTimeInterval(-3600.35)) + "\n").data(using: .utf8)!.write(to: log)
         let coord = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(enabledProviders: ["grok-code"]),
                                      adapters: [GrokCodeAdapter(roots: [root], billingLogFiles: [log])])
         _ = runRefresh(coord)
         _ = runRefresh(coord)
+        XCTAssertEqual(persisted(dataDir).planType, "SuperGrok")
         let observer = openLedger(dataDir), revision = observer.revision
         for _ in 0..<2 {
             let o = runRefresh(coord)
@@ -227,11 +230,37 @@ final class GrokIdleRefreshTests: XCTestCase {
 
         let handle = try! FileHandle(forWritingTo: log)
         handle.seekToEndOfFile()
-        handle.write((line(41, Date().addingTimeInterval(-60.35)) + "\n").data(using: .utf8)!)
+        handle.write((line("Heavy", Date().addingTimeInterval(-60.35), percent: 41) + "\n").data(using: .utf8)!)
         try! handle.close()
         let o = runRefresh(coord)
-        XCTAssertEqual(persisted(dataDir).secondary!.percent, 41, accuracy: 0.001)
+        XCTAssertEqual(persisted(dataDir).planType, "Heavy")
+        XCTAssertNil(persisted(dataDir).secondary, "creditUsagePercent must not be stored as a weekly window")
         let grok = o.dashboard.limitStates.first { $0.providerId == "grok-code" }
-        XCTAssertEqual(grok?.weekly.usedPercent ?? -1, 41, accuracy: 0.001)
+        XCTAssertNil(grok?.weekly.usedPercent)
+        XCTAssertEqual(grok?.planType, "Heavy")
+    }
+
+    /// A weekly % an older build stored for Grok reaches neither the dashboard nor the CLI JSON (#78, #79).
+    func testStoredGrokWeeklyPercentIsBlankedForEverySurface() {
+        let base = makeTempDir()
+        let dataDir = base.appendingPathComponent("data"), root = base.appendingPathComponent("sessions")
+        try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let now = Date()
+        guard case .committed = LimitEngine(dataDir: dataDir).ingest(
+            readings: [reading(30, observed: now.addingTimeInterval(-60), source: now.addingTimeInterval(-60))],
+            settings: CoreSettings(), now: now.addingTimeInterval(-60)) else {
+            XCTAssertTrue(false, "seed reading must commit"); return
+        }
+        XCTAssertEqual(persisted(dataDir).secondary!.percent, 30, accuracy: 0.001)
+        let coord = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(enabledProviders: ["grok-code"]),
+                                     adapters: [GrokCodeAdapter(roots: [root], billingLogFiles: [])])
+        let o = runRefresh(coord)
+        let grok = o.dashboard.limitStates.first { $0.providerId == "grok-code" }
+        XCTAssertNotNil(grok)
+        XCTAssertNil(grok.flatMap { L0Limits.periodPercent($0, now: now) }, "stored Grok weekly % must not be shown")
+        let json = UsageCLIJSON.renderSchema1(dashboard: o.dashboard, enabledProviders: ["grok-code"],
+                                              pricesAsOf: "x", now: now)
+        XCTAssertNil(json.range(of: #""used_percent"\s*:\s*30\b"#, options: .regularExpression),
+                       "CLI JSON must not carry the stored Grok %: \(json)")
     }
 }

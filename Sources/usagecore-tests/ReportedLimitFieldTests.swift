@@ -339,7 +339,7 @@ final class ReportedLimitFieldTests: XCTestCase {
         let declared: [String: ReportedLimitCapability] = [
             "claude-code": bothWindows,      // `/usage` five_hour / seven_day
             "codex": bothWindows,            // rollout token_count.rate_limits
-            "grok-code": .provides(windows: [.weekly]),  // unified.jsonl creditUsagePercent (+ optional network billing)
+            "grok-code": .notProvided,       // plan-only + M0-2 結果(官方 status-line 無 rate-limit summary)
             "opencode": .notProvided,        // adapter 契約 disclosure(rateLimits: [])
             "antigravity": .provides(windows: [.fiveHour, .weekly]),     // agy /usage official buckets
             "cursor-ide": .notProvided,      // structured logs; no local subscription %

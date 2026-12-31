@@ -630,7 +630,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         let adapter = ClaudeCodeAdapter(roots: [], statuslineFiles: [], planConfigFiles: [])
         XCTAssertEqual(adapter.reportedLimitCapability, .provides(windows: [.fiveHour, .weekly]))
         XCTAssertEqual(CodexAdapter(roots: []).reportedLimitCapability, .provides(windows: [.fiveHour, .weekly]))
-        XCTAssertEqual(GrokCodeAdapter(roots: [], billingLogFiles: []).reportedLimitCapability, .provides(windows: [.weekly]))
+        XCTAssertEqual(GrokCodeAdapter(roots: [], billingLogFiles: []).reportedLimitCapability, .notProvided)
         XCTAssertEqual(OpenCodeAdapter(dbURL: makeTempDir().appendingPathComponent("none.db")).reportedLimitCapability, .notProvided)
     }
 }
@@ -2602,7 +2602,6 @@ final class GrokCodeAdapterTests: XCTestCase {
         try "{\"subscriptionTier\"}".data(using: .utf8)!.write(to: short)
 
         XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [fileA, fileB]), "SuperGrok")
-        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [fileA, fileB])?.usedPercent, 40)
         XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [dir.appendingPathComponent("missing.jsonl"), fileA]), "SuperGrok")
         XCTAssertNil(GrokCodeAdapter.readSubscriptionTier(from: [short]))
 
@@ -2610,21 +2609,7 @@ final class GrokCodeAdapterTests: XCTestCase {
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.rateLimits.count, 1)
         XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
-        XCTAssertEqual(result.rateLimits[0].secondary?.usedPercent, 40)
-    }
-
-    func testWeeklyCreditsPercentFromLogTail() throws {
-        let dir = makeTempDir()
-        let log = dir.appendingPathComponent("unified.jsonl")
-        let end = "2026-11-22T12:00:00Z"
-        try """
-        {"ts":"2026-07-01T00:00:00Z","msg":"noise"}
-        {"ts":"2026-07-05T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":12.0}}}
-        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"\(end)"},"subscriptionTier":"SuperGrok"}}
-        """.data(using: .utf8)!.write(to: log)
-        let weekly = GrokCodeAdapter.readWeeklyCreditsUsage(from: [log])
-        XCTAssertEqual(weekly?.usedPercent, 30)
-        XCTAssertEqual(weekly?.resetAt, ISO8601.parse(end))
+        XCTAssertNil(result.rateLimits[0].secondary, "fileB's creditUsagePercent is not a weekly reading")
     }
 
     func testPlanOnlyReadingEmittedThroughRefresh() throws {
@@ -2637,11 +2622,13 @@ final class GrokCodeAdapterTests: XCTestCase {
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.rateLimits.count, 1)
         XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
-        XCTAssertNil(result.rateLimits[0].primary)
-        XCTAssertNil(result.rateLimits[0].secondary, "no config.creditUsagePercent → no weekly reading")
+        XCTAssertNil(result.rateLimits[0].primary, "grok 仍不回報任何用量百分比")
+        XCTAssertNil(result.rateLimits[0].secondary)
     }
 
-    func testWeeklyReadingEmittedThroughRefresh() throws {
+    /// #78:creditUsagePercent is credit usage, not the weekly quota — a billing line carrying it plus a tier
+    /// yields exactly one plan-only reading.
+    func testCreditUsagePercentInLogEmitsNoWeeklyReading() throws {
         let dir = makeTempDir()
         let log = dir.appendingPathComponent("unified.jsonl")
         try """
@@ -2650,8 +2637,9 @@ final class GrokCodeAdapterTests: XCTestCase {
         let adapter = GrokCodeAdapter(roots: [try makeFixtureSessions()], billingLogFiles: [log])
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.rateLimits.count, 1)
-        XCTAssertEqual(result.rateLimits[0].secondary?.usedPercent, 30)
-        XCTAssertEqual(result.rateLimits[0].secondary?.windowMinutes, 10_080)
+        XCTAssertNil(result.rateLimits[0].primary)
+        XCTAssertNil(result.rateLimits[0].secondary)
+        XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
         XCTAssertEqual(result.rateLimits[0].sourcePath, "grok:unified.jsonl")
     }
 }

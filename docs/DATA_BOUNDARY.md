@@ -19,7 +19,7 @@ Columns:
 | Colab CLI OAuth (Keychain `google-colab-cli` or legacy `token.json`) | **No** — subprocess-only; app never reads credentials | No | No | **No** (subprocess uses the CLI's own session) |
 | Colab compute-unit balance / burn rate / active VMs | Parsed from `colab usage` stdout (opt-in) | Balance and hourly rate in `widget-snapshot.json` (widget); the rest memory only | No | CLI talks to Google; app does not open its own HTTPS connection |
 | Grok CLI `auth.json` → the session token (only while the **opt-in** Grok quota card is on; *Phase 1, shipped* §) | Narrow § | No | No | **Only** as auth headers to `cli-chat-proxy.grok.com` (HTTPS, redirects refused) |
-| Grok quota response (received) | Received (opt-in); only `creditUsagePercent` and the billing-period end are extracted | Rounded % and reset time in `widget-snapshot.json` (widget) | No | Received only; never re-sent |
+| Grok quota response (received) | Received (opt-in); only its HTTP status and format are checked, nothing extracted | No | No | Received only; never re-sent |
 | Cursor dashboard token — bearer file, env `CURSOR_ACCESS_TOKEN`, or the plaintext `cursorAuth/accessToken` row of `state.vscdb` (only while the **opt-in** Cursor plan usage is on and allowed) | Narrow; never Keychain | No (a locked `state.vscdb` is copied to a temporary folder for the read, then deleted) | No | **Only** as the `Authorization: Bearer` header to `api2.cursor.sh` (HTTPS, redirects refused) |
 | Cursor plan usage response (received) | Received (opt-in); only the two plan percentages and billing-cycle dates are extracted | Rounded % and reset time in `widget-snapshot.json` (widget) | No | Received only; never re-sent |
 | Antigravity `agy -p /usage` reply (opt-in) | Parsed from the agy subprocess stdout | `antigravity-quota.json`; the Gemini Models reading also as the "Limit percentages" row; `widget-snapshot.json` | As the "Limit percentages" row | App makes no call; the agy CLI talks to Antigravity |
@@ -66,7 +66,7 @@ refresh rotates the refresh token and would log the user's CLI out); a 401 only 
 "run `<cli>` once to re-log in" prompt. After a 401, no further network call is made until the
 credential file's mtime/size changes or the user manually refreshes. Provider env vars
 (e.g. `XAI_API_KEY`) are deliberately ignored, same rationale as `OPENROUTER_API_KEY`.
-Disabling a toggle cancels in-flight work and clears that provider's in-memory snapshot. For Grok, the rounded % is also written to `widget-snapshot.json` — see "Widget snapshot" below.
+Disabling a toggle cancels in-flight work and clears that provider's in-memory snapshot.
 Errors render from the fixed closed vocabulary — never raw error/response text.
 
 ### Network egress (four app-direct HTTPS calls, each optional; none sends usage data)
@@ -81,11 +81,10 @@ Errors render from the fixed closed vocabulary — never raw error/response text
    host, system TLS trust; no certificate pinning.
 3. The **opt-in** Grok quota check (Settings → Providers → **Grok**):
    `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits` on the same ~15-minute/manual cadence,
-   auth headers from the Grok CLI login (§ above) — no usage data sent. From the reply only
-   `creditUsagePercent` and the billing-period end (`billingPeriodEnd`, else `currentPeriod.end`) are
-   extracted; they drive the Grok weekly meter and, rounded, the desktop widget's `widget-snapshot.json`
-   (see "Widget snapshot" below). A reply without that field shows "no usage data"; other results show a
-   fixed status line (for example, login expired or rate limited).
+   auth headers from the Grok CLI login (§ above) — no usage data sent. Only the reply's HTTP status and
+   format are checked. No percentage, period, or plan is extracted or shown — a recognized reply shows
+   "no usage data", and other results show a fixed status line (for example, login expired or rate
+   limited) — and nothing from the reply is saved.
 4. The **opt-in** Cursor plan usage check (Settings → Providers → **Cursor**, **Show plan usage %**;
    default **off**; a one-time **Allow (api2.cursor.sh)** consent; no automatic enable when a bearer file exists):
    `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` about every 15 minutes

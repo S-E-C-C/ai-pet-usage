@@ -84,9 +84,7 @@ public enum GrokKeyParser {
 
 // MARK: - 快照與結果(封閉詞彙)
 
-/// 額度快照(boundary #73;本身不寫檔。但經 `GrokChromeDisplay.normalizeLimitState` 套到 chrome 後,
-/// app 會把四捨五入的 %、reset 時間與觀測時間寫入 widget snapshot `widget-snapshot.json`(App Support,
-/// 另視條件寫 App Group 與 `/Users/Shared` mirror,最多三處)—— 見 docs/DATA_BOUNDARY.md「Widget snapshot」)。
+/// 額度快照(boundary #73;不寫檔)。`parseResponse` 目前不產生 `.success`(見其註),故不 render。
 public struct GrokQuotaSnapshot: Sendable, Equatable {
     public var usedPercent: Double            // 顯示值(≤100;provider-reported)
     /// raw 值 >100 時為 true(owner 裁示:clamp 只是顯示強健性,**不得把 upstream
@@ -166,8 +164,7 @@ public enum GrokQuotaEngine {
     /// - root 非物件 → schemaBreaking(唯一 evidence-backed 結構破壞;立即 kill)
     /// - root 含 `error`(非 null)→ .badReply(明確 error-envelope,無論 config 是否在)
     /// - 無 `config` 物件 → .badReply(無法辨識/error;transient,不清 401 門檻、不 kill)
-    /// - 有 `config` 且含 `creditUsagePercent` → `.success`(與 unified.jsonl billing 行同語意)
-    /// - 有 `config` 但缺 % → .noUsageData
+    /// - 有 `config` 物件 → .noUsageData —— creditUsagePercent 已證**非** weekly quota(見下),不 render
     /// - JSON 壞 → invalidBody(×3 才 kill,狀態機管);未知欄位 = additive → 容忍。
     public static func parseResponse(statusCode: Int, data: Data, now: Date) -> GrokQuotaOutcome {
         switch statusCode {
@@ -195,39 +192,12 @@ public enum GrokQuotaEngine {
         if let err = root["error"], !(err is NSNull) { return .badReply }
         // 必須是可辨識的 billing envelope(有 `config` 物件);無 config → .badReply(transient:不標健康、
         // 不清 401 門檻、保留 last-good、不 kill)。
-        guard let config = root["config"] as? [String: Any] else { return .badReply }
-        if let snap = snapshot(fromBillingConfig: config, now: now) {
-            return .success(snap)
-        }
+        guard root["config"] is [String: Any] else { return .badReply }
+        // Track B ground truth(2026-08-10):`creditUsagePercent` = credit/product 用量,**不是** Grok
+        // weekly quota —— 實測同 weekly window 內 100%→absent;官方 `grok /usage` 另有 weekly signal
+        // (0% + reset)。故一律**不**以 creditUsagePercent 驅動 weekly-% UI(無論在否)→
+        // .noUsageData(honestly unavailable)。Product decision on any substitute card: issue #79.
         return .noUsageData
-    }
-
-    private static func snapshot(fromBillingConfig config: [String: Any], now: Date) -> GrokQuotaSnapshot? {
-        let raw: Double?
-        if let n = config["creditUsagePercent"] as? NSNumber {
-            // JSON `true`/`false` are CFBoolean; integral percents (0/1/…) are CFNumber (also `is Bool` in Swift).
-            if CFGetTypeID(n as CFTypeRef) == CFBooleanGetTypeID() {
-                raw = nil
-            } else {
-                raw = n.doubleValue
-            }
-        } else if let d = config["creditUsagePercent"] as? Double {
-            raw = d
-        } else if let s = config["creditUsagePercent"] as? String, let d = Double(s) {
-            raw = d
-        } else {
-            raw = nil
-        }
-        guard let pct = raw, pct.isFinite else { return nil }
-        let overflow = pct > 100
-        let used = min(100, max(0, pct))
-        var endStr = config["billingPeriodEnd"] as? String
-        if endStr == nil, let period = config["currentPeriod"] as? [String: Any] {
-            endStr = period["end"] as? String
-        }
-        let end = endStr.flatMap(ISO8601.parseInternetDateTime)
-        return GrokQuotaSnapshot(usedPercent: used, reportedPercentOverflow: overflow,
-                                 periodStart: nil, periodEnd: end, planName: nil, fetchedAt: now)
     }
 }
 
@@ -358,32 +328,18 @@ public struct CredentialChangeGate: Equatable, Sendable {
 public enum GrokChromeDisplay {
     public static let providerId = "grok-code"
 
-  /// Grok has no 5h provider quota; optional official credits land on the weekly column only.
+  /// Grok has no 5h provider quota; its row keeps only the (empty) weekly column.
     public static func usesWeeklyOnlyMeter(_ id: String) -> Bool {
         id == providerId
     }
 
-    public static func normalizeLimitState(_ state: ProviderLimitState,
-                                           officialQuota: GrokQuotaSnapshot?, now: Date = Date()) -> ProviderLimitState {
+    /// Grok publishes no 5h or weekly quota % (#78, #79): both columns stay empty, whatever an older
+    /// build left in `limits-state.json`.
+    public static func normalizeLimitState(_ state: ProviderLimitState) -> ProviderLimitState {
         guard state.providerId == providerId else { return state }
         var s = state
-        // Grok 無 5h 配額:不論有無官方 credits,5h 一律清空(契約:永不發佈 5h %)
         s.fiveHour = LimitWindowState(windowMinutes: 300, confidence: .unknown)
-        // An ended billing period says nothing about the current one: fall back to the log reading.
-        if let q = officialQuota, q.periodEnd.map({ $0 > now }) ?? true {
-            // Billing credits (`creditUsagePercent`) — not Grok's 5h/weekly rate-limit windows (Track A memo 2026-08-10).
-            // Rendered on the weekly chrome column as a billing-period meter (docs/DATA_SOURCES.md); always estimated.
-            s.weekly = LimitWindowState(usedPercent: q.usedPercent,
-                                        resetAt: q.periodEnd,
-                                        windowMinutes: 10_080,
-                                        confidence: .estimated,
-                                        observedAt: min(q.fetchedAt, now))
-            s.todayActivityPercent = nil
-            return s
-        }
-        if state.weekly.usedPercent != nil, state.weekly.confidence == .high {
-            s.todayActivityPercent = nil
-        }
+        s.weekly = LimitWindowState(windowMinutes: 10_080, confidence: .unknown)
         return s
     }
 }

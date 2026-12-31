@@ -40,20 +40,19 @@ final class GrokMeterAgeTests: XCTestCase {
         XCTAssertEqual(GrokKillIdentity.current(info: info(), executableModified: Date(timeIntervalSince1970: 1_765_000_000)), "dev+1765000000")
     }
 
-    func testB1AdapterUsesNewestWeeklySourceTime() {
+    /// creditUsagePercent is credit usage, not the weekly quota (#78): the adapter emits only the tier.
+    func testB1AdapterIgnoresCreditPercentKeepsTier() {
         let t1 = "2026-12-05T23:33:45.650Z"
         let t2 = "2026-12-06T23:33:45.650Z"
         let log = writeLog([billing("20", ts: t1), billing("2", ts: t2), billing(tier: "super")])
         let result = try! GrokCodeAdapter(roots: [], billingLogFiles: [log]).refreshUsage(state: ScanState()).0
         XCTAssertEqual(result.rateLimits.count, 1)
-        XCTAssertEqual(result.rateLimits[0].secondary!.usedPercent, 2, accuracy: 0.001)
-        XCTAssertEqual(result.rateLimits[0].secondary!.sourceObservedAt, date(t2))
-        XCTAssertTrue(abs(Date().timeIntervalSince(result.rateLimits[0].observedAt)) < 5)
+        XCTAssertNil(result.rateLimits[0].primary)
+        XCTAssertNil(result.rateLimits[0].secondary, "creditUsagePercent must not become a weekly reading")
         XCTAssertEqual(result.rateLimits[0].planType, "super")
-        let missing = try! GrokCodeAdapter(roots: [], billingLogFiles: [writeLog([billing("22")])]).refreshUsage(state: ScanState()).0
-        XCTAssertNil(missing.rateLimits[0].secondary!.sourceObservedAt)
-        let future = try! GrokCodeAdapter(roots: [], billingLogFiles: [writeLog([billing("23", ts: "2099-01-01T00:00:00Z")])]).refreshUsage(state: ScanState()).0
-        XCTAssertTrue(abs(Date().timeIntervalSince(future.rateLimits[0].secondary!.sourceObservedAt!)) < 5)
+        XCTAssertEqual(result.rateLimits[0].sourcePath, "grok:unified.jsonl")
+        let creditsOnly = try! GrokCodeAdapter(roots: [], billingLogFiles: [writeLog([billing("22", ts: t1)])]).refreshUsage(state: ScanState()).0
+        XCTAssertTrue(creditsOnly.rateLimits.isEmpty, "credits without a tier → no reading at all")
     }
 
     func testB2EngineDisplaysGrokSourceAge() {
@@ -99,13 +98,17 @@ final class GrokMeterAgeTests: XCTestCase {
         XCTAssertNil(StatuslineAge.weeklyAsOfLabel(for: state, now: observed.addingTimeInterval(10 * 60)))
     }
 
-    func testA6OfficialQuotaCarriesFetchedAt() {
-        let fetched = now.addingTimeInterval(-2 * 3600)
-        let q = GrokQuotaSnapshot(usedPercent: 4, periodStart: nil, periodEnd: now.addingTimeInterval(3600), planName: nil, fetchedAt: fetched)
-        let state = ProviderLimitState(providerId: "grok-code", fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown), weekly: LimitWindowState(windowMinutes: 10080, confidence: .unknown))
-        let normalized = GrokChromeDisplay.normalizeLimitState(state, officialQuota: q, now: now)
-        XCTAssertEqual(normalized.weekly.observedAt, fetched)
-        XCTAssertEqual(StatuslineAge.weeklyAsOfLabel(for: normalized, now: now), "as of 2h ago")
+    /// A weekly % left in limits-state.json by an older build is blanked, so no "as of" label shows.
+    func testA6NormalizeBlanksStoredWeeklyAndAsOfLabel() {
+        let observed = now.addingTimeInterval(-2 * 3600)
+        let state = ProviderLimitState(providerId: "grok-code", fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                       weekly: LimitWindowState(usedPercent: 4, resetAt: now.addingTimeInterval(3600), windowMinutes: 10080,
+                                                                confidence: .high, observedAt: observed))
+        XCTAssertEqual(StatuslineAge.weeklyAsOfLabel(for: state, now: now), "as of 2h ago")
+        let normalized = GrokChromeDisplay.normalizeLimitState(state)
+        XCTAssertNil(normalized.weekly.usedPercent)
+        XCTAssertNil(normalized.weekly.observedAt)
+        XCTAssertNil(StatuslineAge.weeklyAsOfLabel(for: normalized, now: now))
     }
 
     func testA7EmptyLogHasNoWeeklyReading() {
@@ -133,15 +136,14 @@ final class GrokMeterAgeTests: XCTestCase {
         XCTAssertEqual(state.weekly.observedAt, s3)
     }
 
-    /// A non-string `ts` (number / object) must not discard the billing line's credits or tier.
-    func testB8NonStringTimestampKeepsBillingData() {
+    /// A non-string `ts` (number / object) must not discard the billing line's tier; its credits stay unread.
+    func testB8NonStringTimestampKeepsTier() {
         for ts in ["123", "{\"a\": 1}"] {
             let line = #"{"ts": \#(ts), "ctx": {"subscriptionTier": "super", "config": {"creditUsagePercent": 28}}}"#
             let result = try! GrokCodeAdapter(roots: [], billingLogFiles: [writeLog([line])]).refreshUsage(state: ScanState()).0
             XCTAssertEqual(result.rateLimits.count, 1, "ts \(ts)")
-            XCTAssertEqual(result.rateLimits.first?.secondary?.usedPercent ?? -1, 28, accuracy: 0.001)
             XCTAssertEqual(result.rateLimits.first?.planType, "super")
-            XCTAssertNil(result.rateLimits.first?.secondary?.sourceObservedAt)
+            XCTAssertNil(result.rateLimits.first?.secondary)
         }
     }
 
@@ -171,15 +173,6 @@ final class GrokMeterAgeTests: XCTestCase {
         let state = e.limitState(providerId: "grok-code", ledger: UsageLedger(fileURL: nil), settings: CoreSettings(), now: now)
         XCTAssertEqual(state.weekly.observedAt, observed)
         XCTAssertEqual(state.weekly.confidence, .high)
-    }
-
-    func testA9TimestampParserAcceptsFractionFreeOffsetsAndRejectsGarbage() {
-        let good = writeLog([billing("20", ts: "2026-12-05T23:33:45Z"), billing("21", ts: "2026-12-05T23:33:45+08:00")])
-        let bad = writeLog([billing("22", ts: "garbage")])
-        let zOnly = writeLog([billing("19", ts: "2026-12-05T23:33:45Z")])
-        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [zOnly])!.sourceObservedAt, date("2026-12-05T23:33:45Z"))
-        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [good])!.sourceObservedAt, date("2026-12-05T15:33:45Z"))
-        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [bad])!.sourceObservedAt)
     }
 
     func testA10DateZeroFallsBackWithoutSuffixAndSymlinkReadUsesTarget() {
