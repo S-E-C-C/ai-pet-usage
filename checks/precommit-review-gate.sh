@@ -264,8 +264,8 @@ Then list findings as \`(reviewer, F#): claim — evidence — severity\`.
 Panel raters (non-authoritative when PANEL_REVIEW=1): codex, agy, grok, opencode, nim, typesafe (typesafe routed via nim dispatch).
 
 ## Product notes (Grok meter)
-- Track A (2026-08-10): \`creditUsagePercent\` is billing credits, not Grok 5h/weekly rate-limit windows.
-- UI maps it to the weekly **chrome column** only, with \`.estimated\` confidence (docs/DATA_SOURCES.md).
+- (Owner decision 2027-01-01, supersedes Track A 2026-08-10) \`creditUsagePercent\` is Grok's weekly usage %, the same figure the Grok CLI's \`/usage\` shows as its weekly limit. Grok has no 5h quota.
+- It maps to the weekly **chrome column** only. A % read from the local log keeps \`.high\`/\`.stale\` confidence like other providers' log readings; only the opt-in network reading is shown as \`.estimated\`, on the menu chrome only (docs/DATA_SOURCES.md).
 - Token \`todayActivityPercent\` is **not** copied into weekly when no official quota.
 EOF
 echo "Wrote $PACKET"

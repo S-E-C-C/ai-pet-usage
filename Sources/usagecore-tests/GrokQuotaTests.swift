@@ -8,34 +8,58 @@ final class GrokQuotaTests: XCTestCase {
 
     private func body(_ json: String) -> Data { json.data(using: .utf8)! }
 
-    // MARK: decoder(Track A:creditUsagePercent 已撤除為 weekly-quota source;同 main 937dda0)
+    // MARK: decoder — creditUsagePercent = weekly subscription meter (unified.jsonl + billing API)
 
-    func testValidEnvelopeNeverRendersCreditUsagePercentAsQuota() {
-        // creditUsagePercent(Track B 已證 ≠ Grok weekly quota)無論何值/在否,一律 → noUsageData,絕不 render。
-        for pct in ["100.0", "41.5", "0", "1", "true", "\"41%\"", "-3", "null", "42", "250"] {
+    func testCreditUsagePercentParsesAsWeeklyQuota() {
+        let reset = date("2026-08-13T13:58:47Z")
+        let end = #""billingPeriodEnd": "2026-08-13T13:58:47Z""#
+        for (pct, expected) in [("30.0", 30.0), ("100.0", 100.0), ("41.5", 41.5), ("0", 0.0), ("1", 1.0), ("-3", 0.0), ("73", 73.0)] {
+            XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+                data: body("{\"config\": {\"creditUsagePercent\": \(pct), \(end)}}"), now: now),
+                .success(GrokQuotaSnapshot(usedPercent: expected, periodStart: nil,
+                                           periodEnd: reset, planName: nil, fetchedAt: now)),
+                "creditUsagePercent=\(pct)")
+        }
+        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body("{\"config\": {\"creditUsagePercent\": 250, \(end)}}"), now: now),
+            .success(GrokQuotaSnapshot(usedPercent: 100, reportedPercentOverflow: true, periodStart: nil,
+                                       periodEnd: reset, planName: nil, fetchedAt: now)),
+            ">100 is clamped and flagged, never a silent 100%")
+        for pct in ["true", "\"41%\"", "null"] {
             XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
                 data: body("{\"config\": {\"creditUsagePercent\": \(pct)}}"), now: now), .noUsageData(periodEnd: nil),
-                "creditUsagePercent=\(pct)(有效 config envelope)→ .noUsageData,不得 render 為 quota")
+                "non-numeric creditUsagePercent=\(pct) → .noUsageData")
         }
-        // 非 JSON-safe 數字 → 仍是壞 JSON(invalidBody 通道不變)
         for bad in ["NaN", "Infinity", "-Infinity"] {
             XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
                 data: body("{\"config\": {\"creditUsagePercent\": \(bad)}}"), now: now), .invalidBody,
                 "non-JSON-safe creditUsagePercent=\(bad)")
         }
-        // 缺 creditUsagePercent 的真實 200(currentPeriod/billing 欄在)→ 一樣 .noUsageData(非 kill)
         let realAbsent = #"{"config": {"currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-08-06T13:58:47.849415+00:00", "end": "2026-08-13T13:58:47.849415+00:00"}, "onDemandCap": {"val": 0}, "prepaidBalance": {"val": 0}, "billingPeriodEnd": "2026-08-13T13:58:47.849415+00:00"}}"#
         let parsed = GrokQuotaEngine.parseResponse(statusCode: 200, data: body(realAbsent), now: now)
         guard case .noUsageData(let periodEnd) = parsed else {
-            XCTAssertTrue(false, "real billing fixture should produce noUsageData")
+            XCTAssertTrue(false, "real billing fixture without % should produce noUsageData")
             return
         }
-        XCTAssertEqual(periodEnd, date("2026-08-13T13:58:47.849415Z"))
         XCTAssertEqual(periodEnd?.timeIntervalSince(date("2026-08-13T13:58:47Z")) ?? -1, 0, accuracy: 1)
         // additive:未知頂層/巢狀欄位不改變分類
         XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
-            data: body(#"{"config": {"creditUsagePercent": 42, "future": {"x": 1}}, "unknownTop": true}"#), now: now),
-            .noUsageData(periodEnd: nil))
+            data: body(#"{"config": {"creditUsagePercent": 42, "billingPeriodEnd": "2026-08-13T13:58:47Z", "future": {"x": 1}}, "unknownTop": true}"#), now: now),
+            .success(GrokQuotaSnapshot(usedPercent: 42, periodStart: nil, periodEnd: reset, planName: nil, fetchedAt: now)))
+
+        // Real shape (Grok 1.0.121 log, 2026-12-29): weekly period + % → success with the period end as reset.
+        let realWeekly = #"{"config": {"creditUsagePercent": 73.0, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-08-06T13:58:47.849415+00:00", "end": "2026-08-13T13:58:47.849415+00:00"}, "onDemandCap": {"val": 0}, "isUnifiedBillingUser": true, "billingPeriodEnd": "2026-08-13T13:58:47.849415+00:00"}}"#
+        guard case .success(let snap) = GrokQuotaEngine.parseResponse(statusCode: 200, data: body(realWeekly), now: now) else {
+            XCTAssertTrue(false, "real weekly billing reply should produce success")
+            return
+        }
+        XCTAssertEqual(snap.usedPercent, 73, accuracy: 0.001)
+        XCTAssertEqual(snap.periodEnd?.timeIntervalSince(date("2026-08-13T13:58:47Z")) ?? -1, 0, accuracy: 1)
+
+        // A non-weekly period must not land on the weekly meter.
+        let monthly = #"{"config": {"creditUsagePercent": 40, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_MONTHLY", "end": "2026-08-31T00:00:00Z"}}}"#
+        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200, data: body(monthly), now: now),
+                       .noUsageData(periodEnd: date("2026-08-31T00:00:00Z")))
 
         XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
             data: body(#"{"config": {"currentPeriod": {"end": "2026-08-13T13:58:47Z"}}}"#), now: now),
@@ -54,6 +78,60 @@ final class GrokQuotaTests: XCTestCase {
         XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
             data: body(#"{"config": {"currentPeriod": {"end": "2027-12-23T10:00:00Z"}}}"#), now: now),
             .noUsageData(periodEnd: nil))
+        // A badly shaped period must not pass as "no period info" and show the % without an expiry.
+        for json in [
+            #"{"config": {"creditUsagePercent": 73, "currentPeriod": "monthly"}}"#,
+            #"{"config": {"creditUsagePercent": 73, "currentPeriod": {"type": 7, "end": "2026-08-13T13:58:47Z"}}}"#,
+            #"{"config": {"creditUsagePercent": 73, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "soon"}}}"#,
+            #"{"config": {"creditUsagePercent": 73, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": 1786629527}}}"#
+        ] {
+            XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200, data: body(json), now: now),
+                           .noUsageData(periodEnd: nil), "malformed period \(json) → no %")
+        }
+        // null fields mean "not given", not malformed.
+        guard case .success(let nullSnap) = GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body(#"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "2026-08-13T13:58:47Z", "currentPeriod": {"type": null, "end": null}}}"#), now: now) else {
+            XCTAssertTrue(false, "null period fields should still parse")
+            return
+        }
+        XCTAssertEqual(nullSnap.usedPercent, 73)
+        XCTAssertEqual(nullSnap.periodEnd, reset)
+        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body(#"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "2026-08-13T13:58:47Z", "currentPeriod": null}}"#), now: now).isSuccessForTest, true)
+        // A % whose period has already ended is last week's figure: never show it as current.
+        for end in ["2026-08-09T09:59:59Z", "2026-08-09T10:00:00Z"] {
+            XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+                data: body(#"{"config": {"creditUsagePercent": 73, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "\#(end)"}}}"#),
+                now: now), .noUsageData(periodEnd: nil), "ended period \(end) → no %")
+        }
+        // A reset more than 400 days away would never expire: no %, not a % with no reset.
+        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body(#"{"config": {"creditUsagePercent": 73, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2030-01-01T00:00:00Z"}}}"#),
+            now: now), .noUsageData(periodEnd: nil), "far reset → no %")
+
+        // Same reset rule as the unified.jsonl reader (GrokQuotaEngine.weeklyReset): every supplied date is
+        // checked, billingPeriodEnd included, and a % with no reset at all is not shown.
+        for json in [
+            #"{"config": {"creditUsagePercent": 73}}"#,
+            #"{"config": {"creditUsagePercent": 73, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY"}}}"#,
+            #"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "2026-08-09T09:00:00Z"}}"#,
+            #"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "soon"}}"#,
+            #"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": 1786629527}}"#,
+            #"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "2030-01-01T00:00:00Z"}}"#,
+            #"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "2026-08-13T13:58:47Z", "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2026-08-09T09:00:00Z"}}}"#,
+            #"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "2026-08-09T09:00:00Z", "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2026-08-13T13:58:47Z"}}}"#,
+            #"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "soon", "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2026-08-13T13:58:47Z"}}}"#,
+        ] {
+            XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200, data: body(json), now: now),
+                           .noUsageData(periodEnd: nil), "reset rule \(json) → no %")
+        }
+        // Two good dates that differ: the earlier one is the reset.
+        guard case .success(let twoDates) = GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body(#"{"config": {"creditUsagePercent": 73, "billingPeriodEnd": "2026-08-20T00:00:00Z", "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2026-08-13T13:58:47Z"}}}"#), now: now) else {
+            XCTAssertTrue(false, "two valid dates should parse")
+            return
+        }
+        XCTAssertEqual(twoDates.periodEnd, reset)
     }
 
     func testEnvelopeClassification() {
@@ -324,34 +402,47 @@ final class GrokQuotaTests: XCTestCase {
             fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
             weekly: LimitWindowState(windowMinutes: 10_080, confidence: .unknown),
             todayActivityPercent: 33)
-        let logsOnly = GrokChromeDisplay.normalizeLimitState(base)
-        XCTAssertNil(logsOnly.fiveHour.usedPercent)
+        let snap = GrokQuotaSnapshot(usedPercent: 12, periodStart: nil, periodEnd: now.addingTimeInterval(3600),
+                                      planName: "SuperGrok", fetchedAt: now)
+        let merged = GrokChromeDisplay.normalizeLimitState(base, officialQuota: snap, now: now)
+        XCTAssertNil(merged.fiveHour.usedPercent)
+        XCTAssertEqual(merged.weekly.usedPercent, 12)
+        XCTAssertNil(merged.todayActivityPercent)
+        XCTAssertNil(merged.weekly.reportedPercentOverflow, "12% is not an overflow")
+        // Network % above 100: clamped snapshot, flag carried onto the shown window.
+        let over = GrokQuotaSnapshot(usedPercent: 100, reportedPercentOverflow: true, periodStart: nil,
+                                     periodEnd: now.addingTimeInterval(3600), planName: nil, fetchedAt: now)
+        let overMerged = GrokChromeDisplay.normalizeLimitState(base, officialQuota: over, now: now)
+        XCTAssertEqual(overMerged.weekly.usedPercent, 100)
+        XCTAssertTrue(overMerged.weekly.reportedPercentOverflow == true, "network overflow must reach the shown window")
+        // Ended snapshot: the log window is shown, so the snapshot's overflow flag must not follow it.
+        let ended = GrokQuotaSnapshot(usedPercent: 100, reportedPercentOverflow: true, periodStart: nil,
+                                      periodEnd: now.addingTimeInterval(-60), planName: nil, fetchedAt: now)
+        let fallback = GrokChromeDisplay.normalizeLimitState(base, officialQuota: ended, now: now)
+        XCTAssertNil(fallback.weekly.reportedPercentOverflow, "ended snapshot's flag must not mark the log window")
+        let logsOnly = GrokChromeDisplay.normalizeLimitState(base, officialQuota: nil)
         XCTAssertNil(logsOnly.weekly.usedPercent)
-        XCTAssertEqual(logsOnly.todayActivityPercent, 33, "normalize no longer touches todayActivityPercent")
+        XCTAssertEqual(logsOnly.todayActivityPercent, 33)
+        let fromUnified = ProviderLimitState(
+            providerId: "grok-code",
+            fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+            weekly: LimitWindowState(usedPercent: 30, windowMinutes: 10_080, confidence: .high),
+            todayActivityPercent: 88)
+        let unifiedNorm = GrokChromeDisplay.normalizeLimitState(fromUnified, officialQuota: nil)
+        XCTAssertEqual(unifiedNorm.weekly.usedPercent, 30)
+        XCTAssertNil(unifiedNorm.todayActivityPercent)
 
-        // #78:older builds stored a weekly % from creditUsagePercent; both columns must come out empty.
-        let stale = ProviderLimitState(
+        // 契約:Grok 無 5h 配額 —— 無官方 credits 時 logs 帶來的 18% 也必須清空。
+        let logsWithFiveHour = ProviderLimitState(
             providerId: "grok-code",
             fiveHour: LimitWindowState(usedPercent: 18, windowMinutes: 300, confidence: .high),
-            weekly: LimitWindowState(usedPercent: 30, resetAt: now.addingTimeInterval(3600), windowMinutes: 10_080,
-                                     confidence: .high, observedAt: now),
-            todayActivityPercent: 88)
-        let blanked = GrokChromeDisplay.normalizeLimitState(stale)
-        XCTAssertEqual(blanked.fiveHour, LimitWindowState(windowMinutes: 300, confidence: .unknown))
-        XCTAssertEqual(blanked.weekly, LimitWindowState(windowMinutes: 10_080, confidence: .unknown))
-        XCTAssertEqual(blanked.todayActivityPercent, 88)
-
-        // 非 grok provider 原樣通過
-        let claude = ProviderLimitState(
-            providerId: "claude-code",
-            fiveHour: LimitWindowState(usedPercent: 18, windowMinutes: 300, confidence: .high),
             weekly: LimitWindowState(usedPercent: 30, windowMinutes: 10_080, confidence: .high),
-            todayActivityPercent: 5)
-        let passed = GrokChromeDisplay.normalizeLimitState(claude)
-        XCTAssertEqual(passed.fiveHour, claude.fiveHour)
-        XCTAssertEqual(passed.weekly, claude.weekly)
-        XCTAssertEqual(passed.weekly.usedPercent, 30)
-        XCTAssertEqual(passed.todayActivityPercent, 5)
+            todayActivityPercent: nil)
+        let noFiveHour = GrokChromeDisplay.normalizeLimitState(logsWithFiveHour, officialQuota: nil)
+        XCTAssertNil(noFiveHour.fiveHour.usedPercent, "officialQuota == nil 時 5h % 仍須清空")
+        XCTAssertEqual(noFiveHour.fiveHour.windowMinutes, 300)
+        XCTAssertEqual(noFiveHour.fiveHour.confidence, .unknown)
+        XCTAssertEqual(noFiveHour.weekly.usedPercent, 30)
 
         XCTAssertTrue(LimitMeterChrome.skipsFiveHourMeter("grok-code"))
         XCTAssertTrue(LimitMeterChrome.skipsFiveHourMeter("cursor-ide-auto"))
@@ -370,4 +461,8 @@ final class GrokQuotaTests: XCTestCase {
             cue: .none)
         XCTAssertTrue(LimitMeterChrome.showsFiveHourLimitUI(providerId: "claude-code", reported: claudeReported))
     }
+}
+
+private extension GrokQuotaOutcome {
+    var isSuccessForTest: Bool { if case .success = self { return true } else { return false } }
 }

@@ -127,6 +127,21 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(ClaudeCodeAdapter.readModelScopedLimits(from: [file], now: now).map(\.displayName), ["Live", "NoReset"])
     }
 
+    // MARK: Grok — an ended billing period is not shown as current
+
+    func testGrokEndedBillingPeriodIsUnknown() {
+        func weekly(end: Date?) -> LimitWindowState {
+            let q = GrokQuotaSnapshot(usedPercent: 97, periodStart: nil, periodEnd: end, planName: nil,
+                                      fetchedAt: now.addingTimeInterval(-5 * 86400))
+            let base = ProviderLimitState(providerId: "grok-code", fiveHour: LimitWindowState(windowMinutes: 300, confidence: .unknown),
+                                          weekly: LimitWindowState(windowMinutes: 10080, confidence: .unknown))
+            return GrokChromeDisplay.normalizeLimitState(base, officialQuota: q, now: now).weekly
+        }
+        XCTAssertNil(weekly(end: now).usedPercent)
+        XCTAssertEqual(weekly(end: now.addingTimeInterval(1)).usedPercent, 97)
+        XCTAssertEqual(weekly(end: nil).usedPercent, 97)
+    }
+
     // MARK: Colab — absurd counts and a slow login shell
 
     func testColabHugeAssignmentCountIsBadReply() {

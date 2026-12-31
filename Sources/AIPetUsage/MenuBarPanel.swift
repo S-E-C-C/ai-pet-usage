@@ -340,9 +340,8 @@ private struct ProviderStatusRow: View {
     private func weeklyMeterRow() -> some View {
         let lbl = CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId) ? "mo" : "wk"
         let w = state.weekly
-        let overflow = state.providerId == "grok-code"
-            && model.settings.grokQuotaEnabled
-            && model.grokQuota.status.snapshot?.reportedPercentOverflow == true
+        // Flag of the reading actually shown (network or log), set by LimitWindowState / normalizeLimitState.
+        let overflow = state.providerId == "grok-code" && w.reportedPercentOverflow == true
         HStack(spacing: 4) {
             UsageQuotaMeterRow(
                 label: lbl,
@@ -490,7 +489,7 @@ private struct GrokQuotaRow: View {
             if let snap = status.snapshot {
                 HStack(spacing: 8) {
                     Circle().fill(Self.dot).frame(width: 8, height: 8)
-                    Text("Grok quota")
+                    Text("Grok weekly")
                         .font(.callout.weight(.medium))
                         .lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -515,7 +514,7 @@ private struct GrokQuotaRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Circle().fill(Self.dot).frame(width: 8, height: 8)
-                        Text("Grok quota")
+                        Text("Grok weekly")
                             .font(.callout.weight(.medium))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }

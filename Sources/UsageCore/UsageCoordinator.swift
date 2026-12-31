@@ -870,10 +870,17 @@ public actor UsageCoordinator {
             if let claude = adapter as? ClaudeCodeAdapter {
                 limit.modelScopedWeekly = ClaudeCodeAdapter.readModelScopedLimits(from: claude.statuslineFiles)
             }
-            // Grok publishes no quota % (#78, #79): blank any % an older build stored, for every surface (CLI too).
-            limit = GrokChromeDisplay.normalizeLimitState(limit)
+            // Grok publishes no 5h quota: blank any 5h % an older build stored, for every surface (CLI too).
+            limit = GrokChromeDisplay.normalizeLimitState(limit, officialQuota: nil)
             if TokenActivityRing.providersWithTokenOnlyMeters.contains(pid) {
-                limit.todayActivityPercent = TokenActivityRing.percent(todayTokens: tokens.total)
+                let hasOfficialWeekly = pid == "grok-code"
+                    && limit.weekly.usedPercent != nil
+                    && limit.weekly.confidence == .high
+                if !hasOfficialWeekly {
+                    limit.todayActivityPercent = TokenActivityRing.percent(todayTokens: tokens.total)
+                } else {
+                    limit.todayActivityPercent = nil
+                }
             }
             limitStates.append(limit)
             // provider-reported 投影:capability 來自 adapter、official 來自 engine 新欄位

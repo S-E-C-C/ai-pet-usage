@@ -337,7 +337,7 @@ struct DataHealthSettings: View {
                 Text("""
                 Each dashboard number is traceable to one of these sources. Local logs are read on this Mac only. \
                 Cursor local logs use the provider toggle (on by default); official Cursor plan % is opt-in under Providers → Cursor (toggle + Allow). \
-                Other opt-in sources under Providers: OpenRouter credits and the Grok quota check (network checks), Colab and Antigravity plan % (via their CLIs). \
+                Other opt-in sources under Providers: OpenRouter credits and Grok weekly % (network checks), Colab and Antigravity plan % (via their CLIs). \
                 Codex official limits come from the Codex CLI's local helper when Codex is enabled and the Codex CLI is installed. \
                 A degraded source never blanks the rest of the dashboard.
                 """)
@@ -614,18 +614,17 @@ struct ProviderSettings: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if info.providerId == "grok-code" {
-                        Toggle("Show Grok quota (grok CLI)", isOn: Binding(
+                        Toggle("Show Grok weekly usage % (grok CLI)", isOn: Binding(
                             get: { model.settings.grokQuotaEnabled },
                             set: { v in model.updateSettings { $0.grokQuotaEnabled = v } }
                         ))
                         .disabled(!model.settings.core.enabledProviders.contains("grok-code"))
                         Text("""
                         Off by default. Uses the session token your grok CLI saved in `auth.json` (active account only) \
-                        and asks cli-chat-proxy.grok.com about every 15 minutes and on Refresh. Token is sent only \
-                        there over HTTPS; not stored by this app. On 401, run `grok` once to re-log in. \
-                        Only the billing period end date is read and kept in memory; it is never written to disk or sent anywhere. \
-                        No usage figures are read, and no percentage is shown. \
-                        Status appears in Data Health.
+                        and asks cli-chat-proxy.grok.com for your weekly usage % (the same figure as `/usage` in the grok CLI) — \
+                        about every 15 minutes and on Refresh. Token is sent only there over HTTPS; not stored by this app. \
+                        On 401, run `grok` once to re-log in. Appears on the Grok weekly meter and in Data Health; \
+                        a reply without the % gives no new reading (the last % stays, with its age, until its weekly reset).
                         """)
                             .font(.caption).foregroundStyle(.secondary)
                     }

@@ -630,7 +630,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         let adapter = ClaudeCodeAdapter(roots: [], statuslineFiles: [], planConfigFiles: [])
         XCTAssertEqual(adapter.reportedLimitCapability, .provides(windows: [.fiveHour, .weekly]))
         XCTAssertEqual(CodexAdapter(roots: []).reportedLimitCapability, .provides(windows: [.fiveHour, .weekly]))
-        XCTAssertEqual(GrokCodeAdapter(roots: [], billingLogFiles: []).reportedLimitCapability, .notProvided)
+        XCTAssertEqual(GrokCodeAdapter(roots: [], billingLogFiles: []).reportedLimitCapability, .provides(windows: [.weekly]))
         XCTAssertEqual(OpenCodeAdapter(dbURL: makeTempDir().appendingPathComponent("none.db")).reportedLimitCapability, .notProvided)
     }
 }
@@ -2592,16 +2592,18 @@ final class GrokCodeAdapterTests: XCTestCase {
         let fileA = dir.appendingPathComponent("a.jsonl")
         let fileB = dir.appendingPathComponent("b.jsonl")
         let short = dir.appendingPathComponent("short.jsonl")
+        let soonEnd = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3 * 86_400))
         try """
         {"ctx":{"subscriptionTier":"SuperGrok"}}
         """.data(using: .utf8)!.write(to: fileA)
         try """
         {"ctx":{"subscriptionTier":"Free"}}
-        {"ctx":{"config":{"creditUsagePercent":40}}}
+        {"ctx":{"config":{"creditUsagePercent":40,"billingPeriodEnd":"\(soonEnd)"}}}
         """.data(using: .utf8)!.write(to: fileB)
         try "{\"subscriptionTier\"}".data(using: .utf8)!.write(to: short)
 
         XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [fileA, fileB]), "SuperGrok")
+        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [fileA, fileB])?.usedPercent, 40)
         XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [dir.appendingPathComponent("missing.jsonl"), fileA]), "SuperGrok")
         XCTAssertNil(GrokCodeAdapter.readSubscriptionTier(from: [short]))
 
@@ -2609,7 +2611,129 @@ final class GrokCodeAdapterTests: XCTestCase {
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.rateLimits.count, 1)
         XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
-        XCTAssertNil(result.rateLimits[0].secondary, "fileB's creditUsagePercent is not a weekly reading")
+        XCTAssertEqual(result.rateLimits[0].secondary?.usedPercent, 40)
+    }
+
+    func testWeeklyCreditsPercentFromLogTail() throws {
+        let dir = makeTempDir()
+        let log = dir.appendingPathComponent("unified.jsonl")
+        let end = "2026-11-22T12:00:00Z"
+        try """
+        {"ts":"2026-07-01T00:00:00Z","msg":"noise"}
+        {"ts":"2026-07-05T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":12.0,"billingPeriodEnd":"\(end)"}}}
+        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"\(end)"},"subscriptionTier":"SuperGrok"}}
+        """.data(using: .utf8)!.write(to: log)
+        let weekly = GrokCodeAdapter.readWeeklyCreditsUsage(from: [log], now: date("2026-11-16T00:00:00Z"))
+        XCTAssertEqual(weekly?.usedPercent, 30)
+        XCTAssertEqual(weekly?.resetAt, ISO8601.parse(end))
+        // Once that reset has passed, the line's % is last week's: no reading, and no fallback to the older 12.
+        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [log], now: date("2026-11-22T12:00:00Z")))
+        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [log], now: date("2026-11-23T00:00:00Z")))
+
+        // A supplied reset that can't be read, or is implausibly far off, would never expire: no reading,
+        // and no fallback to the older 30. A broken billingPeriodEnd must not hide behind a good period end.
+        let cases = [
+            #""billingPeriodEnd":"soon""#,
+            #""currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"soon"}"#,
+            #""billingPeriodEnd":"soon","currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"\#(end)"}"#,
+            #""billingPeriodEnd":"\#(end)","currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"soon"}"#,
+            #""billingPeriodEnd":"2028-01-01T00:00:00Z""#,
+            // Every supplied date is checked (GrokQuotaEngine.weeklyReset): an ended period end is not
+            // hidden by a future billingPeriodEnd, and a line with no reset at all shows no %.
+            #""billingPeriodEnd":"\#(end)","currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-11-15T12:00:00Z"}"#,
+            #""billingPeriodEnd":"2026-11-15T12:00:00Z","currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"\#(end)"}"#,
+            #""currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"}"#,
+        ]
+        for (i, extra) in cases.enumerated() {
+            let bad = dir.appendingPathComponent("bad\(i).jsonl")
+            try """
+            {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"\(end)"}}}
+            {"ts":"2026-11-15T06:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":44.0,\(extra)}}}
+            """.data(using: .utf8)!.write(to: bad)
+            XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [bad], now: date("2026-11-16T00:00:00Z")), "case \(i): \(extra)")
+        }
+        // Within 400 days is still a normal reading.
+        let near = dir.appendingPathComponent("near.jsonl")
+        try """
+        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":44.0,"billingPeriodEnd":"2027-12-01T00:00:00Z"}}}
+        """.data(using: .utf8)!.write(to: near)
+        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [near], now: date("2026-11-16T00:00:00Z"))?.usedPercent, 44)
+    }
+
+    func testWeeklyCreditsPercentDropsWhenLatestBillingLineLacksIt() throws {
+        // #78: the % can vanish within a week; an older line's value must not stand in for it.
+        let dir = makeTempDir()
+        let wnow = date("2026-12-31T14:00:00Z")
+        let log = dir.appendingPathComponent("unified.jsonl")
+        try """
+        {"ts":"2026-12-29T06:31:23Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":31.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-02T15:57:32Z"}}}}
+        {"ts":"2026-12-31T13:41:43Z","msg":"billing: fetched credits config","ctx":{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-02T15:57:32Z"}}}}
+        """.data(using: .utf8)!.write(to: log)
+        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [log], now: wnow))
+
+        let empty = dir.appendingPathComponent("empty.jsonl")
+        try """
+        {"ts":"2026-12-29T06:31:23Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":31.0,"billingPeriodEnd":"2027-01-02T15:57:32Z"}}}
+        {"ts":"2026-12-31T13:41:43Z","msg":"billing: fetched credits config","ctx":{"config":{}}}
+        """.data(using: .utf8)!.write(to: empty)
+        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [empty], now: wnow), "empty latest config → nil, not the older 31")
+        // An explicit null config on the latest billing line is "no %" too, not a skipped line.
+        let nullConfig = dir.appendingPathComponent("nullconfig.jsonl")
+        try """
+        {"ts":"2026-12-29T06:31:23Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":31.0,"billingPeriodEnd":"2027-01-02T15:57:32Z"}}}
+        {"ts":"2026-12-31T13:41:43Z","msg":"billing: fetched credits config","ctx":{"config":null}}
+        """.data(using: .utf8)!.write(to: nullConfig)
+        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [nullConfig], now: wnow), "null latest config → nil, not the older 31")
+        // The older 31 line is itself readable, so the nils here really are "no fallback".
+        let older = dir.appendingPathComponent("older.jsonl")
+        try #"{"ts":"2026-12-29T06:31:23Z","ctx":{"config":{"creditUsagePercent":31.0,"billingPeriodEnd":"2027-01-02T15:57:32Z"}}}"#
+            .data(using: .utf8)!.write(to: older)
+        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [older], now: wnow)?.usedPercent, 31)
+
+        // A wrongly-typed field in the latest config line must not drop the line and resurrect the older 31.
+        for latest in [
+            #"{"creditUsagePercent":73.0,"billingPeriodEnd":42}"#,
+            #"{"creditUsagePercent":73.0,"currentPeriod":"weekly"}"#,
+            #"{"creditUsagePercent":73.0,"currentPeriod":{"type":7,"end":"2027-01-02T15:57:32Z"}}"#,
+            #"{"creditUsagePercent":73.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":false}}"#,
+            #""broken""#
+        ] {
+            let f = dir.appendingPathComponent("malformed.jsonl")
+            try """
+            {"ts":"2026-12-29T06:31:23Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":31.0,"billingPeriodEnd":"2027-01-02T15:57:32Z"}}}
+            {"ts":"2026-12-31T13:41:43Z","msg":"billing: fetched credits config","ctx":{"subscriptionTier":"SuperGrok","config":\(latest)}}
+            """.data(using: .utf8)!.write(to: f)
+            XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [f], now: wnow), "malformed latest config \(latest) → nil")
+            XCTAssertEqual(GrokCodeAdapter.readSubscriptionTier(from: [f]), "SuperGrok", "tier still read beside \(latest)")
+        }
+        // null fields are absent, not malformed.
+        let nulls = dir.appendingPathComponent("nulls.jsonl")
+        try """
+        {"ts":"2026-12-31T13:41:43Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":73.0,"billingPeriodEnd":null,"currentPeriod":{"type":null,"end":"2027-01-02T15:57:32Z"}}}}
+        """.data(using: .utf8)!.write(to: nulls)
+        XCTAssertEqual(GrokCodeAdapter.readWeeklyCreditsUsage(from: [nulls], now: date("2026-12-31T14:00:00Z"))?.usedPercent, 73)
+
+        let bad = dir.appendingPathComponent("bad.jsonl")
+        try """
+        {"ts":"2026-12-29T06:31:23Z","ctx":{"config":{"creditUsagePercent":31.0,"billingPeriodEnd":"2027-01-02T15:57:32Z"}}}
+        {"ts":"2026-12-31T13:41:43Z","ctx":{"config":{"creditUsagePercent":"73%","currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"}}}}
+        """.data(using: .utf8)!.write(to: bad)
+        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [bad], now: wnow), "non-numeric latest % → nil, not the older 31")
+
+        let monthly = dir.appendingPathComponent("monthly.jsonl")
+        try """
+        {"ts":"2026-12-31T13:41:43Z","ctx":{"config":{"creditUsagePercent":40,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","end":"2027-01-31T00:00:00Z"}}}}
+        """.data(using: .utf8)!.write(to: monthly)
+        XCTAssertNil(GrokCodeAdapter.readWeeklyCreditsUsage(from: [monthly], now: wnow), "monthly period never lands on the weekly meter")
+
+        let good = dir.appendingPathComponent("good.jsonl")
+        try """
+        {"ts":"2026-12-29T06:31:23Z","ctx":{"config":{"creditUsagePercent":31.0,"billingPeriodEnd":"2027-01-02T15:57:32Z"}}}
+        {"ts":"2026-12-31T13:41:43Z","ctx":{"config":{"creditUsagePercent":73.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-02T15:57:32Z"}}}}
+        """.data(using: .utf8)!.write(to: good)
+        let weekly = GrokCodeAdapter.readWeeklyCreditsUsage(from: [good], now: date("2026-12-31T14:00:00Z"))
+        XCTAssertEqual(weekly?.usedPercent, 73)
+        XCTAssertEqual(weekly?.resetAt, ISO8601.parse("2027-01-02T15:57:32Z"))
     }
 
     func testPlanOnlyReadingEmittedThroughRefresh() throws {
@@ -2622,25 +2746,35 @@ final class GrokCodeAdapterTests: XCTestCase {
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.rateLimits.count, 1)
         XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
-        XCTAssertNil(result.rateLimits[0].primary, "grok 仍不回報任何用量百分比")
-        XCTAssertNil(result.rateLimits[0].secondary)
+        XCTAssertNil(result.rateLimits[0].primary)
+        XCTAssertNil(result.rateLimits[0].secondary, "no config.creditUsagePercent → no weekly reading")
     }
 
-    /// #78:creditUsagePercent is credit usage, not the weekly quota — a billing line carrying it plus a tier
-    /// yields exactly one plan-only reading.
-    func testCreditUsagePercentInLogEmitsNoWeeklyReading() throws {
+    func testWeeklyReadingEmittedThroughRefresh() throws {
         let dir = makeTempDir()
         let log = dir.appendingPathComponent("unified.jsonl")
+        // refreshUsage reads the real clock: a reset a few days out (more than 400 days out is rejected).
+        let soon = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3 * 86_400))
         try """
-        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"2026-11-22T12:00:00Z"},"subscriptionTier":"SuperGrok"}}
+        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"\(soon)"},"subscriptionTier":"SuperGrok"}}
         """.data(using: .utf8)!.write(to: log)
         let adapter = GrokCodeAdapter(roots: [try makeFixtureSessions()], billingLogFiles: [log])
         let (result, _) = try adapter.refreshUsage(state: ScanState())
         XCTAssertEqual(result.rateLimits.count, 1)
-        XCTAssertNil(result.rateLimits[0].primary)
-        XCTAssertNil(result.rateLimits[0].secondary)
-        XCTAssertEqual(result.rateLimits[0].planType, "SuperGrok")
+        XCTAssertEqual(result.rateLimits[0].secondary?.usedPercent, 30)
+        XCTAssertEqual(result.rateLimits[0].secondary?.windowMinutes, 10_080)
         XCTAssertEqual(result.rateLimits[0].sourcePath, "grok:unified.jsonl")
+
+        // An ended period through the real refresh path: plan still reported, no weekly reading.
+        let ended = dir.appendingPathComponent("ended.jsonl")
+        try """
+        {"ts":"2026-11-15T00:00:00Z","msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":30.0,"billingPeriodEnd":"2026-11-22T12:00:00Z"},"subscriptionTier":"SuperGrok"}}
+        """.data(using: .utf8)!.write(to: ended)
+        let endedAdapter = GrokCodeAdapter(roots: [try makeFixtureSessions()], billingLogFiles: [ended])
+        let (endedResult, _) = try endedAdapter.refreshUsage(state: ScanState())
+        XCTAssertEqual(endedResult.rateLimits.count, 1)
+        XCTAssertEqual(endedResult.rateLimits[0].planType, "SuperGrok")
+        XCTAssertNil(endedResult.rateLimits[0].secondary, "ended period → no weekly reading")
     }
 }
 

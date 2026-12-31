@@ -122,24 +122,28 @@ runSuite("GrokCodeAdapterTests", [
     ("testCuratedEntryDeliberatelyPricesGrok", grok.testCuratedEntryDeliberatelyPricesGrok),
     ("testBillingTierParsedFromLogTail", grok.testBillingTierParsedFromLogTail),
     ("testBillingTailSplitAcrossFilesKeepsIndependentFirstFileRules", grok.testBillingTailSplitAcrossFilesKeepsIndependentFirstFileRules),
+    ("testWeeklyCreditsPercentFromLogTail", grok.testWeeklyCreditsPercentFromLogTail),
+    ("testWeeklyCreditsPercentDropsWhenLatestBillingLineLacksIt", grok.testWeeklyCreditsPercentDropsWhenLatestBillingLineLacksIt),
     ("testPlanOnlyReadingEmittedThroughRefresh", grok.testPlanOnlyReadingEmittedThroughRefresh),
-    ("testCreditUsagePercentInLogEmitsNoWeeklyReading", grok.testCreditUsagePercentInLogEmitsNoWeeklyReading),
+    ("testWeeklyReadingEmittedThroughRefresh", grok.testWeeklyReadingEmittedThroughRefresh),
 ])
 
 let grokMeterAge = GrokMeterAgeTests()
 runSuite("GrokMeterAgeTests", [
     ("testA1ReleaseIdentityKeepsDisplayVersion", grokMeterAge.testA1ReleaseIdentityKeepsDisplayVersion),
     ("testA2SourceIdentityUsesMtimeAndFallbacks", grokMeterAge.testA2SourceIdentityUsesMtimeAndFallbacks),
-    ("testB1AdapterIgnoresCreditPercentKeepsTier", grokMeterAge.testB1AdapterIgnoresCreditPercentKeepsTier),
+    ("testB1AdapterUsesNewestWeeklySourceTime", grokMeterAge.testB1AdapterUsesNewestWeeklySourceTime),
     ("testB2EngineDisplaysGrokSourceAge", grokMeterAge.testB2EngineDisplaysGrokSourceAge),
+    ("testB9StoredWeeklyNeverShownAfterItsReset", grokMeterAge.testB9StoredWeeklyNeverShownAfterItsReset),
     ("testB3GrokDecreaseNeedsTwoNewerRefreshTimes", grokMeterAge.testB3GrokDecreaseNeedsTwoNewerRefreshTimes),
     ("testA5GrokWindowStaleAndAsOfLabel", grokMeterAge.testA5GrokWindowStaleAndAsOfLabel),
-    ("testA6NormalizeBlanksStoredWeeklyAndAsOfLabel", grokMeterAge.testA6NormalizeBlanksStoredWeeklyAndAsOfLabel),
+    ("testA6OfficialQuotaCarriesFetchedAt", grokMeterAge.testA6OfficialQuotaCarriesFetchedAt),
     ("testA7EmptyLogHasNoWeeklyReading", grokMeterAge.testA7EmptyLogHasNoWeeklyReading),
     ("testB7NewerLineMovesSourceForward", grokMeterAge.testB7NewerLineMovesSourceForward),
-    ("testB8NonStringTimestampKeepsTier", grokMeterAge.testB8NonStringTimestampKeepsTier),
+    ("testB8NonStringTimestampKeepsBillingData", grokMeterAge.testB8NonStringTimestampKeepsBillingData),
     ("testB4OlderReplayIsFullyInert", grokMeterAge.testB4OlderReplayIsFullyInert),
     ("testB6MissingSourceFallsBackToObservedTime", grokMeterAge.testB6MissingSourceFallsBackToObservedTime),
+    ("testA9TimestampParserAcceptsFractionFreeOffsetsAndRejectsGarbage", grokMeterAge.testA9TimestampParserAcceptsFractionFreeOffsetsAndRejectsGarbage),
     ("testA10DateZeroFallsBackWithoutSuffixAndSymlinkReadUsesTarget", grokMeterAge.testA10DateZeroFallsBackWithoutSuffixAndSymlinkReadUsesTarget),
 ])
 
@@ -290,7 +294,7 @@ runSuite("TrustWiringTests", [
 
 let grokQuota = GrokQuotaTests()
 runSuite("GrokQuotaTests", [
-    ("testValidEnvelopeNeverRendersCreditUsagePercentAsQuota", grokQuota.testValidEnvelopeNeverRendersCreditUsagePercentAsQuota),
+    ("testCreditUsagePercentParsesAsWeeklyQuota", grokQuota.testCreditUsagePercentParsesAsWeeklyQuota),
     ("testEnvelopeClassification", grokQuota.testEnvelopeClassification),
     ("testHTTPStatusAndOversizedMapping", grokQuota.testHTTPStatusAndOversizedMapping),
     ("testObservationEventMappingAndMachineIntegration", grokQuota.testObservationEventMappingAndMachineIntegration),
@@ -1193,7 +1197,8 @@ runSuite("GrokIdleRefreshTests", [
     ("testFirstContactOfIdenticalLineStillFolds", grokIdle.testFirstContactOfIdenticalLineStillFolds),
     ("testReReadAcrossExpiryThenNewWindow", grokIdle.testReReadAcrossExpiryThenNewWindow),
     ("testIdleCoordinatorRefreshRewritesNoStateFiles", grokIdle.testIdleCoordinatorRefreshRewritesNoStateFiles),
-    ("testStoredGrokWeeklyPercentIsBlankedForEverySurface", grokIdle.testStoredGrokWeeklyPercentIsBlankedForEverySurface),
+    ("testStoredGrokFiveHourPercentIsBlankedForEverySurface", grokIdle.testStoredGrokFiveHourPercentIsBlankedForEverySurface),
+    ("testGrokLogWeeklyOverflowIsFlaggedAndPercentStaysProvided", grokIdle.testGrokLogWeeklyOverflowIsFlaggedAndPercentStaysProvided),
 ])
 
 let reviewFix = ReviewFixTests()
@@ -1202,6 +1207,7 @@ runSuite("ReviewFixTests", [
     ("testCursorRotationKeepsEveryRequestOnce", reviewFix.testCursorRotationKeepsEveryRequestOnce),
     ("testCursorRotationDuringScanLosesNothing", reviewFix.testCursorRotationDuringScanLosesNothing),
     ("testExpiredModelScopedLimitIsDropped", reviewFix.testExpiredModelScopedLimitIsDropped),
+    ("testGrokEndedBillingPeriodIsUnknown", reviewFix.testGrokEndedBillingPeriodIsUnknown),
     ("testColabHugeAssignmentCountIsBadReply", reviewFix.testColabHugeAssignmentCountIsBadReply),
     ("testColabShellLookupIsBounded", reviewFix.testColabShellLookupIsBounded),
     ("testTimedOutHelperIsKilledWithDescendantIgnoringTerm", reviewFix.testTimedOutHelperIsKilledWithDescendantIgnoringTerm),

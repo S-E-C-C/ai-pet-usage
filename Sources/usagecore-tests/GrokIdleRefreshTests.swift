@@ -202,8 +202,7 @@ final class GrokIdleRefreshTests: XCTestCase {
         XCTAssertEqual(persisted(dir).secondary!.resetsAt, t.addingTimeInterval(7 * 86_400))
     }
 
-    /// End to end: idle refreshes over tier-only billing lines write nothing; a new tier still lands, and a
-    /// creditUsagePercent in the log never becomes a weekly % (#78).
+    /// End to end: idle refreshes write nothing; a new billing line still lands.
     func testIdleCoordinatorRefreshRewritesNoStateFiles() {
         let base = makeTempDir()
         let dataDir = base.appendingPathComponent("data"), root = base.appendingPathComponent("sessions")
@@ -211,16 +210,16 @@ final class GrokIdleRefreshTests: XCTestCase {
         let log = base.appendingPathComponent("unified.jsonl")
         let msFormatter = ISO8601DateFormatter()
         msFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        func line(_ tier: String, _ ts: Date, percent: Int? = nil) -> String {
-            let config = percent.map { #", "config": {"creditUsagePercent": \#($0), "billingPeriodEnd": "2099-01-01T00:00:00.123Z"}"# } ?? ""
-            return #"{"ts": "\#(msFormatter.string(from: ts))", "ctx": {"subscriptionTier": "\#(tier)"\#(config)}}"#
+        // A real weekly reset is days away; the reader rejects one more than 400 days out.
+        let periodEnd = msFormatter.string(from: Date().addingTimeInterval(3 * 86_400 + 0.123))
+        func line(_ percent: Int, _ ts: Date) -> String {
+            #"{"ts": "\#(msFormatter.string(from: ts))", "ctx": {"config": {"creditUsagePercent": \#(percent), "billingPeriodEnd": "\#(periodEnd)"}}}"#
         }
-        try! (line("SuperGrok", Date().addingTimeInterval(-3600.35)) + "\n").data(using: .utf8)!.write(to: log)
+        try! (line(28, Date().addingTimeInterval(-3600.35)) + "\n").data(using: .utf8)!.write(to: log)
         let coord = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(enabledProviders: ["grok-code"]),
                                      adapters: [GrokCodeAdapter(roots: [root], billingLogFiles: [log])])
         _ = runRefresh(coord)
         _ = runRefresh(coord)
-        XCTAssertEqual(persisted(dataDir).planType, "SuperGrok")
         let observer = openLedger(dataDir), revision = observer.revision
         for _ in 0..<2 {
             let o = runRefresh(coord)
@@ -230,37 +229,69 @@ final class GrokIdleRefreshTests: XCTestCase {
 
         let handle = try! FileHandle(forWritingTo: log)
         handle.seekToEndOfFile()
-        handle.write((line("Heavy", Date().addingTimeInterval(-60.35), percent: 41) + "\n").data(using: .utf8)!)
+        handle.write((line(41, Date().addingTimeInterval(-60.35)) + "\n").data(using: .utf8)!)
         try! handle.close()
         let o = runRefresh(coord)
-        XCTAssertEqual(persisted(dataDir).planType, "Heavy")
-        XCTAssertNil(persisted(dataDir).secondary, "creditUsagePercent must not be stored as a weekly window")
+        XCTAssertEqual(persisted(dataDir).secondary!.percent, 41, accuracy: 0.001)
         let grok = o.dashboard.limitStates.first { $0.providerId == "grok-code" }
-        XCTAssertNil(grok?.weekly.usedPercent)
-        XCTAssertEqual(grok?.planType, "Heavy")
+        XCTAssertEqual(grok?.weekly.usedPercent ?? -1, 41, accuracy: 0.001)
     }
 
-    /// A weekly % an older build stored for Grok reaches neither the dashboard nor the CLI JSON (#78, #79).
-    func testStoredGrokWeeklyPercentIsBlankedForEverySurface() {
+    /// A 5h % an older build stored for Grok reaches neither the dashboard nor the CLI JSON; the weekly % stays.
+    func testStoredGrokFiveHourPercentIsBlankedForEverySurface() {
         let base = makeTempDir()
         let dataDir = base.appendingPathComponent("data"), root = base.appendingPathComponent("sessions")
         try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let now = Date()
-        guard case .committed = LimitEngine(dataDir: dataDir).ingest(
-            readings: [reading(30, observed: now.addingTimeInterval(-60), source: now.addingTimeInterval(-60))],
-            settings: CoreSettings(), now: now.addingTimeInterval(-60)) else {
+        let now = Date(), seen = now.addingTimeInterval(-60)
+        let seed = RateLimitReading(providerId: "grok-code", observedAt: seen,
+                                    primary: RateLimitWindowReading(usedPercent: 18, windowMinutes: 300,
+                                                                    resetsAt: now.addingTimeInterval(3600), sourceObservedAt: seen),
+                                    secondary: RateLimitWindowReading(usedPercent: 30, windowMinutes: 10_080,
+                                                                      resetsAt: now.addingTimeInterval(3 * 86_400), sourceObservedAt: seen))
+        guard case .committed = LimitEngine(dataDir: dataDir).ingest(readings: [seed], settings: CoreSettings(), now: seen) else {
             XCTAssertTrue(false, "seed reading must commit"); return
         }
-        XCTAssertEqual(persisted(dataDir).secondary!.percent, 30, accuracy: 0.001)
+        XCTAssertEqual(persisted(dataDir).primary?.percent ?? -1, 18, accuracy: 0.001)
         let coord = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(enabledProviders: ["grok-code"]),
                                      adapters: [GrokCodeAdapter(roots: [root], billingLogFiles: [])])
         let o = runRefresh(coord)
-        let grok = o.dashboard.limitStates.first { $0.providerId == "grok-code" }
-        XCTAssertNotNil(grok)
-        XCTAssertNil(grok.flatMap { L0Limits.periodPercent($0, now: now) }, "stored Grok weekly % must not be shown")
+        guard let grok = o.dashboard.limitStates.first(where: { $0.providerId == "grok-code" }) else {
+            XCTAssertTrue(false, "grok limit state missing"); return
+        }
+        XCTAssertNil(grok.fiveHour.usedPercent, "stored Grok 5h % must not be shown")
+        XCTAssertEqual(grok.weekly.usedPercent ?? -1, 30, accuracy: 0.001)
         let json = UsageCLIJSON.renderSchema1(dashboard: o.dashboard, enabledProviders: ["grok-code"],
                                               pricesAsOf: "x", now: now)
-        XCTAssertNil(json.range(of: #""used_percent"\s*:\s*30\b"#, options: .regularExpression),
-                       "CLI JSON must not carry the stored Grok %: \(json)")
+        XCTAssertNil(json.range(of: #""used_percent"\s*:\s*18\b"#, options: .regularExpression),
+                     "CLI JSON must not carry the stored Grok 5h %: \(json)")
+    }
+
+    /// Log path: a % above 100 shows clamped with the overflow flag; a normal % stays `.provided` (not .estimated).
+    func testGrokLogWeeklyOverflowIsFlaggedAndPercentStaysProvided() {
+        for (raw, shown, flagged) in [("104", 100.0, true), ("73", 73.0, false)] {
+            let base = makeTempDir()
+            let dataDir = base.appendingPathComponent("data"), root = base.appendingPathComponent("sessions")
+            try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let iso = ISO8601DateFormatter()
+            let now = Date()
+            let log = base.appendingPathComponent("unified.jsonl")
+            let line = #"{"ts": "\#(iso.string(from: now.addingTimeInterval(-60)))", "msg": "fetched credits config", "ctx": {"config": {"creditUsagePercent": \#(raw), "billingPeriodEnd": "\#(iso.string(from: now.addingTimeInterval(3 * 86_400)))", "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY"}}}}"#
+            try! (line + "\n").write(to: log, atomically: true, encoding: .utf8)
+            let coord = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(enabledProviders: ["grok-code"]),
+                                         adapters: [GrokCodeAdapter(roots: [root], billingLogFiles: [log])])
+            let o = runRefresh(coord)
+            guard let grok = o.dashboard.limitStates.first(where: { $0.providerId == "grok-code" }) else {
+                XCTAssertTrue(false, "grok limit state missing for \(raw)"); continue
+            }
+            XCTAssertEqual(grok.weekly.usedPercent ?? -1, shown, accuracy: 0.001, "shown % for raw \(raw)")
+            XCTAssertEqual(grok.weekly.reportedPercentOverflow == true, flagged, "overflow flag for raw \(raw)")
+            XCTAssertTrue(grok.weekly.confidence == .high, "log % keeps .high for raw \(raw)")
+            let field = o.dashboard.reportedLimits.first { $0.providerId == "grok-code" }?.weekly
+            if case .provided(let p, _, _, _)? = field {
+                XCTAssertEqual(p, shown, accuracy: 0.001, "reported % for raw \(raw)")
+            } else {
+                XCTAssertTrue(false, "Grok weekly must be .provided for raw \(raw), got \(String(describing: field))")
+            }
+        }
     }
 }

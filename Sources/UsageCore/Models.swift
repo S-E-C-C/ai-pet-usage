@@ -241,6 +241,8 @@ public struct LimitWindowState: Codable, Sendable, Hashable {
     public var correctedReason: CorrectionReason?
     /// 官方讀數的觀測時間(provider 回報值才有)。UI 據此標示年齡(StatuslineAge)。
     public var observedAt: Date?
+    /// The provider reported more than 100% (the shown value is clamped). nil = not over; old state decodes as nil.
+    public var reportedPercentOverflow: Bool?
 
     public init(usedPercent: Double? = nil,
                 resetAt: Date? = nil, windowMinutes: Int, confidence: Confidence,
@@ -250,6 +252,7 @@ public struct LimitWindowState: Codable, Sendable, Hashable {
         // 使用率天花板 100%:官方讀值可能回報 >100,
         // 對外一律夾到 [0, 100],避免 UI 出現 101% / 103%。
         self.usedPercent = usedPercent.map { min(100, max(0, $0)) }
+        self.reportedPercentOverflow = (usedPercent ?? 0) > 100 ? true : nil
         self.resetAt = resetAt
         self.windowMinutes = windowMinutes
         self.confidence = confidence
