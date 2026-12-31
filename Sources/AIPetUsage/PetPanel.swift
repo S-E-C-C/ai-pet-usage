@@ -118,7 +118,7 @@ final class PetPanelController: NSObject, NSWindowDelegate {
     static let bubbleReserve: CGFloat = 92
 
     private func panelSize() -> NSSize {
-        let base = model?.settings.petSize ?? 96
+        let base = model?.settings.effectivePetSize ?? 96
         // R2 B1/B3:面板須容納 4 環容量外徑 + 邊距。R6:泡泡保留區已移出本面板(改由上方的
         // bubblePanel 承載),故 pet panel = 純寵物 footprint;底部 origin 與寬度不變 → V2 bottom-anchor
         // 契約與位置持久化不受影響,只是不再向上多佔 92pt 死空間。
@@ -565,7 +565,7 @@ struct PetView: View {
     var body: some View {
         let settings = model.settings
         let mood = model.mood
-        let size = settings.petSize
+        let size = settings.effectivePetSize
         let paused = settings.quietMode || reduceMotion
 
         TimelineView(.animation(minimumInterval: 1.0 / 10, paused: paused)) { context in
