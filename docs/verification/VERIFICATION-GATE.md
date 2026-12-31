@@ -124,7 +124,7 @@ The audited skip sites are:
 
 | Test | Precondition | Disposition |
 |---|---|---|
-| `DataIntegrityTests.testUnreadableLedgerIsPoisonedNotEmpty` | POSIX permission bits are enforced (not root) | Required |
+| `DataIntegrityReadTests` — `testUnreadableLedgerIsPoisonedNotEmpty` | POSIX permission bits are enforced (not root) | Required |
 | `WidgetSnapshotTests` — `testEmptyExtendedACLObjectAllowed`, `testRealExtendedACLIsDetectedAndCleared` | extended ACLs are supported | Required |
 
 ## Evidence format (ledger record version 2)
