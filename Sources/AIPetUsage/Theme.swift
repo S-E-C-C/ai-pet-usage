@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UsageCore
 
 // MARK: - Font preferences (settings.json, GUI-only)
 
@@ -78,6 +79,8 @@ enum Theme {
 
     static var textPrimary: Color { resolvedPrimary() }
     static var textSecondary: Color { resolvedSecondary() }
+    /// System secondary, ignoring custom text colours (limit percentages, #163).
+    static var systemSecondary: Color { defaultSecondary }
     static var textMuted: Color { resolvedMuted() }
     static var textDisabled: Color { defaultDisabled }
 
@@ -93,8 +96,9 @@ enum Theme {
         case .system: return defaultPrimary
         case .highContrast: return highContrastPrimary
         case .custom:
-            if let customTextPrimaryHex, let color = ColorHexCodec.color(from: customTextPrimaryHex) {
-                return color
+            if let customTextPrimaryHex {
+                return customDynamic(hex: customTextPrimaryHex, role: .main,
+                                     lightFallback: .labelColor, darkFallback: NSColor(hex: 0xE6E8EA))
             }
             return defaultPrimary
         }
@@ -105,11 +109,13 @@ enum Theme {
         case .system: return defaultSecondary
         case .highContrast: return highContrastSecondary
         case .custom:
-            if let customTextSecondaryHex, let color = ColorHexCodec.color(from: customTextSecondaryHex) {
-                return color
+            if let customTextSecondaryHex {
+                return customDynamic(hex: customTextSecondaryHex, role: .secondary,
+                                     lightFallback: .secondaryLabelColor, darkFallback: NSColor(hex: 0xA8ADB2))
             }
-            if let customTextPrimaryHex, let color = ColorHexCodec.color(from: customTextPrimaryHex) {
-                return color.opacity(0.82)
+            if let customTextPrimaryHex {
+                return customDynamic(hex: customTextPrimaryHex, role: .main,
+                                     lightFallback: .labelColor, darkFallback: NSColor(hex: 0xE6E8EA)).opacity(0.82)
             }
             return defaultSecondary
         }
@@ -135,8 +141,14 @@ enum Theme {
         fontSizeScale = size.scale
     }
 
+    /// Limit percentages stay in the standard 12pt system face, while Large may enlarge them.
+    static var limitMeterFont: Font {
+        .system(size: max(12, 12 * fontSizeScale))
+    }
+
     private static func sized(_ points: CGFloat, weight: Font.Weight = .regular) -> Font {
-        Font.system(size: points * fontSizeScale, weight: weight, design: fontDesign)
+        Font.system(size: CGFloat(ColorLegibility.clampedFontSize(Double(points), scale: Double(fontSizeScale))),
+                    weight: weight, design: fontDesign)
     }
 
     /// 字級尺標:密度不變,只統一階層。
@@ -155,7 +167,20 @@ enum Theme {
             return isDark ? NSColor(hex: darkHex) : light
         })
     }
+
+    private static func customDynamic(hex: UInt32, role: ColorLegibility.TextRole,
+                                      lightFallback: NSColor, darkFallback: NSColor) -> Color {
+        let rgb = ColorLegibility.RGB(hex: hex)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let mode: ColorLegibility.Appearance = isDark ? .dark : .light
+            let usable = ColorLegibility.isUsable(rgb, role: role, appearance: mode)
+            if usable { return NSColor(hex: hex) }
+            return isDark ? darkFallback : lightFallback
+        })
+    }
 }
+
 
 extension NSColor {
     convenience init(hex: UInt32) {

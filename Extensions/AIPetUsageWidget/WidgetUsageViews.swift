@@ -51,17 +51,17 @@ private struct WidgetHeader: View {
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 4)
-            if !compact, let cost = snapshot.todayCostUSD, snapshot.isFromSameDay(as: now) {
-                Text(costLine(cost))
+            if !compact, snapshot.todayTokensKnown, snapshot.isFromSameDay(as: now),
+               let costText = WidgetSnapshot.todayCostText(knownCost: snapshot.todayCostUSD,
+                                                           estimated: snapshot.todayCostIsEstimated,
+                                                           unpricedTokens: snapshot.todayUnpricedTokens) {
+                Text(costText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
         }
-    }
-
-    private func costLine(_ usd: Double) -> String {
-        let est = snapshot.todayCostIsEstimated ? "~" : ""
-        return "\(est)$\(String(format: "%.2f", usd))"
     }
 }
 
@@ -273,10 +273,15 @@ private struct WidgetLargeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             WidgetHeader(snapshot: entry.snapshot, now: entry.date, showLegend: true)
-            if live, entry.snapshot.isFromSameDay(as: entry.date) {
-                Text("\(entry.snapshot.todayTokens.formatted()) tokens today")
+            // Same-day snapshot (a never-synced `.empty` is dated distantPast): show 0 tokens too, not only when rows exist.
+            if entry.snapshot.isFromSameDay(as: entry.date) {
+                Text(entry.snapshot.todayTokensKnown
+                     ? "\(entry.snapshot.todayTokens.formatted()) tokens today"
+                     : "Usage unavailable")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             } else {
                 Text("Open AI Pet Usage to sync usage")
                     .font(.caption)

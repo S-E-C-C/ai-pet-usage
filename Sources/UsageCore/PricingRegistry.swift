@@ -208,7 +208,9 @@ public struct PricingRegistry: Sendable {
                               providerReportedUSD: reported)
         }
         guard let price = price(providerId: event.providerId, modelId: event.modelId) else {
-            return CostResult(knownUSD: 0, unknownModelTokens: event.tokens.total, isEstimated: true)
+            let cacheRead = min(max(event.tokens.cacheRead, 0), max(event.tokens.total, 0))
+            return CostResult(knownUSD: 0, unknownModelTokens: event.tokens.total, isEstimated: true,
+                              unknownCacheReadTokens: cacheRead)
         }
         var estimated = false
         // 速度模式費率解析:fast 事件(Claude `speed: "fast"`)套用該模型的 fast 費率;

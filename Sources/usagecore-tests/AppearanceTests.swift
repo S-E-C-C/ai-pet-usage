@@ -190,6 +190,54 @@ final class AppearanceTests: XCTestCase {
         XCTAssertEqual(MenuBadgeLabel.sanitizedOverride("A\rB\nC\r\n\tD"), "A B C D")
     }
 
+    func testContrastRatioBoundariesAndFiniteFontFloor() {
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x000000), .init(hex: 0xFFFFFF)), 21.0, accuracy: 0.01)
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x777777), .init(hex: 0xFFFFFF)), 4.48, accuracy: 0.01)
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x767676), .init(hex: 0xFFFFFF)), 4.54, accuracy: 0.01)
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x123456), .init(hex: 0x123456)), 1.0, accuracy: 0.0001)
+        XCTAssertFalse(ColorLegibility.passesContrast(.init(hex: 0x777777), role: .main, appearance: .light))
+        XCTAssertTrue(ColorLegibility.passesContrast(.init(hex: 0x767676), role: .main, appearance: .light))
+        XCTAssertEqual(ColorLegibility.clampedFontSize(9, scale: 0.9), 9)
+        XCTAssertEqual(ColorLegibility.clampedFontSize(.nan, scale: 0.9), 9)
+        XCTAssertEqual(ColorLegibility.clampedFontSize(9, scale: .infinity), 9)
+        for base in [17.0, 13.0, 12.0, 9.0] {
+            for scale in [0.9, 1.0, 1.14] {
+                XCTAssertTrue(ColorLegibility.clampedFontSize(base, scale: scale) >= 9)
+            }
+        }
+    }
+
+    func testCIEDE2000SharmaPairsIncludingAchromatic() {
+        let pairs: [(ColorLegibility.Lab, ColorLegibility.Lab, Double)] = [
+            (.init(l: 50, a: 2.6772, b: -79.7751), .init(l: 50, a: 0, b: -82.7485), 2.0425),
+            (.init(l: 50, a: 3.1571, b: -77.2803), .init(l: 50, a: 0, b: -82.7485), 2.8615),
+            (.init(l: 50, a: 2.8361, b: -74.0200), .init(l: 50, a: 0, b: -82.7485), 3.4412),
+            (.init(l: 50, a: 0, b: 0), .init(l: 50, a: 0, b: 0), 0.0),
+            // Sharma pairs 11, 12 (|h1'-h2'| > 180, h1'+h2' >= 360) and 19 (|h1'-h2'| > 180, h1'+h2' < 360:
+            // mean hue lands near 275 deg, so a flipped +/-360 arm changes the rotation term).
+            (.init(l: 50, a: 2.49, b: -0.001), .init(l: 50, a: -2.49, b: 0.0011), 7.2195),
+            (.init(l: 50, a: 2.49, b: -0.001), .init(l: 50, a: -2.49, b: 0.0012), 7.2195),
+            (.init(l: 50, a: 2.5, b: 0), .init(l: 56, a: -27, b: -3), 31.9030),
+        ]
+        for (first, second, expected) in pairs {
+            XCTAssertEqual(ColorLegibility.deltaE2000(first, second), expected, accuracy: 0.0001)
+        }
+    }
+
+    func testCustomColourResolutionIsPerAppearanceAndSeveritySafe() {
+        let darkOnlyFailure = ColorLegibility.RGB(hex: 0x555555)
+        XCTAssertTrue(ColorLegibility.isUsable(darkOnlyFailure, role: .main, appearance: .light))
+        XCTAssertFalse(ColorLegibility.isUsable(darkOnlyFailure, role: .main, appearance: .dark))
+        XCTAssertFalse(ColorLegibility.passesSeverityDistance(.init(hex: 0xFF9500), appearance: .light))
+        XCTAssertFalse(ColorLegibility.isUsable(.init(hex: 0xFF9500), role: .badgeInk, appearance: .light))
+        // The badge's own warn/danger colours are look-alikes in both appearances.
+        for hex: UInt32 in [0xFF9E26, 0xF5524D] {
+            XCTAssertFalse(ColorLegibility.passesSeverityDistance(.init(hex: hex), appearance: .light))
+            XCTAssertFalse(ColorLegibility.passesSeverityDistance(.init(hex: hex), appearance: .dark))
+        }
+        XCTAssertFalse(ColorLegibility.passesContrast(.init(hex: 0x1E1E1E), role: .main, appearance: .dark))
+    }
+
     // test 6:SystemAppearanceProvider 透過注入的 reader 解析;問的鍵必須是全域 AppleInterfaceStyle。
     func testSystemAppearanceProviderResolvesThroughInjectedReader() {
         final class Recorder: @unchecked Sendable { var asked: [String] = [] }

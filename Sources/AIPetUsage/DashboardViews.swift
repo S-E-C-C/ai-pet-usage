@@ -533,7 +533,8 @@ struct TodayView: View {
                     StatTile(title: "Total tokens today", value: tk(dash.todayTotals.total)) {
                         TokenMixBar(breakdown: dash.todayTotals)
                     }
-                    StatTile(title: "Estimated cost", value: cost.value, caption: cost.caption)
+                    StatTile(title: "Estimated cost", value: cost.value,
+                             caption: dash.todayCost.unpricedTokenCaption() ?? cost.caption)
                     StatTile(title: "Burn rate", value: "\(tk(Int(dash.burnRateTokensPerHour)))/h",
                              caption: burnCaption(dash))
                 }
@@ -754,6 +755,9 @@ struct LimitMeterGroupView: View {
                 HStack(spacing: 6) {
                     Text(meter.label).frame(width: 78, alignment: .leading).foregroundStyle(Theme.textMuted)
                     Text(meter.text)
+                        .font(Theme.limitMeterFont)
+                        .foregroundStyle(Theme.systemSecondary)
+                        .layoutPriority(1)
                     Spacer(minLength: 4)
                     if meter.corrected { Text("corrected").foregroundStyle(.orange) }
                     Text(meter.detail).foregroundStyle(Theme.textMuted).lineLimit(1)

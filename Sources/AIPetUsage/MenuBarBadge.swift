@@ -67,6 +67,9 @@ struct MenuBarBadgeView: View {
                     Text(badge.badgeLabel)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(baseColor.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 90, alignment: .leading)
                     if LimitMeterChrome.skipsFiveHourMeter(badge.providerId) {
                         windowText(badge.weekly ?? badge.fiveHour)
                     } else {
@@ -89,6 +92,9 @@ struct MenuBarBadgeView: View {
                     Text(badge.badgeLabel)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(baseColor.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 90, alignment: .leading)
                     Text(badge.value)
                         .font(.system(size: 11, weight: .semibold))
                         .monospacedDigit()
@@ -109,6 +115,7 @@ struct MenuBarBadgeView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(severityColor(w.severity) ?? baseColor)
+                .layoutPriority(2)
         } else {
             Text("-")
                 .font(.system(size: 11, weight: .semibold))

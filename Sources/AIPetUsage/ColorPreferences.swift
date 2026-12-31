@@ -59,6 +59,10 @@ enum MenuBarBadgeInkPreference: String, Codable, CaseIterable, Sendable {
             guard let customHex else {
                 return Color(white: MenuBarBadgeInk.baseWhite(systemIsDark: systemIsDark))
             }
+            let mode: ColorLegibility.Appearance = systemIsDark ? .dark : .light
+            guard ColorLegibility.isUsable(ColorLegibility.RGB(hex: customHex), role: .badgeInk, appearance: mode) else {
+                return Color(white: MenuBarBadgeInk.baseWhite(systemIsDark: systemIsDark))
+            }
             return Color(nsColor: NSColor(hex: customHex))
         }
     }

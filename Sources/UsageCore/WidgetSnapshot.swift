@@ -6,6 +6,8 @@ import Foundation
 public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public var generatedAt: Date
     public var todayTokens: Int
+    public var todayUnpricedTokens: Int
+    public var todayTokensKnown: Bool
     public var todayCostUSD: Double?
     public var todayCostIsEstimated: Bool
     public var rows: [WidgetSnapshotRow]
@@ -18,10 +20,14 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         todayCostUSD: Double?,
         todayCostIsEstimated: Bool,
         rows: [WidgetSnapshotRow],
-        creditRows: [WidgetCreditRow] = []
+        creditRows: [WidgetCreditRow] = [],
+        todayUnpricedTokens: Int = 0,
+        todayTokensKnown: Bool = true
     ) {
         self.generatedAt = generatedAt
         self.todayTokens = todayTokens
+        self.todayUnpricedTokens = max(0, todayUnpricedTokens)
+        self.todayTokensKnown = todayTokensKnown
         self.todayCostUSD = todayCostUSD
         self.todayCostIsEstimated = todayCostIsEstimated
         self.rows = rows
@@ -34,7 +40,9 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         todayCostUSD: nil,
         todayCostIsEstimated: false,
         rows: [],
-        creditRows: []
+        creditRows: [],
+        todayUnpricedTokens: 0,
+        todayTokensKnown: true
     )
 
     /// Xcode / WidgetKit canvas placeholder (must live on the type — stored statics are illegal in extensions).
@@ -54,13 +62,15 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     )
 
     private enum CodingKeys: String, CodingKey {
-        case generatedAt, todayTokens, todayCostUSD, todayCostIsEstimated, rows, creditRows
+        case generatedAt, todayTokens, todayUnpricedTokens, todayTokensKnown, todayCostUSD, todayCostIsEstimated, rows, creditRows
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         generatedAt = try c.decode(Date.self, forKey: .generatedAt)
         todayTokens = try c.decode(Int.self, forKey: .todayTokens)
+        todayUnpricedTokens = max(0, try c.decodeIfPresent(Int.self, forKey: .todayUnpricedTokens) ?? 0)
+        todayTokensKnown = try c.decodeIfPresent(Bool.self, forKey: .todayTokensKnown) ?? true
         todayCostUSD = try c.decodeIfPresent(Double.self, forKey: .todayCostUSD)
         todayCostIsEstimated = try c.decodeIfPresent(Bool.self, forKey: .todayCostIsEstimated) ?? false
         rows = try c.decode([WidgetSnapshotRow].self, forKey: .rows)
@@ -71,6 +81,8 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(generatedAt, forKey: .generatedAt)
         try c.encode(todayTokens, forKey: .todayTokens)
+        try c.encode(max(0, todayUnpricedTokens), forKey: .todayUnpricedTokens)
+        try c.encode(todayTokensKnown, forKey: .todayTokensKnown)
         try c.encodeIfPresent(todayCostUSD, forKey: .todayCostUSD)
         try c.encode(todayCostIsEstimated, forKey: .todayCostIsEstimated)
         try c.encode(rows, forKey: .rows)
@@ -90,6 +102,21 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     /// publishing, a snapshot from an earlier UTC day must not be rendered as "today".
     public func isFromSameDay(as now: Date, calendar: Calendar = WidgetSnapshot.utcDayCalendar) -> Bool {
         calendar.isDate(generatedAt, inSameDayAs: now)
+    }
+
+    /// Cost text for the widget today line. A nil result means there is no cost to show.
+    public static func todayCostText(knownCost: Double?, estimated: Bool, unpricedTokens: Int) -> String? {
+        let unpriced = max(0, unpricedTokens)
+        let finiteCost = knownCost.flatMap { $0.isFinite ? $0 : nil }
+        let usableCost = max(0, finiteCost ?? 0)
+        let prefix = estimated ? "~" : ""
+        if unpriced > 0 {
+            guard usableCost > 0 else { return "Pricing unavailable" }
+            if usableCost < 0.005 { return "\(prefix)<$0.01+" }
+            return "\(prefix)$\(String(format: "%.2f", usableCost))+"
+        }
+        guard finiteCost != nil else { return nil }
+        return "\(prefix)$\(String(format: "%.2f", usableCost))"
     }
 }
 
@@ -527,13 +554,31 @@ public enum WidgetSnapshotBuilder {
 
         // L0: the widget's today line is the UTC day (matches `isFromSameDay` and `aipet usage --json`).
         let cost = dashboard.todayUTC.cost
+        // Known when at least one enabled provider read its local data. No enabled provider → unknown.
+        // Partial failure stays known (one provider read, another failed), as the app's own total does.
+        // ProviderStatus cases: .healthy/.warning/.exhausted/.stale = read; .unavailable/.error/.noData = not read.
+        // .noData means no retained local event: the coordinator sets it when `newestRetainedEvent` is nil, and the
+        // limit engine's warning is .noData only without a retained event or reading (LimitEngine `deriveWarning`).
+        // A provider that read logs but has zero tokens today is .healthy/.stale, so it stays known.
+        let todayTokensKnown = dashboard.snapshots.contains { snapshot in
+            let root = rootProviderId(snapshot.providerId)
+            guard enabledProviders.contains(snapshot.providerId) || enabledProviders.contains(root) else { return false }
+            switch snapshot.status {
+            case .healthy, .warning, .exhausted, .stale:
+                return true
+            case .unavailable, .error, .noData:
+                return false
+            }
+        }
         return WidgetSnapshot(
             generatedAt: dashboard.generatedAt,
             todayTokens: dashboard.todayUTC.totals.total,
             todayCostUSD: cost.knownUSD.isFinite ? cost.knownUSD : nil,
             todayCostIsEstimated: cost.isEstimated,
             rows: rows,
-            creditRows: creditRows
+            creditRows: creditRows,
+            todayUnpricedTokens: max(0, cost.unknownModelTokens),
+            todayTokensKnown: todayTokensKnown
         )
     }
 

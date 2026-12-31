@@ -3,6 +3,7 @@
 This is the explicit boundary: for each class of data, where it is allowed to go. It is what a reviewer or a
 user checks the [privacy promise](../PRIVACY.md) against, and what a code change must not quietly widen.
 See [`DATA_SOURCES.md`](DATA_SOURCES.md) for the exact files and fields.
+See [ADR 0001: Ledger JSONL interior corruption limitation](adr/0001-ledger-jsonl-interior-corruption.md) for the ledger's JSONL corruption limitation and deferred format decision.
 
 Columns:
 - **Read?** — does the app read it from your machine at all.

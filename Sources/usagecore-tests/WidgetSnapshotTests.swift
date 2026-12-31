@@ -911,4 +911,81 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(finite.todayTokens, 22, "widget today line reads the UTC day, not local todayTotals (111)")
         _ = try JSONEncoder().encode(finite)
     }
+
+    func testWidgetTodayCostTextCoversKnownAndPartialPricing() {
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: 1, estimated: false, unpricedTokens: 0), "$1.00")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: 1, estimated: true, unpricedTokens: 0), "~$1.00")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: 1, estimated: false, unpricedTokens: 7), "$1.00+")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: 0, estimated: false, unpricedTokens: 7), "Pricing unavailable")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: nil, estimated: false, unpricedTokens: 7), "Pricing unavailable")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: 0.004, estimated: true, unpricedTokens: 7), "~<$0.01+")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: .nan, estimated: false, unpricedTokens: 7), "Pricing unavailable")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: 1, estimated: false, unpricedTokens: -1), "$1.00")
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: 1, estimated: false, unpricedTokens: Int.max), "$1.00+")
+    }
+
+    func testWidgetSnapshotNewFieldsLegacyDecodeAndRoundTrip() throws {
+        let legacy = Data(#"{"generatedAt":0,"todayTokens":3,"todayCostUSD":0,"todayCostIsEstimated":false,"rows":[],"creditRows":[]}"#.utf8)
+        let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: legacy)
+        XCTAssertEqual(decoded.todayUnpricedTokens, 0)
+        XCTAssertTrue(decoded.todayTokensKnown)
+
+        let snapshot = WidgetSnapshot(generatedAt: Date(timeIntervalSince1970: 1), todayTokens: 3,
+                                      todayCostUSD: 1, todayCostIsEstimated: false, rows: [],
+                                      todayUnpricedTokens: -9, todayTokensKnown: false)
+        let encoded = try JSONEncoder().encode(snapshot)
+        let roundTrip = try JSONDecoder().decode(WidgetSnapshot.self, from: encoded)
+        XCTAssertEqual(roundTrip.todayUnpricedTokens, 0)
+        XCTAssertFalse(roundTrip.todayTokensKnown)
+        XCTAssertTrue(String(decoding: encoded, as: UTF8.self).contains("todayUnpricedTokens"))
+        XCTAssertTrue(String(decoding: encoded, as: UTF8.self).contains("todayTokensKnown"))
+    }
+
+    func testBuilderDistinguishesUnavailableFromSuccessfulZeroTokenRead() {
+        let now = Date()
+        func dashboard(_ status: ProviderStatus, providerId: String = "codex") -> DashboardState {
+            DashboardState(generatedAt: now, snapshots: [UsageSnapshot(
+                providerId: providerId, displayName: providerId, status: status,
+                tokenInput: 0, tokenOutput: 0, tokenCache: 0, sourceDescription: "local logs"
+            )], limitStates: [], todayTotals: .zero, todayCost: .zero, todayByProvider: [],
+            burnRateTokensPerHour: 0, burnCostPerHour: 0, hourly: [], topProjects: [], models: [],
+            dataQuality: [], lastRefreshAt: now)
+        }
+        let unavailable = WidgetSnapshotBuilder.build(dashboard: dashboard(.unavailable), limitStates: [],
+                                                       enabledProviders: ["codex"])
+        XCTAssertFalse(unavailable.todayTokensKnown)
+        let zero = WidgetSnapshotBuilder.build(dashboard: dashboard(.healthy), limitStates: [],
+                                               enabledProviders: ["codex"])
+        XCTAssertTrue(zero.todayTokensKnown)
+        XCTAssertEqual(zero.todayTokens, 0)
+        let noEnabled = WidgetSnapshotBuilder.build(dashboard: dashboard(.healthy), limitStates: [],
+                                                    enabledProviders: [])
+        XCTAssertFalse(noEnabled.todayTokensKnown)
+        // No snapshots and nothing enabled → unknown (not the `.empty` placeholder path).
+        let bothEmpty = WidgetSnapshotBuilder.build(dashboard: port153Dashboard(limits: []), limitStates: [],
+                                                    enabledProviders: [])
+        XCTAssertFalse(bothEmpty.todayTokensKnown)
+        XCTAssertFalse(WidgetSnapshotBuilder.build(dashboard: dashboard(.error), limitStates: [],
+                                                   enabledProviders: ["codex"]).todayTokensKnown)
+        // .noData = no retained local logs → unknown. (Logs read with zero today surface as .healthy/.stale.)
+        XCTAssertFalse(WidgetSnapshotBuilder.build(dashboard: dashboard(.noData), limitStates: [],
+                                                   enabledProviders: ["codex"]).todayTokensKnown)
+        XCTAssertTrue(WidgetSnapshotBuilder.build(dashboard: dashboard(.stale), limitStates: [],
+                                                  enabledProviders: ["codex"]).todayTokensKnown)
+        // Sub-provider id matches its enabled root.
+        XCTAssertTrue(WidgetSnapshotBuilder.build(dashboard: dashboard(.healthy, providerId: "claude-code-fable"),
+                                                  limitStates: [], enabledProviders: ["claude-code"]).todayTokensKnown)
+        XCTAssertTrue(WidgetSnapshot.empty.todayTokensKnown)
+        XCTAssertEqual(WidgetSnapshot.empty.todayUnpricedTokens, 0)
+    }
+
+    func testBuilderCarriesUnpricedTokensAlongsideKnownCost() {
+        let snap = WidgetSnapshotBuilder.build(
+            dashboard: port153Dashboard(limits: [], cost: CostResult(knownUSD: 2.5, unknownModelTokens: 1234)),
+            limitStates: [], enabledProviders: [])
+        XCTAssertEqual(snap.todayUnpricedTokens, 1234)
+        XCTAssertEqual(snap.todayCostUSD, 2.5)
+        XCTAssertEqual(WidgetSnapshot.todayCostText(knownCost: snap.todayCostUSD, estimated: snap.todayCostIsEstimated,
+                                                   unpricedTokens: snap.todayUnpricedTokens), "$2.50+")
+    }
 }

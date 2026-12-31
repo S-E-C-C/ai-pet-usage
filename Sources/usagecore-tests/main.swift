@@ -60,6 +60,15 @@ runSuite("TrendsDataTests", [
     ("testDailyBucketsTopProjectModelAndCost", trends.testDailyBucketsTopProjectModelAndCost),
 ])
 
+let unpricedCacheShare = UnpricedCacheShareTests()
+runSuite("UnpricedCacheShareTests", [
+    ("testSummationAndInvariant", unpricedCacheShare.testSummationAndInvariant),
+    ("testCodableMissingCacheKeyDefaultsToZero", unpricedCacheShare.testCodableMissingCacheKeyDefaultsToZero),
+    ("testPricingTracksUnknownCacheReadsOnly", unpricedCacheShare.testPricingTracksUnknownCacheReadsOnly),
+    ("testPercentFormatterEdges", unpricedCacheShare.testPercentFormatterEdges),
+    ("testCaptionsClampAndHideZero", unpricedCacheShare.testCaptionsClampAndHideZero),
+])
+
 let scheduled = ScheduledReportTests()
 runSuite("ScheduledReportTests", [
     ("testPlistXMLContentAndEscaping", scheduled.testPlistXMLContentAndEscaping),
@@ -946,6 +955,9 @@ runSuite("AppearanceTests", [
     ("testOutOfRangeRGBHexValuesDecodeAsNilWithoutPoisoningSibling", appearance.testOutOfRangeRGBHexValuesDecodeAsNilWithoutPoisoningSibling),
     ("testTranslucentSeedColorsFlattenOverBackground", appearance.testTranslucentSeedColorsFlattenOverBackground),
     ("testBadgeLabelOverrideCollapsesLineBreaksAndTabsBeforeCap", appearance.testBadgeLabelOverrideCollapsesLineBreaksAndTabsBeforeCap),
+    ("testContrastRatioBoundariesAndFiniteFontFloor", appearance.testContrastRatioBoundariesAndFiniteFontFloor),
+    ("testCIEDE2000SharmaPairsIncludingAchromatic", appearance.testCIEDE2000SharmaPairsIncludingAchromatic),
+    ("testCustomColourResolutionIsPerAppearanceAndSeveritySafe", appearance.testCustomColourResolutionIsPerAppearanceAndSeveritySafe),
     ("testSystemAppearanceProviderResolvesThroughInjectedReader", appearance.testSystemAppearanceProviderResolvesThroughInjectedReader),
     ("testLiveProviderReadsGlobalDomainNotProcessDefaults", appearance.testLiveProviderReadsGlobalDomainNotProcessDefaults),
 ])
@@ -1060,6 +1072,10 @@ runSuite("WidgetSnapshotTests", [
     ("testBuilderSanitizesNonFiniteTodayCost", widgetSnapshot.testBuilderSanitizesNonFiniteTodayCost),
     ("testDuplicateNoDataStateDoesNotClaimRow", widgetSnapshot.testDuplicateNoDataStateDoesNotClaimRow),
     ("testDuplicateWithDataWinsOverNoReadingState", widgetSnapshot.testDuplicateWithDataWinsOverNoReadingState),
+    ("testWidgetTodayCostTextCoversKnownAndPartialPricing", widgetSnapshot.testWidgetTodayCostTextCoversKnownAndPartialPricing),
+    ("testWidgetSnapshotNewFieldsLegacyDecodeAndRoundTrip", widgetSnapshot.testWidgetSnapshotNewFieldsLegacyDecodeAndRoundTrip),
+    ("testBuilderDistinguishesUnavailableFromSuccessfulZeroTokenRead", widgetSnapshot.testBuilderDistinguishesUnavailableFromSuccessfulZeroTokenRead),
+    ("testBuilderCarriesUnpricedTokensAlongsideKnownCost", widgetSnapshot.testBuilderCarriesUnpricedTokensAlongsideKnownCost),
 ])
 
 let claudeStaleness = ClaudeStatuslineStalenessTests()

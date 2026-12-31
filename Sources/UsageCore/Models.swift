@@ -492,26 +492,30 @@ public struct UsageStreak: Codable, Sendable, Hashable {
 public struct CostResult: Codable, Sendable, Hashable {
     public var knownUSD: Double
     public var unknownModelTokens: Int
+    public var unknownCacheReadTokens: Int
     public var isEstimated: Bool
     public var providerReportedUSD: Double
 
     public init(knownUSD: Double = 0, unknownModelTokens: Int = 0, isEstimated: Bool = false,
-                providerReportedUSD: Double = 0) {
+                providerReportedUSD: Double = 0, unknownCacheReadTokens: Int = 0) {
         self.knownUSD = knownUSD
         self.unknownModelTokens = unknownModelTokens
+        self.unknownCacheReadTokens = min(max(unknownCacheReadTokens, 0), max(unknownModelTokens, 0))
         self.isEstimated = isEstimated
         self.providerReportedUSD = providerReportedUSD
     }
 
     // **只有新鍵**寬容;既有鍵嚴格(R2 codex F7 —— 同 TokenBreakdown 的理由)。
     private enum CodingKeys: String, CodingKey {
-        case knownUSD, unknownModelTokens, isEstimated, providerReportedUSD
+        case knownUSD, unknownModelTokens, unknownCacheReadTokens, isEstimated, providerReportedUSD
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         knownUSD = try c.decode(Double.self, forKey: .knownUSD)
         unknownModelTokens = try c.decode(Int.self, forKey: .unknownModelTokens)
+        unknownCacheReadTokens = min(max(try c.decodeIfPresent(Int.self, forKey: .unknownCacheReadTokens) ?? 0,
+                                        0), max(unknownModelTokens, 0))
         isEstimated = try c.decode(Bool.self, forKey: .isEstimated)
         providerReportedUSD = try c.decodeIfPresent(Double.self, forKey: .providerReportedUSD) ?? 0
     }
@@ -520,7 +524,32 @@ public struct CostResult: Codable, Sendable, Hashable {
         CostResult(knownUSD: a.knownUSD + b.knownUSD,
                    unknownModelTokens: a.unknownModelTokens + b.unknownModelTokens,
                    isEstimated: a.isEstimated || b.isEstimated,
-                   providerReportedUSD: a.providerReportedUSD + b.providerReportedUSD)
+                   providerReportedUSD: a.providerReportedUSD + b.providerReportedUSD,
+                   unknownCacheReadTokens: a.unknownCacheReadTokens + b.unknownCacheReadTokens)
+    }
+
+    /// Percentage of unpriced tokens that are cache reads, rounded half-up.
+    public static func unpricedCacheReadPercent(cacheRead: Int, unknownModelTokens: Int) -> Int? {
+        let unknown = max(unknownModelTokens, 0)
+        let cache = min(max(cacheRead, 0), unknown)
+        guard unknown > 0, cache > 0 else { return nil }
+        // Round half up on cache*100/unknown in full width so huge counts cannot overflow.
+        let (quotient, remainder) = UInt(unknown).dividingFullWidth(UInt(cache).multipliedFullWidth(by: 100))
+        var percent = Int(quotient) + (remainder * 2 >= UInt(unknown) ? 1 : 0)
+        if cache < unknown { percent = min(max(percent, 1), 99) }
+        return percent
+    }
+
+    /// Caption for the Today cost card's unpriced-token breakdown.
+    public func unpricedTokenCaption() -> String? {
+        let unknown = max(unknownModelTokens, 0)
+        guard unknown > 0 else { return nil }
+        let cache = min(max(unknownCacheReadTokens, 0), unknown)
+        var lines = ["Unpriced tokens: \(ReportGenerator.fmtTokens(unknown))"]
+        if cache > 0, let percent = Self.unpricedCacheReadPercent(cacheRead: cache, unknownModelTokens: unknown) {
+            lines.append("of which cache reads: \(ReportGenerator.fmtTokens(cache)) (\(percent)%)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     public static let zero = CostResult()

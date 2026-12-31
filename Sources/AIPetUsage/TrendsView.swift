@@ -29,10 +29,10 @@ struct TrendsView: View {
                         StatTile(title: "This week",
                                  value: tokenLabel(trends.thisWeekTokens),
                                  caption: weekDeltaCaption(trends))
+                        let rangeCost = trends.daily.reduce(CostResult.zero) { $0 + $1.cost }
                         StatTile(title: "Est. cost (\(trends.rangeDays)d)",
-                                 value: costLabel(trends.daily.reduce(CostResult.zero) { $0 + $1.cost }),
-                                 caption: trends.daily.contains { $0.cost.unknownModelTokens > 0 }
-                                     ? "+ has unpriced models" : "known-priced models")
+                                 value: costLabel(rangeCost),
+                                 caption: trendsCaption(rangeCost))
                     }
 
                     section("Daily usage (\(trends.rangeDays) days) · hover a bar for details") {
@@ -98,6 +98,16 @@ func costLabel(_ c: CostResult) -> String {
     var s = ReportGenerator.fmtUSD(c.knownUSD)
     if c.unknownModelTokens > 0 { s += "+" }
     return s
+}
+
+func trendsCaption(_ c: CostResult) -> String {
+    guard c.unknownModelTokens > 0 else { return "known-priced models" }
+    let unknown = max(c.unknownModelTokens, 0)
+    let cache = min(max(c.unknownCacheReadTokens, 0), unknown)
+    guard cache > 0,
+          let percent = CostResult.unpricedCacheReadPercent(cacheRead: cache, unknownModelTokens: unknown)
+    else { return "+ unpriced: \(ReportGenerator.fmtTokens(unknown))" }
+    return "+ unpriced: \(ReportGenerator.fmtTokens(unknown)) (\(percent)% cache reads)"
 }
 
 private let trendDayFormatter: DateFormatter = {

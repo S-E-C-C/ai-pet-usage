@@ -5,6 +5,25 @@ enum SettingsTab: Hashable {
     case general, providers, dataHealth, limitsPricing, dataPrivacy
 }
 
+private func legibilityCaption(role: ColorLegibility.TextRole, hex: UInt32?) -> String? {
+    guard let hex else { return nil }
+    let rgb = ColorLegibility.RGB(hex: hex)
+    let modes: [(String, ColorLegibility.Appearance)] = [("Light", .light), ("Dark", .dark)]
+    let severityFailures = modes.filter { !ColorLegibility.passesSeverityDistance(rgb, appearance: $0.1) }
+    let contrastFailures = modes.filter { !ColorLegibility.passesContrast(rgb, role: role, appearance: $0.1) }
+    let failing = severityFailures.isEmpty ? contrastFailures : severityFailures
+    guard !failing.isEmpty else { return nil }
+    let appearanceText: String
+    switch failing.count {
+    case 1: appearanceText = "in \(failing[0].0) mode"
+    default: appearanceText = "in Light and Dark mode"
+    }
+    if !severityFailures.isEmpty {
+        return "Too close to the warning colours \(appearanceText) — system colour used."
+    }
+    return "Too little contrast \(appearanceText) — system colour used there."
+}
+
 struct SettingsRoot: View {
     /// 字型代次。變了只重建下面的 TabView(`.id`),選中的分頁不動(#163)。
     let themeGeneration: Int
@@ -94,10 +113,16 @@ struct GeneralSettings: View {
                 if model.settings.dashboardTextColor == .custom {
                     ColorPicker("Main text", selection: hexColorBinding(
                         get: { model.settings.dashboardTextPrimaryHex },
-                        set: { v in model.updateSettings { $0.dashboardTextPrimaryHex = v } }))
+                        set: { v in model.updateSettings { $0.dashboardTextPrimaryHex = v } }), supportsOpacity: false)
+                    if let caption = legibilityCaption(role: .main, hex: model.settings.dashboardTextPrimaryHex) {
+                        Text(caption).font(.caption).foregroundStyle(.secondary)
+                    }
                     ColorPicker("Secondary text", selection: hexColorBinding(
                         get: { model.settings.dashboardTextSecondaryHex },
-                        set: { v in model.updateSettings { $0.dashboardTextSecondaryHex = v } }))
+                        set: { v in model.updateSettings { $0.dashboardTextSecondaryHex = v } }), supportsOpacity: false)
+                    if let caption = legibilityCaption(role: .secondary, hex: model.settings.dashboardTextSecondaryHex) {
+                        Text(caption).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Text("Font and colors apply to the dashboard, limits, and trends. Menu bar badge options are below.")
                     .font(.caption)
@@ -139,7 +164,10 @@ struct GeneralSettings: View {
                 if model.settings.menuBarBadgeInk == .custom {
                     ColorPicker("Badge ink", selection: hexColorBinding(
                         get: { model.settings.menuBarBadgeInkHex },
-                        set: { v in model.updateSettings { $0.menuBarBadgeInkHex = v } }))
+                        set: { v in model.updateSettings { $0.menuBarBadgeInkHex = v } }), supportsOpacity: false)
+                    if let caption = legibilityCaption(role: .badgeInk, hex: model.settings.menuBarBadgeInkHex) {
+                        Text(caption).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Text("Full lists every detected provider. Override badge labels per provider in the section below. Percent colors: orange ≥ warn, red ≥ alert.")
                     .font(.caption).foregroundStyle(.secondary)
