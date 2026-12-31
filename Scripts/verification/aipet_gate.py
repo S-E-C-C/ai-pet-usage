@@ -112,6 +112,9 @@ SHA256_RE = re.compile(r'[0-9a-f]{64}\Z')
 OID_RE = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 INT_MAX = 2 ** 63 - 1
 MAX_DETAILS = 40
+# Every recorded file is read up to this many bytes plus one, so an oversized file costs bounded memory. No policy limit
+# may exceed it: a file longer than its limit then still reads as longer than the limit, and stays a rejection.
+EVIDENCE_READ_CAP = 64 << 20
 
 
 class GateError(Exception):
@@ -761,7 +764,7 @@ def load_policy(path):
         if not (isinstance(b, dict) and set(b) == {'bundle', 'subdir', 'source'} and all(type(v) is str for v in b.values())):
             raise GateError('POLICY_INVALID', f'runtime_bundles entry {b!r}')
     if set(p['limits']) != {'max_record_bytes', 'max_results_bytes', 'max_stdout_bytes'} or \
-            not all(is_count(v) and v > 0 for v in p['limits'].values()):
+            not all(is_count(v) and 0 < v <= EVIDENCE_READ_CAP for v in p['limits'].values()):
         raise GateError('POLICY_INVALID', 'limits')
     return p, sha256_bytes(raw)
 
@@ -1159,10 +1162,12 @@ def python_identity():
 
 
 def read_or_none(p):
+    """At most EVIDENCE_READ_CAP + 1 bytes: a longer file is recorded and hashed by that prefix, read the same way by `run`
+    and `revalidate`."""
     if not os.path.isfile(p):
         return None
     with open(p, 'rb') as f:
-        return f.read()
+        return f.read(EVIDENCE_READ_CAP + 1)
 
 
 def read_evidence(p):
@@ -1553,6 +1558,9 @@ def cmd_revalidate(a):
             raw[n] = read_or_none(substituted.get(n, os.path.join(a.run_dir, n)))
         except OSError as e:
             add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{n}: {type(e).__name__}: {e}')
+            raw[n] = None
+        if n in ('GATE.json', 'run-manifest.json') and raw[n] is not None and len(raw[n]) > EVIDENCE_READ_CAP:
+            add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{n}: longer than {EVIDENCE_READ_CAP} bytes')  # a prefix could parse
             raw[n] = None
     try:
         og, om, derived, stats = inspect_run(raw, substituted, findings, trace)
