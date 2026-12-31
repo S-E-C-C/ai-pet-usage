@@ -498,18 +498,15 @@ final class AppearanceWiringGuardTests: XCTestCase {
     }
 
     func testTextColorChangeDoesNotReplaceSettingsIdentity() throws {
-        let model = try read(appSource("AppModel.swift"))
-        let apply = try section(
-            model,
-            from: "private func applyTextColorPreference",
-            to: "func bumpMenuBarChromePresentation")
-        XCTAssertTrue(apply.contains("textColorTick &+= 1"))
-        XCTAssertFalse(apply.contains("fontStyleTick"))
-        let app = try read(appSource("AIPetUsageApp.swift"))
-        let settings = try section(app, from: "SettingsRoot(", to: "final class AppDelegate")
-        XCTAssertFalse(settings.contains("textColorTick"))
-        let dashboard = try section(app, from: "DashboardRoot(", to: ".defaultSize")
-        XCTAssertTrue(dashboard.contains("model.textColorTick"))
+        let settingsViews = try read(appSource("SettingsViews.swift"))
+        let settingsRoot = try section(settingsViews, from: "struct SettingsRoot: View", to: "// MARK: - General")
+        XCTAssertFalse(settingsRoot.contains(".id("), "a colour change must not rebuild Settings (ColorPicker drag)")
+        let theme = try read(appSource("Theme.swift"))
+        XCTAssertTrue(theme.contains("@Observable"))
+        XCTAssertTrue(theme.contains("ThemeStore"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared.textColorPreference"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared.customTextPrimaryHex"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared.customTextSecondaryHex"))
     }
 
     // #163:warn/danger 色勝過每一種 badge 墨色(Light / Dark / Custom),不只「Match menu bar」。
@@ -535,7 +532,15 @@ final class AppearanceWiringGuardTests: XCTestCase {
         for state in ["@State private var tab", "@State private var selectedProjectID", "@State private var trendsMetric"] {
             XCTAssertTrue(root.contains(state), "DashboardRoot must own `\(state)` so a theme rebuild keeps it")
         }
-        XCTAssertTrue(root.contains(".id(themeGeneration)"), "only the tab content takes the theme identity")
+        XCTAssertFalse(root.contains(".id("), "DashboardRoot must not rebuild on theme changes")
+        let theme = try read(appSource("Theme.swift"))
+        XCTAssertTrue(theme.contains("@Observable"))
+        XCTAssertTrue(theme.contains("ThemeStore"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared"))
+        let applyFont = try section(theme, from: "static func applyFontStyle", to: "/// Limit percentages")
+        XCTAssertTrue(applyFont.contains("ThemeStore.shared"))
+        let applyColors = try section(theme, from: "static func applyTextColors", to: "private static func resolvedPrimary")
+        XCTAssertTrue(applyColors.contains("ThemeStore.shared"))
         XCTAssertTrue(root.contains("selectedProjectID = nil"), "closing the window still clears the selection")
         let projects = try section(views, from: "struct ProjectsView: View", to: "struct ProjectTable: View")
         XCTAssertFalse(projects.contains("@State private var selectedProjectID"))
@@ -550,7 +555,7 @@ final class AppearanceWiringGuardTests: XCTestCase {
         let settings = try read(appSource("SettingsViews.swift"))
         let settingsRoot = try section(settings, from: "struct SettingsRoot: View", to: "// MARK: - General")
         XCTAssertTrue(settingsRoot.contains("@State private var tab"))
-        XCTAssertTrue(settingsRoot.contains(".id(themeGeneration)"))
+        XCTAssertFalse(settingsRoot.contains(".id("), "SettingsRoot must not rebuild on theme changes")
     }
 
     // MARK: 路徑

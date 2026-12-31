@@ -34,9 +34,8 @@ private func dtcDashboard(_ coord: UsageCoordinator, now: Date, todayChrome: Boo
 
 final class DashboardTodayChromeTests: XCTestCase {
 
-    /// Owner decision 2026-12-20: the app's "today" (Today tab, cost, burn, pet) is the local day; only the
-    /// L0 surfaces read `todayUTC`. At UTC+9, 16:00Z on the previous UTC date is local-today only.
-    func testTodayTotalsUseLocalDayAndTodayUTCUsesUTCDay() {
+    /// At UTC+9, 16:00Z on the previous UTC date is local-today; at UTC-7, 02:00Z is prior local-day.
+    func testTodayTotalsUseLocalDayAtPositiveAndNegativeOffsets() {
         let saved = NSTimeZone.default
         NSTimeZone.default = TimeZone(identifier: "Asia/Tokyo")!
         defer { NSTimeZone.default = saved }
@@ -44,28 +43,27 @@ final class DashboardTodayChromeTests: XCTestCase {
         let now = date("2026-08-15T12:00:00Z")                      // 21:00 local
         XCTAssertEqual(DateInterval.today(now: now).start, date("2026-08-14T15:00:00Z"))
         let events = [
-            dtcEvent("localOnly", at: date("2026-08-14T16:00:00Z"), input: 100),   // local today, prior UTC day
+            dtcEvent("localBoundary", at: date("2026-08-14T15:00:00Z"), input: 1),    // exactly local midnight
+            dtcEvent("localOnly", at: date("2026-08-14T16:00:00Z"), input: 100),   // local today, prior universal date
             dtcEvent("both", at: date("2026-08-15T01:00:00Z"), input: 10),         // both days
             dtcEvent("neither", at: date("2026-08-14T14:00:00Z"), input: 1000),    // before both starts
         ]
         let coord = dtcCoordinator(events: events)
         let dash = dtcDashboard(coord, now: now, todayChrome: false)
 
-        XCTAssertEqual(dash.todayTotals.input, 110, "local day: localOnly + both")
-        XCTAssertEqual(dash.todayUTC.totals.input, 10, "UTC day: both only")
-        XCTAssertEqual(dash.todayUTC.tokensByProvider["codex"]?.input, 10)
+        XCTAssertEqual(dash.todayTotals.input, 111, "local day includes its exact midnight")
 
-        // Negative offset: at UTC-7 (Los Angeles, August) the UTC day starts first.
+        // Negative offset: at UTC-7 (Los Angeles, August), the local day starts later.
         NSTimeZone.default = TimeZone(identifier: "America/Los_Angeles")!
         XCTAssertEqual(DateInterval.today(now: now).start, date("2026-08-15T07:00:00Z"))
         let west = dtcCoordinator(events: [
             dtcEvent("utcOnly", at: date("2026-08-15T02:00:00Z"), input: 100),     // UTC today, prior local day
+            dtcEvent("localBoundary", at: date("2026-08-15T07:00:00Z"), input: 1),  // exactly local midnight
             dtcEvent("both", at: date("2026-08-15T08:00:00Z"), input: 10),
             dtcEvent("neither", at: date("2026-08-14T23:00:00Z"), input: 1000),
         ])
         let westDash = dtcDashboard(west, now: now, todayChrome: false)
-        XCTAssertEqual(westDash.todayTotals.input, 10, "local day: both only")
-        XCTAssertEqual(westDash.todayUTC.totals.input, 110, "UTC day: utcOnly + both")
+        XCTAssertEqual(westDash.todayTotals.input, 11, "local day includes its exact midnight")
     }
 
     /// The Fable row on the Claude card: Claude Code only, Fable models only, `[now - 7 days, now)`.

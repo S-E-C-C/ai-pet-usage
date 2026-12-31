@@ -513,7 +513,7 @@ runSuite("RetentionObservabilityCharacterizationTests", [
 let dashboardTodayChrome = DashboardTodayChromeTests()
 runSuite("DashboardTodayChromeTests", [
     ("testFableWeekCountsOnlyClaudeCodeFableInSevenDays", dashboardTodayChrome.testFableWeekCountsOnlyClaudeCodeFableInSevenDays),
-    ("testTodayTotalsUseLocalDayAndTodayUTCUsesUTCDay", dashboardTodayChrome.testTodayTotalsUseLocalDayAndTodayUTCUsesUTCDay),
+    ("testTodayTotalsUseLocalDayAtPositiveAndNegativeOffsets", dashboardTodayChrome.testTodayTotalsUseLocalDayAtPositiveAndNegativeOffsets),
     ("testTodayChromeFalseSkipsThreeLedgerWalks", dashboardTodayChrome.testTodayChromeFalseSkipsThreeLedgerWalks),
     ("testUsageJSONIdenticalWithoutTodayChrome", dashboardTodayChrome.testUsageJSONIdenticalWithoutTodayChrome),
     ("testPreservingTodayAnalyticsCarriesCharts", dashboardTodayChrome.testPreservingTodayAnalyticsCarriesCharts),
@@ -1028,6 +1028,7 @@ let widgetSnapshot = WidgetSnapshotTests()
 runSuite("WidgetSnapshotTests", [
     ("testBuilderIncludesColabCreditRowWhenEnabled", widgetSnapshot.testBuilderIncludesColabCreditRowWhenEnabled),
     ("testBuilderFiltersDisabledProviders", widgetSnapshot.testBuilderFiltersDisabledProviders),
+    ("testLegacyUTCDaySnapshotIsNotTodayAfterLocalDaySwitch", widgetSnapshot.testLegacyUTCDaySnapshotIsNotTodayAfterLocalDaySwitch),
     ("testMostUrgentPicksHighestLiveWindow", widgetSnapshot.testMostUrgentPicksHighestLiveWindow),
     ("testMostUrgentTieGoesToEarlierReset", widgetSnapshot.testMostUrgentTieGoesToEarlierReset),
     ("testMostUrgentSkipsExpiredWeeklyResetWhenLiveFiveHourExists", widgetSnapshot.testMostUrgentSkipsExpiredWeeklyResetWhenLiveFiveHourExists),
@@ -1240,7 +1241,7 @@ runSuite("HuntAdapterTests", [
     ("testStatusRendererTopProjectsNonASCIIAndLongNames", huntAdapter.testStatusRendererTopProjectsNonASCIIAndLongNames),
     ("testReportActivitySectionDSTSpringForwardSantiago", huntAdapter.testReportActivitySectionDSTSpringForwardSantiago),
     ("testClaudeScopedDisplayPropagatesStaleConfidence", huntAdapter.testClaudeScopedDisplayPropagatesStaleConfidence),
-    ("testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale", huntAdapter.testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale),
+    ("testUsageCLIJSONLocalDayFormatterUsesPOSIXLocale", huntAdapter.testUsageCLIJSONLocalDayFormatterUsesPOSIXLocale),
 ])
 
 let claudeMessageDedup = ClaudeMessageDedupTests()

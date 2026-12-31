@@ -204,23 +204,17 @@ final class AppModel {
         }
     }
 
-    /// `fontStyleTick` 變更時儀表板/設定會重繪以套用 `Theme.FontScale`。
-    private(set) var fontStyleTick = 0
-    /// 文字顏色代次:只讓儀表板重建;設定頁不換 identity,拖 ColorPicker 時才不會被打斷。
-    private(set) var textColorTick = 0
     /// Menu bar badge 烤圖代次(墨色 / label 設定);`MenuBarExtra` label 需顯式讀取才會重烤。
     private(set) var menuBarChromeTick = 0
 
     private func applyFontStylePreference() {
         Theme.applyFontStyle(design: settings.fontDesign, size: settings.fontSize)
-        fontStyleTick &+= 1
     }
 
     private func applyTextColorPreference() {
         Theme.applyTextColors(preference: settings.dashboardTextColor,
                               primaryHex: settings.dashboardTextPrimaryHex,
                               secondaryHex: settings.dashboardTextSecondaryHex)
-        textColorTick &+= 1
     }
 
     /// Badge 墨色 / 標籤樣式變更:強制選單列 label 重烤(`MenuBarExtra` 不會只因 `settings` 變就重繪)。

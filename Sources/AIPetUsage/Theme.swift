@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 import UsageCore
 
 // MARK: - Font preferences (settings.json, GUI-only)
@@ -58,8 +59,23 @@ enum FontSizePreference: String, Codable, CaseIterable, Sendable {
     }
 }
 
+@MainActor
+@Observable
+final class ThemeStore {
+    static let shared = ThemeStore()
+
+    var textColorPreference: DashboardTextColorPreference = .system
+    var customTextPrimaryHex: UInt32?
+    var customTextSecondaryHex: UInt32?
+    var fontDesign: Font.Design = .default
+    var fontSizeScale: CGFloat = 1.0
+
+    private init() {}
+}
+
 /// 設計 tokens:文字階層在深色模式下加亮(review 指出次要資訊過暗),
 /// 淺色模式沿用系統語意色。所有視圖一律引用 tokens,不寫死顏色。
+@MainActor
 enum Theme {
     private static let defaultPrimary = dynamic(light: .labelColor, darkHex: 0xE6E8EA)
     private static let defaultSecondary = dynamic(light: .secondaryLabelColor, darkHex: 0xA8ADB2)
@@ -73,9 +89,18 @@ enum Theme {
         light: NSColor(red: 0.35, green: 0.35, blue: 0.38, alpha: 1),
         darkHex: 0xA8ADB2)
 
-    private(set) static var textColorPreference: DashboardTextColorPreference = .system
-    private(set) static var customTextPrimaryHex: UInt32?
-    private(set) static var customTextSecondaryHex: UInt32?
+    private(set) static var textColorPreference: DashboardTextColorPreference {
+        get { ThemeStore.shared.textColorPreference }
+        set { ThemeStore.shared.textColorPreference = newValue }
+    }
+    private(set) static var customTextPrimaryHex: UInt32? {
+        get { ThemeStore.shared.customTextPrimaryHex }
+        set { ThemeStore.shared.customTextPrimaryHex = newValue }
+    }
+    private(set) static var customTextSecondaryHex: UInt32? {
+        get { ThemeStore.shared.customTextSecondaryHex }
+        set { ThemeStore.shared.customTextSecondaryHex = newValue }
+    }
 
     static var textPrimary: Color { resolvedPrimary() }
     static var textSecondary: Color { resolvedSecondary() }
@@ -86,9 +111,9 @@ enum Theme {
 
     static func applyTextColors(preference: DashboardTextColorPreference,
                                 primaryHex: UInt32?, secondaryHex: UInt32?) {
-        textColorPreference = preference
-        customTextPrimaryHex = primaryHex
-        customTextSecondaryHex = secondaryHex
+        ThemeStore.shared.textColorPreference = preference
+        ThemeStore.shared.customTextPrimaryHex = primaryHex
+        ThemeStore.shared.customTextSecondaryHex = secondaryHex
     }
 
     private static func resolvedPrimary() -> Color {
@@ -133,12 +158,18 @@ enum Theme {
     static let accentSubtle = Color.accentColor.opacity(0.16)
 
     /// User-chosen typeface design & scale (Settings → General). Dashboard / Limits read via `FontScale`.
-    private(set) static var fontDesign: Font.Design = .default
-    private(set) static var fontSizeScale: CGFloat = 1.0
+    private(set) static var fontDesign: Font.Design {
+        get { ThemeStore.shared.fontDesign }
+        set { ThemeStore.shared.fontDesign = newValue }
+    }
+    private(set) static var fontSizeScale: CGFloat {
+        get { ThemeStore.shared.fontSizeScale }
+        set { ThemeStore.shared.fontSizeScale = newValue }
+    }
 
     static func applyFontStyle(design: FontDesignPreference, size: FontSizePreference) {
-        fontDesign = design.swiftUIDesign
-        fontSizeScale = size.scale
+        ThemeStore.shared.fontDesign = design.swiftUIDesign
+        ThemeStore.shared.fontSizeScale = size.scale
     }
 
     /// Limit percentages stay in the standard 12pt system face, while Large may enlarge them.
@@ -152,6 +183,7 @@ enum Theme {
     }
 
     /// 字級尺標:密度不變,只統一階層。
+    @MainActor
     enum FontScale {
         static var metric: Font { Theme.sized(17, weight: .semibold) }   // = macOS title2 預設
         static var cardTitle: Font { Theme.sized(13, weight: .bold) }    // = macOS headline 預設

@@ -13,6 +13,9 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     public var rows: [WidgetSnapshotRow]
     /// Opt-in account credits (Colab compute units, etc.) — not 5h/wk limit meters.
     public var creditRows: [WidgetCreditRow]
+    /// True when `todayTokens` / `todayCostUSD` cover the local day. Snapshots written before that switch
+    /// (no key on disk) covered the UTC day, so they never count as local "today".
+    public var todayIsLocalDay: Bool
 
     public init(
         generatedAt: Date,
@@ -32,6 +35,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         self.todayCostIsEstimated = todayCostIsEstimated
         self.rows = rows
         self.creditRows = creditRows
+        self.todayIsLocalDay = true
     }
 
     public static let empty = WidgetSnapshot(
@@ -62,7 +66,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     )
 
     private enum CodingKeys: String, CodingKey {
-        case generatedAt, todayTokens, todayUnpricedTokens, todayTokensKnown, todayCostUSD, todayCostIsEstimated, rows, creditRows
+        case generatedAt, todayTokens, todayUnpricedTokens, todayTokensKnown, todayCostUSD, todayCostIsEstimated, rows, creditRows, todayIsLocalDay
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,6 +79,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         todayCostIsEstimated = try c.decodeIfPresent(Bool.self, forKey: .todayCostIsEstimated) ?? false
         rows = try c.decode([WidgetSnapshotRow].self, forKey: .rows)
         creditRows = try c.decodeIfPresent([WidgetCreditRow].self, forKey: .creditRows) ?? []
+        todayIsLocalDay = try c.decodeIfPresent(Bool.self, forKey: .todayIsLocalDay) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -86,22 +91,16 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         try c.encodeIfPresent(todayCostUSD, forKey: .todayCostUSD)
         try c.encode(todayCostIsEstimated, forKey: .todayCostIsEstimated)
         try c.encode(rows, forKey: .rows)
+        try c.encode(todayIsLocalDay, forKey: .todayIsLocalDay)
         if !creditRows.isEmpty {
             try c.encode(creditRows, forKey: .creditRows)
         }
     }
 
-    /// Gregorian UTC — matches `UsageCLIJSON` / menu strip “today UTC” boundaries.
-    public static var utcDayCalendar: Calendar {
-        var c = Calendar(identifier: .gregorian)
-        c.timeZone = TimeZone(secondsFromGMT: 0)!
-        return c
-    }
-
-    /// `todayTokens` / `todayCostUSD` describe the UTC day the snapshot was generated; once the app stops
-    /// publishing, a snapshot from an earlier UTC day must not be rendered as "today".
-    public func isFromSameDay(as now: Date, calendar: Calendar = WidgetSnapshot.utcDayCalendar) -> Bool {
-        calendar.isDate(generatedAt, inSameDayAs: now)
+    /// `todayTokens` / `todayCostUSD` describe the local day the snapshot was generated; once the app stops
+    /// publishing, a snapshot from an earlier local day must not be rendered as "today".
+    public func isFromSameDay(as now: Date, calendar: Calendar = .current) -> Bool {
+        todayIsLocalDay && calendar.isDate(generatedAt, inSameDayAs: now)
     }
 
     /// Cost text for the widget today line. A nil result means there is no cost to show.
@@ -130,7 +129,7 @@ public struct WidgetSnapshotRow: Codable, Sendable, Equatable, Identifiable {
     public var idle: Bool
     /// 週窗讀數時間(Claude / Cursor / Antigravity 列);widget 在 render 時依 `now` 決定是否顯示「as of …」。
     public var weeklyAsOf: Date?
-    /// Grok billing credits on the weekly column (`LimitWindowState.confidence == .estimated`).
+    /// Grok has no official quota meter on the weekly column.
     public var weeklyEstimated: Bool
     /// Weekly confidence was `.stale` (excluded from live urgency pool).
     public var weeklyStaleConfidence: Bool
@@ -497,7 +496,7 @@ public enum WidgetSnapshotBuilder {
         var seenProviderIds = Set<String>()
         for st in states {
             let display = names[st.providerId] ?? st.providerId
-            // Grok 只用 weekly 欄(credits → weekly,confidence .estimated);5h 永不發佈。
+            // Grok 只用 weekly 欄;5h 永不發佈,且不發佈 credits meter。
             let monthlyOnly = LimitMeterChrome.skipsFiveHourMeter(st.providerId)
             let five: Int? = monthlyOnly || st.fiveHour.confidence == .unknown
                 ? nil : intPercent(st.fiveHour.usedPercent)
@@ -552,8 +551,7 @@ public enum WidgetSnapshotBuilder {
             ))
         }
 
-        // L0: the widget's today line is the UTC day (matches `isFromSameDay` and `aipet usage --json`).
-        let cost = dashboard.todayUTC.cost
+        let cost = dashboard.todayCost
         // Known when at least one enabled provider read its local data. No enabled provider → unknown.
         // Partial failure stays known (one provider read, another failed), as the app's own total does.
         // ProviderStatus cases: .healthy/.warning/.exhausted/.stale = read; .unavailable/.error/.noData = not read.
@@ -572,7 +570,7 @@ public enum WidgetSnapshotBuilder {
         }
         return WidgetSnapshot(
             generatedAt: dashboard.generatedAt,
-            todayTokens: dashboard.todayUTC.totals.total,
+            todayTokens: dashboard.todayTotals.total,
             todayCostUSD: cost.knownUSD.isFinite ? cost.knownUSD : nil,
             todayCostIsEstimated: cost.isEstimated,
             rows: rows,

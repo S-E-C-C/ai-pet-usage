@@ -70,8 +70,8 @@ private struct UsageNowStrip: View {
     var body: some View {
         let dash = model.dashboard
         TimelineView(.periodic(from: .now, by: 30)) { ctx in
-            let todayFresh = utcSameDay(dash.generatedAt, ctx.date)
-            let t = todayFresh ? dash.todayUTC.totals : .zero
+            let todayFresh = Calendar.current.isDate(dash.generatedAt, inSameDayAs: ctx.date)
+            let t = todayFresh ? dash.todayTotals : .zero
             let snap = limitSnapshot(
                 states: model.orderedChromeLimitStatesForMenu,
                 reported: dash.reportedLimits,
@@ -107,15 +107,9 @@ private struct UsageNowStrip: View {
         return "\(n)"
     }
 
-    private func utcSameDay(_ a: Date, _ b: Date) -> Bool {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0)!
-        return cal.isDate(a, inSameDayAs: b)
-    }
-
     private func todayLine(totals: TokenBreakdown, todayFresh: Bool) -> String {
         let core = "Today · \(formatTokens(totals.total)) tok · \(formatTokens(totals.input)) in · \(formatTokens(totals.output)) out"
-        return todayFresh ? core : "\(core) · prior UTC day"
+        return todayFresh ? core : "\(core) · prior day"
     }
 
     private func tokenStaleLabel(dash: DashboardState, now: Date, todayFresh: Bool) -> String? {
@@ -382,8 +376,11 @@ private struct ProviderStatusRow: View {
 
     /// wk/mo 計量列尾端的重置日:`Mon 09:00`(weekly)/ `Jan 1`(monthly)。
     private var weeklyResetDay: String? {
-        ResetLabel.day(state.weekly.resetAt,
-                       monthly: CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId), now: now)
+        if state.providerId == "grok-code" {
+            return ResetLabel.day(model.grokQuota.status.periodEnd, monthly: false, now: now)
+        }
+        return ResetLabel.day(state.weekly.resetAt,
+                              monthly: CursorChromeDisplay.usesMonthlyOnlyMeter(state.providerId), now: now)
     }
 
     /// a11y 全句(視覺壓縮,朗讀仍完整念出兩窗 + 重置)。

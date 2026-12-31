@@ -18,20 +18,6 @@ public struct ProviderDaySummary: Codable, Sendable, Identifiable {
     }
 }
 
-/// Today's usage on the **UTC** day, for the L0 surfaces only (menu usage strip, widget today line,
-/// `aipet usage --json`). Everything else in `DashboardState` uses the local day.
-public struct TodayUTCTotals: Sendable, Equatable {
-    public var totals: TokenBreakdown
-    public var cost: CostResult
-    public var tokensByProvider: [String: TokenBreakdown]
-    public static let zero = TodayUTCTotals(totals: .zero, cost: .zero, tokensByProvider: [:])
-    public init(totals: TokenBreakdown, cost: CostResult, tokensByProvider: [String: TokenBreakdown]) {
-        self.totals = totals
-        self.cost = cost
-        self.tokensByProvider = tokensByProvider
-    }
-}
-
 /// Fable use in Claude Code over the last 7 days, from the local logs. Not a limit: there is no percentage.
 public struct FableWeekUsage: Sendable, Equatable {
     public var tokens = TokenBreakdown.zero
@@ -47,8 +33,6 @@ public struct DashboardState: Sendable {
     public var todayTotals: TokenBreakdown
     public var todayCost: CostResult
     public var todayByProvider: [ProviderDaySummary]
-    /// UTC-day totals for the L0 surfaces; `todayTotals` / `todayCost` / `todayByProvider` are local-day.
-    public var todayUTC: TodayUTCTotals
     public var burnRateTokensPerHour: Double
     public var burnCostPerHour: Double
     public var hourly: [HourBucket]
@@ -86,7 +70,7 @@ public struct DashboardState: Sendable {
                 dataQuality: [String], lastRefreshAt: Date?,
                 antigravityQuota: AntigravityQuotaSnapshot? = nil,
                 todayAnalyticsIncluded: Bool = true, todayChartsCarriedForward: Bool = false,
-                todayUTC: TodayUTCTotals = .zero, fableWeek: FableWeekUsage? = nil) {
+                fableWeek: FableWeekUsage? = nil) {
         self.generatedAt = generatedAt
         self.snapshots = snapshots
         self.limitStates = limitStates
@@ -94,7 +78,6 @@ public struct DashboardState: Sendable {
         self.todayTotals = todayTotals
         self.todayCost = todayCost
         self.todayByProvider = todayByProvider
-        self.todayUTC = todayUTC
         self.fableWeek = fableWeek
         self.burnRateTokensPerHour = burnRateTokensPerHour
         self.burnCostPerHour = burnCostPerHour
@@ -850,39 +833,21 @@ public actor UsageCoordinator {
 
     private func buildDashboard(now: Date, todayChrome: Bool) -> DashboardState {
         limits.reload()   // another process may have stored newer ones, together with the usage read below
-        // Today tab, cost, burn and pet use the local day. The L0 surfaces (menu usage strip, widget today
-        // line, `aipet usage --json`) share UTC day bounds via `todayUTC`. Both intervals end at `now`, so one
-        // walk from the earlier start fills both.
         let today = DateInterval.today(now: now)
-        let utcToday = DateInterval.today(now: now, calendar: WidgetSnapshot.utcDayCalendar)
-        let walk = DateInterval(start: min(today.start, utcToday.start), end: now)
         // 單趟累加今日總量 / 成本 / 逐 provider 分量(原本 materialize 全日事件陣列後
         // 再逐 provider filter + 重複計價;成本逐筆累加 ≡ cost(of: [events]))。
         struct ProviderAcc { var tokens = TokenBreakdown.zero; var cost = CostResult.zero }
         var todayTotals = TokenBreakdown.zero
         var todayCost = CostResult.zero
         var todayByProviderAcc: [String: ProviderAcc] = [:]
-        var utcTotals = TokenBreakdown.zero
-        var utcCost = CostResult.zero
-        var utcByProvider: [String: TokenBreakdown] = [:]
-        ledger.forEachEvent(in: walk) { e in
-            let inLocal = e.timestamp >= today.start
-            let inUTC = e.timestamp >= utcToday.start
-            guard inLocal || inUTC else { return }
+        ledger.forEachEvent(in: today) { e in
             let c = self.pricing.cost(of: e)
-            if inLocal {
-                todayTotals = todayTotals + e.tokens
-                todayCost = todayCost + c
-                var acc = todayByProviderAcc[e.providerId] ?? ProviderAcc()
-                acc.tokens = acc.tokens + e.tokens
-                acc.cost = acc.cost + c
-                todayByProviderAcc[e.providerId] = acc
-            }
-            if inUTC {
-                utcTotals = utcTotals + e.tokens
-                utcCost = utcCost + c
-                utcByProvider[e.providerId] = (utcByProvider[e.providerId] ?? .zero) + e.tokens
-            }
+            todayTotals = todayTotals + e.tokens
+            todayCost = todayCost + c
+            var acc = todayByProviderAcc[e.providerId] ?? ProviderAcc()
+            acc.tokens = acc.tokens + e.tokens
+            acc.cost = acc.cost + c
+            todayByProviderAcc[e.providerId] = acc
         }
 
         var limitStates: [ProviderLimitState] = []
@@ -1036,7 +1001,6 @@ public actor UsageCoordinator {
             // frozen past reading and must not be presented as the live official quota.
             antigravityQuota: antigravityOfficialQuotaEnabled ? AntigravityQuotaStore.load(dataDir: dataDir) : nil,
             todayAnalyticsIncluded: todayChrome,
-            todayUTC: TodayUTCTotals(totals: utcTotals, cost: utcCost, tokensByProvider: utcByProvider),
             fableWeek: fableWeek
         )
     }

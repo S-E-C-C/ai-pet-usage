@@ -35,8 +35,6 @@ enum DashboardTab: Hashable {
 
 struct DashboardRoot: View {
     @Environment(AppModel.self) private var model
-    /// 字型 / 文字色代次。變了只重建下面的 TabView(`.id`),本視圖的狀態不動(#163)。
-    let themeGeneration: String
     @State private var tab: DashboardTab = .today
     // 以下原本是 ProjectsView / TrendsView 的 @State;放在重建邊界之上,換字型或文字色時才不會被重置(#163)。
     @State private var selectedProjectID: String?
@@ -56,7 +54,6 @@ struct DashboardRoot: View {
             TrendsView(metric: $trendsMetric)
                 .tabItem { Label("Trends", systemImage: "chart.xyaxis.line") }.tag(DashboardTab.trends)
         }
-        .id(themeGeneration)
         .frame(minWidth: 860, minHeight: 600)
         .onAppear {
             model.noteDashboardTab(tab, reload: false)

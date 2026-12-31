@@ -82,10 +82,10 @@ Errors render from the fixed closed vocabulary — never raw error/response text
    host, system TLS trust; no certificate pinning.
 3. The **opt-in** Grok quota check (Settings → Providers → **Grok**):
    `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits` on the same ~15-minute/manual cadence,
-   auth headers from the Grok CLI login (§ above) — no usage data sent. Only the reply's HTTP status and
-   format are checked. No percentage, period, or plan is extracted or shown — a recognized reply shows
-   "no usage data", and other results show a fixed status line (for example, login expired or rate
-   limited) — and nothing from the reply is saved.
+   auth headers from the Grok CLI login (§ above) — no usage data sent. Only the billing period end date
+   is read, kept in memory, never written to disk or sent anywhere; no usage figures are read. No
+   percentage is shown, and other results show a fixed status line (for example, login expired or rate
+   limited).
 4. The **opt-in** Cursor plan usage check (Settings → Providers → **Cursor**, **Show plan usage %**;
    default **off**; a one-time **Allow (api2.cursor.sh)** consent; no automatic enable when a bearer file exists):
    `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` about every 15 minutes

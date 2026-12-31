@@ -13,7 +13,7 @@ final class UsageCLIJSONTests: XCTestCase {
         return out
     }
 
-    /// Schema 1: `used_percent` is present and JSON null for this provider.
+    /// `used_percent` is present and JSON null for this provider.
     private func assertUsedPercentNull(_ json: String, provider: String, line: UInt = #line) {
         let limit = limitsById(json)[provider]
         XCTAssertNotNil(limit?.index(forKey: "used_percent"), "\(provider): used_percent key must be present", line: line)
@@ -67,9 +67,6 @@ final class UsageCLIJSONTests: XCTestCase {
             models: [],
             dataQuality: ["/Users/secret should never appear"],
             lastRefreshAt: now,
-            todayUTC: TodayUTCTotals(totals: TokenBreakdown(input: 7, output: 3),
-                                     cost: .zero,
-                                     tokensByProvider: ["codex": TokenBreakdown(input: 7, output: 3)])
         )
         let json = UsageCLIJSON.renderSchema1(
             dashboard: dash,
@@ -80,20 +77,20 @@ final class UsageCLIJSONTests: XCTestCase {
         XCTAssertFalse(json.contains("/Users"))
         XCTAssertFalse(json.contains("rollout"))
         XCTAssertFalse(json.contains("secret"))
-        XCTAssertTrue(json.contains("\"schema_version\":1"))
+        XCTAssertTrue(json.contains("\"schema_version\":2"))
         XCTAssertTrue(json.contains("\"scope\":\"all\""))
         XCTAssertTrue(json.contains("\"used_percent\":18"))
         let data = json.data(using: .utf8)!
         let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        XCTAssertEqual(obj["schema_version"] as? Int, 1)
+        XCTAssertEqual(obj["schema_version"] as? Int, 2)
         let providers = obj["providers"] as! [[String: Any]]
         XCTAssertEqual(providers.first?["id"] as? String, "codex")
-        // Totals come from the UTC day (`todayUTC`), not the local-day `todayTotals` (1000/500).
+        // Totals come from the local-day dashboard slice.
         let root = obj["totals"] as? [String: Any]
-        XCTAssertEqual(root?["input"] as? Int, 7)
-        XCTAssertEqual(root?["output"] as? Int, 3)
+        XCTAssertEqual(root?["input"] as? Int, 1000)
+        XCTAssertEqual(root?["output"] as? Int, 500)
         let codexTokens = providers.first?["tokens_today"] as? [String: Any]
-        XCTAssertEqual(codexTokens?["input"] as? Int, 7)
+        XCTAssertEqual(codexTokens?["input"] as? Int, 1000)
     }
 
     func testEmptyDashboardEncodes() {
@@ -239,6 +236,9 @@ final class UsageCLIJSONTests: XCTestCase {
     }
 
     func testPriorUtcDayZerosTokenTotals() {
+        let saved = NSTimeZone.default
+        NSTimeZone.default = TimeZone(identifier: "Asia/Tokyo")!
+        defer { NSTimeZone.default = saved }
         let now = Date(timeIntervalSince1970: 1_735_344_000) // 2024-12-28T00:00:00Z
         let stale = now.addingTimeInterval(-86400)
         let dash = DashboardState(
@@ -262,9 +262,6 @@ final class UsageCLIJSONTests: XCTestCase {
             models: [],
             dataQuality: [],
             lastRefreshAt: stale,
-            todayUTC: TodayUTCTotals(totals: TokenBreakdown(input: 9999, output: 1),
-                                     cost: .zero,
-                                     tokensByProvider: ["codex": TokenBreakdown(input: 9999, output: 1)])
         )
         let json = UsageCLIJSON.renderSchema1(
             dashboard: dash,
@@ -272,7 +269,8 @@ final class UsageCLIJSONTests: XCTestCase {
             pricesAsOf: "2026-01-01",
             now: now
         )
-        XCTAssertTrue(json.contains("\"date_utc\":\"2024-12-28\""))
+        XCTAssertTrue(json.contains("\"date_local\":\"2024-12-28\""))
+        XCTAssertFalse(json.contains("date_" + "utc"))
         XCTAssertTrue(json.contains("\"input\":0"))
         XCTAssertFalse(json.contains("9999"))
     }

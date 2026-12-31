@@ -665,6 +665,26 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(decoded.weeklyPercent, 39)
     }
 
+    /// Snapshots written before today became the local day (no `todayIsLocalDay` key) carry UTC-day totals;
+    /// the widget must not show them as local "today" even when `generatedAt` falls on the local day.
+    func testLegacyUTCDaySnapshotIsNotTodayAfterLocalDaySwitch() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let generated = Date(timeIntervalSince1970: 1_798_734_600) // 2026-12-30T15:30Z = Dec 31 00:30 Tokyo
+        let now = generated.addingTimeInterval(1_800)              // Dec 31 01:00 Tokyo
+        let snap = WidgetSnapshot(generatedAt: generated, todayTokens: 500, todayCostUSD: 1, todayCostIsEstimated: false,
+                                  rows: [], creditRows: [])
+        XCTAssertTrue(snap.isFromSameDay(as: now, calendar: cal))
+        let data = try JSONEncoder().encode(snap)
+        let roundTrip = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
+        XCTAssertTrue(roundTrip.isFromSameDay(as: now, calendar: cal))
+        guard var obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return XCTAssertTrue(false, "snapshot JSON is not an object") }
+        XCTAssertNotNil(obj.removeValue(forKey: "todayIsLocalDay"))
+        let legacy = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONSerialization.data(withJSONObject: obj))
+        XCTAssertFalse(legacy.isFromSameDay(as: now, calendar: cal))
+        XCTAssertEqual(legacy.todayTokens, 500)
+    }
+
     // MARK: small widget — most urgent limit
 
     private func urow(_ id: String, five: Int?, week: Int?, idle: Bool = false, est: Bool = false,
@@ -825,10 +845,9 @@ final class WidgetSnapshotTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         return DashboardState(
             generatedAt: now, snapshots: [], limitStates: limits,
-            todayTotals: TokenBreakdown(input: 111), todayCost: .zero, todayByProvider: [],
+            todayTotals: TokenBreakdown(input: 111), todayCost: cost, todayByProvider: [],
             burnRateTokensPerHour: 0, burnCostPerHour: 0, hourly: [],
             topProjects: [], models: [], dataQuality: [], lastRefreshAt: now,
-            todayUTC: TodayUTCTotals(totals: TokenBreakdown(input: 22), cost: cost, tokensByProvider: [:])
         )
     }
 
@@ -908,7 +927,7 @@ final class WidgetSnapshotTests: XCTestCase {
             limitStates: [], enabledProviders: []
         )
         XCTAssertEqual(finite.todayCostUSD, 12.5)
-        XCTAssertEqual(finite.todayTokens, 22, "widget today line reads the UTC day, not local todayTotals (111)")
+        XCTAssertEqual(finite.todayTokens, 111, "widget today line reads local todayTotals")
         _ = try JSONEncoder().encode(finite)
     }
 

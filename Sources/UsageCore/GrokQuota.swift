@@ -110,7 +110,7 @@ public struct GrokQuotaSnapshot: Sendable, Equatable {
 /// 抓取結果(封閉;UI 文案與 F17 事件都由此映射,原始錯誤內文永不外洩)。
 public enum GrokQuotaOutcome: Sendable, Equatable {
     case success(GrokQuotaSnapshot)
-    case noUsageData              // 有效 200 但無可用 usage %(欄位實測時有時無)→ 軟降級,非 kill、不造數
+    case noUsageData(periodEnd: Date?) // 有效 200;不讀 usage %,只保留可信的 billing period end
     case noKey                    // 檔案不存在(未登入)→ presence .unavailable(notLoggedIn)
     case credentialUnreadable     // 檔在但讀不了/壞 → transientError;絕不誘導重登(契約 §4)
     case keyRejected              // 401 → health .authExpired(重登提示;§4 重試門檻)
@@ -164,7 +164,7 @@ public enum GrokQuotaEngine {
     /// - root 非物件 → schemaBreaking(唯一 evidence-backed 結構破壞;立即 kill)
     /// - root 含 `error`(非 null)→ .badReply(明確 error-envelope,無論 config 是否在)
     /// - 無 `config` 物件 → .badReply(無法辨識/error;transient,不清 401 門檻、不 kill)
-    /// - 有 `config` 物件 → .noUsageData —— creditUsagePercent 已證**非** weekly quota(見下),不 render
+    /// - 有 `config` 物件 → .noUsageData(periodEnd:) —— creditUsagePercent 已證**非** weekly quota(見下),不 render
     /// - JSON 壞 → invalidBody(×3 才 kill,狀態機管);未知欄位 = additive → 容忍。
     public static func parseResponse(statusCode: Int, data: Data, now: Date) -> GrokQuotaOutcome {
         switch statusCode {
@@ -192,12 +192,22 @@ public enum GrokQuotaEngine {
         if let err = root["error"], !(err is NSNull) { return .badReply }
         // 必須是可辨識的 billing envelope(有 `config` 物件);無 config → .badReply(transient:不標健康、
         // 不清 401 門檻、保留 last-good、不 kill)。
-        guard root["config"] is [String: Any] else { return .badReply }
+        guard let config = root["config"] as? [String: Any] else { return .badReply }
+        let periodEnd: Date?
+        if let currentPeriod = config["currentPeriod"] as? [String: Any],
+           let end = currentPeriod["end"] as? String,
+           let parsed = ISO8601.parse(end),
+           parsed > now,
+           parsed.timeIntervalSince(now) <= 400 * 86_400 {
+            periodEnd = parsed
+        } else {
+            periodEnd = nil
+        }
         // Track B ground truth(2026-08-10):`creditUsagePercent` = credit/product 用量,**不是** Grok
         // weekly quota —— 實測同 weekly window 內 100%→absent;官方 `grok /usage` 另有 weekly signal
         // (0% + reset)。故一律**不**以 creditUsagePercent 驅動 weekly-% UI(無論在否)→
         // .noUsageData(honestly unavailable)。Product decision on any substitute card: issue #79.
-        return .noUsageData
+        return .noUsageData(periodEnd: periodEnd)
     }
 }
 

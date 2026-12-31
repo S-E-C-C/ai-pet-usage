@@ -326,12 +326,21 @@ final class HuntAdapterTests: XCTestCase {
         XCTAssertEqual(expandedConfidence(baseWeeklyConfidence: .estimated), .high)
     }
 
-    // MARK: 11. UsageCLIJSON.utcDayFormatter produces POSIX Gregorian date_utc
+    // MARK: 11. UsageCLIJSON.localDayFormatter produces POSIX Gregorian date_local
 
-    func testUsageCLIJSONUTCDayFormatterUsesPOSIXLocale() throws {
-        let fixed = Date(timeIntervalSince1970: 1_798_012_800) // 2026-12-23T08:00:00Z
+    func testUsageCLIJSONLocalDayFormatterUsesPOSIXLocale() throws {
+        let saved = NSTimeZone.default
+        NSTimeZone.default = TimeZone(identifier: "Asia/Tokyo")!
+        defer { NSTimeZone.default = saved }
+        let fixed = Date(timeIntervalSince1970: 1_798_012_800) // 2026-12-23T08:00:00Z, local 17:00
         let json = UsageCLIJSON.renderSchema1(dashboard: .empty, enabledProviders: [], pricesAsOf: "2026-12-01", now: fixed)
         let obj = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
-        XCTAssertEqual(obj?["date_utc"] as? String, "2026-12-23")
+        XCTAssertEqual(obj?["date_local"] as? String, "2026-12-23")
+        XCTAssertNil(obj?["date_" + "utc"])
+        // Local date differs from the UTC date: 2026-12-23T16:00Z is 2026-12-24 01:00 in Tokyo.
+        let lateUTC = Date(timeIntervalSince1970: 1_798_012_800 + 8 * 3600)
+        let late = UsageCLIJSON.renderSchema1(dashboard: .empty, enabledProviders: [], pricesAsOf: "2026-12-01", now: lateUTC)
+        let lateObj = try JSONSerialization.jsonObject(with: Data(late.utf8)) as? [String: Any]
+        XCTAssertEqual(lateObj?["date_local"] as? String, "2026-12-24")
     }
 }

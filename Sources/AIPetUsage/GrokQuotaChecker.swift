@@ -20,6 +20,7 @@ import UsageCore
 final class GrokQuotaChecker {
     struct Status: Equatable {
         var snapshot: GrokQuotaSnapshot?
+        var periodEnd: Date?
         var lastAttemptAt: Date?
         var lastOutcome: GrokQuotaOutcome?
         var health: SourceHealth = .ok
@@ -156,18 +157,26 @@ final class GrokQuotaChecker {
         switch outcome {
         case .success(let snap):
             next.snapshot = snap
+            next.periodEnd = snap.periodEnd
         case .keyRejected, .noKey:
+            next.periodEnd = nil
             break   // 契約 §5(r1 三鏡):authExpired / notLoggedIn 曾成功 → 保留 last-good
                     // + as-of + 提示;絕不清掉真實觀測過的值
         case .schemaBreaking:
             next.snapshot = nil   // killed:直接值不顯(契約 §5)
-        case .noUsageData:
+            next.periodEnd = nil
+        case .noUsageData(let periodEnd):
             next.snapshot = nil   // 有效 200 但無可用 %:清舊值 → 顯 "no usage data"(避免跨 period reset 陳舊;r2 sol)
+            next.periodEnd = periodEnd
         case .credentialUnreadable, .rateLimited, .invalidBody, .endpointGone,
              .serverError, .badReply, .networkError:
+            next.periodEnd = nil
             break                 // 保留舊快照;UI 標示失敗 + as-of
         }
-        if policy.machine.health == .schemaKilled { next.snapshot = nil }   // ×3 升級到 kill 也清
+        if policy.machine.health == .schemaKilled {
+            next.snapshot = nil
+            next.periodEnd = nil
+        }   // ×3 升級到 kill 也清
         status = next
         onDidUpdate?()
     }

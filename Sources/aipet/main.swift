@@ -9,7 +9,7 @@ import UsageCore
 //
 // 用法:
 //   aipet status [--refresh] [--full]     顯示各 provider 的限額與今日用量(預設抑制原始路徑/錯誤)
-//   aipet usage [--json] [--schema 1]     今日用量 JSON 合約(L0:唯讀、離線、不含路徑)
+//   aipet usage [--json] [--schema 2]     今日用量 JSON 合約(L0:唯讀、離線、不含路徑)
 //   aipet report [--refresh] [--out FILE] [--days N]   匯出 HTML 報告(預設今日)
 //   aipet sources [--full]                說明各 adapter 讀取哪些本機檔案(預設隱藏自訂根路徑)
 //   aipet rebaseline-opencode             【破壞性】把 OpenCode 目前可觀測的累計量立為新的
@@ -163,7 +163,7 @@ Task {
         exit(2)
 
     default:
-        print("usage: aipet [status|usage|report|sources] [--refresh] [--full] [--out FILE] [--days N] [--json] [--schema 1]")
+        print("usage: aipet [status|usage|report|sources] [--refresh] [--full] [--out FILE] [--days N] [--json] [--schema 2]")
         print("  --full   status/sources: print raw local paths and raw error text (default output suppresses them; do not paste --full output publicly)")
     }
 }

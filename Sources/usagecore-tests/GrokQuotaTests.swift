@@ -11,10 +11,10 @@ final class GrokQuotaTests: XCTestCase {
     // MARK: decoder(Track A:creditUsagePercent 已撤除為 weekly-quota source;同 main 937dda0)
 
     func testValidEnvelopeNeverRendersCreditUsagePercentAsQuota() {
-        // creditUsagePercent(Track B 已證 ≠ Grok weekly quota)無論何值/在否,一律 → .noUsageData,絕不 render。
+        // creditUsagePercent(Track B 已證 ≠ Grok weekly quota)無論何值/在否,一律 → noUsageData,絕不 render。
         for pct in ["100.0", "41.5", "0", "1", "true", "\"41%\"", "-3", "null", "42", "250"] {
             XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
-                data: body("{\"config\": {\"creditUsagePercent\": \(pct)}}"), now: now), .noUsageData,
+                data: body("{\"config\": {\"creditUsagePercent\": \(pct)}}"), now: now), .noUsageData(periodEnd: nil),
                 "creditUsagePercent=\(pct)(有效 config envelope)→ .noUsageData,不得 render 為 quota")
         }
         // 非 JSON-safe 數字 → 仍是壞 JSON(invalidBody 通道不變)
@@ -25,11 +25,35 @@ final class GrokQuotaTests: XCTestCase {
         }
         // 缺 creditUsagePercent 的真實 200(currentPeriod/billing 欄在)→ 一樣 .noUsageData(非 kill)
         let realAbsent = #"{"config": {"currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-08-06T13:58:47.849415+00:00", "end": "2026-08-13T13:58:47.849415+00:00"}, "onDemandCap": {"val": 0}, "prepaidBalance": {"val": 0}, "billingPeriodEnd": "2026-08-13T13:58:47.849415+00:00"}}"#
-        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200, data: body(realAbsent), now: now), .noUsageData)
+        let parsed = GrokQuotaEngine.parseResponse(statusCode: 200, data: body(realAbsent), now: now)
+        guard case .noUsageData(let periodEnd) = parsed else {
+            XCTAssertTrue(false, "real billing fixture should produce noUsageData")
+            return
+        }
+        XCTAssertEqual(periodEnd, date("2026-08-13T13:58:47.849415Z"))
+        XCTAssertEqual(periodEnd?.timeIntervalSince(date("2026-08-13T13:58:47Z")) ?? -1, 0, accuracy: 1)
         // additive:未知頂層/巢狀欄位不改變分類
         XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
             data: body(#"{"config": {"creditUsagePercent": 42, "future": {"x": 1}}, "unknownTop": true}"#), now: now),
-            .noUsageData)
+            .noUsageData(periodEnd: nil))
+
+        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body(#"{"config": {"currentPeriod": {"end": "2026-08-13T13:58:47Z"}}}"#), now: now),
+            .noUsageData(periodEnd: date("2026-08-13T13:58:47Z")))
+        for json in [
+            #"{"config": {}}"#,
+            #"{"config": {"currentPeriod": {}}}"#,
+            #"{"config": {"currentPeriod": {"end": 1780000000}}}"#
+        ] {
+            XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200, data: body(json), now: now),
+                           .noUsageData(periodEnd: nil))
+        }
+        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body(#"{"config": {"currentPeriod": {"end": "2026-08-09T09:59:59Z"}}}"#), now: now),
+            .noUsageData(periodEnd: nil))
+        XCTAssertEqual(GrokQuotaEngine.parseResponse(statusCode: 200,
+            data: body(#"{"config": {"currentPeriod": {"end": "2027-12-23T10:00:00Z"}}}"#), now: now),
+            .noUsageData(periodEnd: nil))
     }
 
     func testEnvelopeClassification() {
@@ -75,7 +99,7 @@ final class GrokQuotaTests: XCTestCase {
         XCTAssertEqual(GrokQuotaOutcome.endpointGone.observationEvent, .endpointGone)
         XCTAssertEqual(GrokQuotaOutcome.serverError.observationEvent, .transportFailure)
         XCTAssertEqual(GrokQuotaOutcome.rateLimited(retryAfterSeconds: 30).observationEvent, .rateLimited)
-        XCTAssertEqual(GrokQuotaOutcome.noUsageData.observationEvent, .success, "有效 200 無 % = 源健康,非故障")
+        XCTAssertEqual(GrokQuotaOutcome.noUsageData(periodEnd: nil).observationEvent, .success, "有效 200 無 % = 源健康,非故障")
         // 端到端:breaking 一發 kill;invalidBody 三發 kill;5xx 永不 kill
         var s = SourceHealthMachine.State()
         s = SourceHealthMachine.step(s, GrokQuotaOutcome.schemaBreaking.observationEvent)
@@ -88,7 +112,7 @@ final class GrokQuotaTests: XCTestCase {
         XCTAssertEqual(u.health, .transientError)
         // noUsageData 永不 kill:任意多次(有效 200 只是資料暫缺)→ 源保持 ok
         var n = SourceHealthMachine.State()
-        for _ in 0..<5 { n = SourceHealthMachine.step(n, GrokQuotaOutcome.noUsageData.observationEvent) }
+        for _ in 0..<5 { n = SourceHealthMachine.step(n, GrokQuotaOutcome.noUsageData(periodEnd: nil).observationEvent) }
         XCTAssertEqual(n.health, .ok, "noUsageData 永不升級 schemaKilled;源保持 ok")
     }
 

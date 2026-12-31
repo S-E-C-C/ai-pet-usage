@@ -25,8 +25,6 @@ private func legibilityCaption(role: ColorLegibility.TextRole, hex: UInt32?) -> 
 }
 
 struct SettingsRoot: View {
-    /// 字型代次。變了只重建下面的 TabView(`.id`),選中的分頁不動(#163)。
-    let themeGeneration: Int
     @State private var tab: SettingsTab = .general
 
     var body: some View {
@@ -38,7 +36,6 @@ struct SettingsRoot: View {
                 .tag(SettingsTab.limitsPricing)
             DataPrivacySettings().tabItem { Label("Data & Privacy", systemImage: "lock.shield") }.tag(SettingsTab.dataPrivacy)
         }
-        .id(themeGeneration)
         .frame(width: 560, height: 460)
     }
 }
@@ -625,8 +622,9 @@ struct ProviderSettings: View {
                         Text("""
                         Off by default. Uses the session token your grok CLI saved in `auth.json` (active account only) \
                         and asks cli-chat-proxy.grok.com about every 15 minutes and on Refresh. Token is sent only \
-                        there over HTTPS; not stored by this app. On 401, run `grok` once to re-log in. Only the reply's \
-                        status and format are checked: no percentage is shown (a recognized reply shows "no usage data"). \
+                        there over HTTPS; not stored by this app. On 401, run `grok` once to re-log in. \
+                        Only the billing period end date is read and kept in memory; it is never written to disk or sent anywhere. \
+                        No usage figures are read, and no percentage is shown. \
                         Status appears in Data Health.
                         """)
                             .font(.caption).foregroundStyle(.secondary)

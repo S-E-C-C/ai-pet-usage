@@ -1,14 +1,14 @@
 import Foundation
 
-// MARK: - `aipet usage --json --schema 1` (L0: offline, today UTC, share-safe)
+// MARK: - `aipet usage --json --schema 2` (L0: offline, today local, share-safe)
 
 public enum UsageCLIJSON {
-    public static let schemaVersion = 1
+    public static let schemaVersion = 2
 
     private struct Root: Encodable {
         var schema_version: Int
         var generated_at: String
-        var date_utc: String
+        var date_local: String
         var scope: String
         var prices_as_of: String
         var totals: Totals
@@ -60,12 +60,12 @@ public enum UsageCLIJSON {
         pricesAsOf: String,
         now: Date = Date()
     ) -> String {
-        let utc = utcCalendar
-        let todayUtc = utc.startOfDay(for: now)
-        let dayLabel = Self.utcDayFormatter.string(from: todayUtc)
+        let local = localCalendar
+        let todayLocal = local.startOfDay(for: now)
+        let dayLabel = Self.localDayFormatter.string(from: todayLocal)
         let generated = ISO8601.format(dashboard.generatedAt)
-        let todayFresh = utc.isDate(dashboard.generatedAt, inSameDayAs: now)
-        let totals = totalsPayload(todayFresh ? dashboard.todayUTC.totals : .zero)
+        let todayFresh = local.isDate(dashboard.generatedAt, inSameDayAs: now)
+        let totals = totalsPayload(todayFresh ? dashboard.todayTotals : .zero)
 
         var providers: [Provider] = []
         // Same states and eligibility rules as the menu "usage now" strip (L0Limits), minus the app's
@@ -75,7 +75,7 @@ public enum UsageCLIJSON {
         let limitById = firstLimitsByProviderId(states)
         for id in enabledProviders.sorted() {
             let state = limitState(forEnabled: id, exact: limitById, states: states, reported: reported, now: now)
-            let toks = tokensToday(forEnabled: id, from: dashboard.todayUTC.tokensByProvider, todayFresh: todayFresh)
+            let toks = tokensToday(forEnabled: id, from: dashboard.todayByProvider, todayFresh: todayFresh)
             providers.append(Provider(
                 id: id,
                 limit: limitPayload(state: state, reported: reported, now: now),
@@ -86,7 +86,7 @@ public enum UsageCLIJSON {
         let root = Root(
             schema_version: schemaVersion,
             generated_at: generated,
-            date_utc: dayLabel,
+            date_local: dayLabel,
             scope: "all",
             prices_as_of: pricesAsOf,
             totals: totals,
@@ -143,13 +143,13 @@ public enum UsageCLIJSON {
 
     private static func tokensToday(
         forEnabled enabledId: String,
-        from byProvider: [String: TokenBreakdown],
+        from rows: [ProviderDaySummary],
         todayFresh: Bool
     ) -> TokenBreakdown {
         guard todayFresh else { return .zero }
         var acc = TokenBreakdown.zero
-        for (providerId, tokens) in byProvider where providerId == enabledId || chromeRootId(providerId) == enabledId {
-            acc = acc + tokens
+        for row in rows where row.providerId == enabledId || chromeRootId(row.providerId) == enabledId {
+            acc = acc + row.tokens
         }
         return acc
     }
@@ -207,18 +207,20 @@ public enum UsageCLIJSON {
         return Int(raw)
     }
 
-    private static var utcCalendar: Calendar {
+    private static var localCalendar: Calendar {
+        // Same zone as `DateInterval.today` (Calendar.current), which the dashboard's today totals use.
         var c = Calendar(identifier: .gregorian)
-        c.timeZone = TimeZone(secondsFromGMT: 0)!
+        c.timeZone = Calendar.current.timeZone
         return c
     }
 
-    private static let utcDayFormatter: DateFormatter = {
+    private static var localDayFormatter: DateFormatter {
         let f = DateFormatter()
-        f.calendar = utcCalendar
-        f.timeZone = TimeZone(secondsFromGMT: 0)
+        let calendar = localCalendar
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f
-    }()
+    }
 }
