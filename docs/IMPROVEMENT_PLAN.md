@@ -169,6 +169,51 @@ Measured on one Mac by hand, not with the S1 script or a seeded fixture. A side-
 - Memory of the installed app over a normal day, and with the dashboard open, has not been measured. The installed fde6e0d was only watched for the first minutes: 19 MB settled, peak 66 MB.
 - Fable row: look at it once in the installed app.
 
+## Progress (2026-12-31)
+
+`main` gained #169 (a required-test gate for `usagecore-tests`), #171 (Codex limits helper containment) and #172 (a Claude message counted once when its log lines repeat). `slim/core` is now at 594eb99 and up to date with `main`.
+
+**Done on 2026-12-31**
+
+- **Merge of `main` (0590a4e):** conflicts resolved. Files deleted on this branch stay deleted, #171's stricter helper checks replace the branch's copies, and the #172 tests were rewritten for the branch's adapter, which already counts the first line of a repeated message. Skips that remain throw `XCTSkip`; #169's policy, workflow self-test list and skip table follow the deleted files. The commit gate's review saw `main`'s new gate code as new and sol asked for fixes in it, so the merge was committed on the owner's go. Then sol + grok reviewed only the merge's own changes (`git show --remerge-diff`) and both returned PROCEED. Their one finding, a wrong suite name in `VERIFICATION-GATE.md`, is fixed in 594eb99 (gate green, sol + grok PROCEED).
+- **Refresh interval (23acd3c):** ported from upstream #174. A saved interval outside 15–300 s (including NaN, infinity and 1e19) used to end the app; it is now held to the slider's range when read, and 45 s replaces a non-number. A source check makes sure the app reads it only through that limit. Gate green, sol + grok PROCEED. #174's pet-size part does not apply, since the pet is removed.
+- **#169's gate (upstream #175, branch `fix/aipet-gate-bounds`, f14f4ca):** of sol's three findings in it, only one reproduced: evidence files were read in full before their size check (a 100 MiB file, 100 MiB peak). They are now read up to 64 MiB, and the policy may not set a limit above that. The gate's own suite has 109 tests passing; sol + grok PROCEED in round 2. The other two did not reproduce: a timed-out build returns at the timeout on Python 3.9, and the document's `FAIL` for an unregistered test matches the code.
+- **PR #167:** 0590a4e, 23acd3c and 594eb99 pushed. The description now covers them, the 903 tests, and what #169's check will say.
+
+**Open**
+
+- PR #167: #169's check will not accept it as it stands. It changes protected files (`Package.swift`, `Scripts/swiftpm.sh`, `TestHarness.swift`, two under `.github/`) and unregisters 443 of `main`'s 919 tests. That is the owner's decision, together with the removed features and the Claude Fable 5.2 price. The earlier suggestion to merge it before #169 no longer applies.
+- PR #175: the gate change touches a protected path, so it needs the owner's own review.
+- Upstream #173 (owner's draft: invalid token counts and amounts kept visible) is open and not ported.
+- 0590a4e and 23acd3c are built and tested, not installed.
+- Unchanged from 2026-12-28: SLIM_PLAN group C, T2-3, T2-4, the P0 scripts, a day-long memory reading, and the Fable row in the installed app.
+
+## Progress (2027-01-01)
+
+Covers the commits after 594eb99, from the evening of 2026-12-31 to 2027-01-01. `slim/core` is at 2c4701d, pushed to PR #167, and the PR description covers it. Every commit below passed the commit gate (sol + grok PROCEED).
+
+**Done**
+
+- **Theme fixes for #163 (dce6765, cc8ab15, 541005b):** warning and danger colours on the menu-bar badge now win under every badge ink. A font or text-colour change redraws in place through an observable theme store, keeping the open tab, the selected project and the scroll position. Text colours and badge ink that fail contrast, or sit too close to the warning colours, fall back to the system colour. Dashboard text has a 9 pt floor.
+- **Widget and "today" for #164 (cc8ab15, 541005b, f5ef0f8):** the widget no longer shows "$0.00" or "0 tokens today" when prices or data are missing. "Today" is now the local calendar day on every surface, the widget included. This replaces the owner decision of 2026-12-20 to keep UTC. `aipet usage --json` moves to schema 2 with `date_local`. f5ef0f8 fixes the widget build that 541005b broke; the widget now refreshes at local midnight.
+- **#57, #69, #51 (cc8ab15):** cost captions say how much of the unpriced tokens are cache reads. `Scripts/test-price-gates.py` tests the pricing gates in the pricing workflow. #51 has an ADR on what the JSONL ledger cannot tell apart.
+- **Grok weekly % (4755bb5, then 2c4701d):** 4755bb5 removed the Grok % as "credit usage". On 2027-01-01 the owner confirmed that `creditUsagePercent` is the weekly limit shown by the Grok CLI's `/usage` (live 73%), so 2c4701d reverts 4755bb5:
+  - Grok has only a weekly quota, so any 5-hour % is blanked on every surface.
+  - The local log and the opt-in network check share one reset rule. Every end date given (`billingPeriodEnd`, `currentPeriod.end`) must be a readable future date, a % with no reset date is not shown, and the earlier date is the reset.
+  - The newest billing line decides: a missing %, a malformed field or a `null` config gives no %, and an older line never stands in.
+  - A % above 100 shows as 100% with a warning mark, from either source.
+  - The log % keeps high/stale confidence. Marking it estimated would show "Awaiting fresh provider reading" on the dashboard and CLI.
+  - The commit gate's Grok notes were corrected to the owner's decision.
+  - It passed the gate in round 9; each reproduced finding was fixed with a test that failed first. 922 tests.
+- **Installed:** the 2c4701d build is in /Applications. That build includes 0590a4e and 23acd3c. The owner confirmed that Grok usage shows again. Right after the relaunch the app saved Grok weekly 75% in `widget-snapshot.json`.
+
+**Open**
+
+- Grok: a cached network reading can win over a newer log reading, and when the opt-in check is on, the menu labels the % "estimated". Both are known and were left out of 2c4701d. When Grok reports more than 100%, the warning icon shifts that row's percentage.
+- Not checked in the running app: the theme redraw and scroll behaviour (dce6765, cc8ab15, 541005b) and the widget changes.
+- #163, #164, #57, #69, #51 and #79 stay open upstream until #167 is merged. #149 waits for a maintainer to close it. #109 waits for the owner to reproduce it with the probe build. #151, #58 and #59 are not started.
+- Unchanged: #169's check will not accept #167 as it stands; the owner's review of #175; SLIM_PLAN group C; T2-3; T2-4; the P0 scripts; a day-long memory reading; the Fable row in the installed app.
+
 ---
 
 ## References
