@@ -154,7 +154,7 @@ final class AppModel {
                 // 慢速 fallback 只在「FSEvents 已鎖定至少一個 provider 記錄目錄」時採用;
                 // 只監看探針落地檔的父目錄(尚無 provider 目錄)時維持快速輪詢以儘快發現新目錄。
                 let watching = (self?.fileWatcher?.isActive ?? false) && (self?.allProviderRootsWatched ?? false)
-                let poll = max(15, self?.settings.refreshIntervalSeconds ?? 45)
+                let poll = self?.settings.effectiveRefreshIntervalSeconds ?? 45   // 15...300,換算奈秒不會溢位
                 let delay = watching ? 300.0 : poll
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 if Task.isCancelled { break }

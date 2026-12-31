@@ -67,6 +67,10 @@ struct AppSettings: Codable {
     var chromeBadgeLabelOverrides: [String: String]? = nil
     var core = CoreSettings()
 
+    /// 實際採用的備援輪詢間隔:讀取時夾回滑桿範圍,檔案裡的值不改(見 `DisplaySettingLimits`)。
+    /// 讀這個設定一律經過這裡;直接讀原值的地方,極端值會讓 app 中止。
+    var effectiveRefreshIntervalSeconds: Double { DisplaySettingLimits.refreshIntervalSeconds(refreshIntervalSeconds) }
+
     init() {}
 
     // 對新增欄位寬容:逐鍵 decodeIfPresent + 預設值,舊 settings.json 缺鍵

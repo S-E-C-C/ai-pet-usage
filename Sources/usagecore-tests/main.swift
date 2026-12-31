@@ -476,6 +476,12 @@ runSuite("SharedSettingsTests", [
     ("testSettingsWithRemovedBudgetKeysStillLoad", sharedSettings.testSettingsWithRemovedBudgetKeysStillLoad),
 ])
 
+let displaySettingLimits = DisplaySettingLimitsTests()
+runSuite("DisplaySettingLimitsTests", [
+    ("testExtremeRefreshIntervalsAreClampedToTheSlider", displaySettingLimits.testExtremeRefreshIntervalsAreClampedToTheSlider),
+    ("testTheAppReadsTheRefreshIntervalOnlyThroughTheLimit", displaySettingLimits.testTheAppReadsTheRefreshIntervalOnlyThroughTheLimit),
+])
+
 let compactionLock = CompactionLockTests()
 runSuite("CompactionLockTests", [
     ("testInitIsReadOnlyAndCompactionRunsUnderRefresh", compactionLock.testInitIsReadOnlyAndCompactionRunsUnderRefresh),

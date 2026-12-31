@@ -180,10 +180,10 @@ struct GeneralSettings: View {
 
             Section {
                 Slider(value: Binding(
-                    get: { model.settings.refreshIntervalSeconds },
+                    get: { model.settings.effectiveRefreshIntervalSeconds },
                     set: { v in model.updateSettings { $0.refreshIntervalSeconds = v } }
-                ), in: 15...300, step: 15) {
-                    Text("Refresh every \(Int(model.settings.refreshIntervalSeconds))s")
+                ), in: DisplaySettingLimits.refreshIntervalRange, step: 15) {
+                    Text("Refresh every \(Int(model.settings.effectiveRefreshIntervalSeconds))s")
                 }
                 Toggle("Notifications (thresholds & resets)", isOn: Binding(
                     get: { model.settings.notificationsEnabled },
