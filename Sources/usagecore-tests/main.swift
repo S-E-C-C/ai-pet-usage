@@ -80,6 +80,16 @@ runSuite("ClaudeCodeAdapterTests", [
     ("testReportedLimitCapabilityDeclaration", claude.testReportedLimitCapabilityDeclaration),
 ])
 
+// 同一則 Claude 訊息的重複行只算一筆(第一行勝出)。改寫自 main 的 #172;Full Reindex 的部分隨該功能移除。
+let claudeReindexDedupe = ClaudeReindexDedupeTests()
+runSuite("ClaudeReindexDedupeTests", [
+    ("testDistinctRequestsOfOneMessageStayDistinct", claudeReindexDedupe.testDistinctRequestsOfOneMessageStayDistinct),
+    ("testRootListedTwiceCountsOnce", claudeReindexDedupe.testRootListedTwiceCountsOnce),
+    ("testEmptyFilesAndBrokenLines", claudeReindexDedupe.testEmptyFilesAndBrokenLines),
+    ("testRepeatedLineDoesNotReviveAnExpiredMessage", claudeReindexDedupe.testRepeatedLineDoesNotReviveAnExpiredMessage),
+    ("testIncrementalLedgerContentIsUnaffected", claudeReindexDedupe.testIncrementalLedgerContentIsUnaffected),
+])
+
 let codex = CodexAdapterTests()
 runSuite("CodexAdapterTests", [
     ("testParsesTotalsDeltasAndRateLimits", codex.testParsesTotalsDeltasAndRateLimits),
@@ -973,6 +983,21 @@ runSuite("CodexSourceBTests", [
     ("testResetsAtBound_rejectsImplausibleEpochs", codexSourceB.testResetsAtBound_rejectsImplausibleEpochs),
     ("testDecoupledBIngest_surfacesEvenWhenSourceAFails", codexSourceB.testDecoupledBIngest_surfacesEvenWhenSourceAFails),
     ("testStaleBDoesNotClobberFreshA", codexSourceB.testStaleBDoesNotClobberFreshA),
+])
+
+// Codex helper 的異常(提早退出、讀不懂的回覆)只能讓一次抓取失敗,不能終止呼叫它的行程。
+let codexHelperContainment = CodexHelperContainmentTests()
+runSuite("CodexHelperContainmentTests", [
+    ("testHealthyHelperHandshakeResultAndTeardown", codexHelperContainment.testHealthyHelperHandshakeResultAndTeardown),
+    ("testStdinPipeReportsErrorAfterReaderIsGone", codexHelperContainment.testStdinPipeReportsErrorAfterReaderIsGone),
+    ("testHelperThatStopsReadingFailsOnlyThisFetch", codexHelperContainment.testHelperThatStopsReadingFailsOnlyThisFetch),
+    ("testHelperThatClosesStdinButStaysAliveTimesOut", codexHelperContainment.testHelperThatClosesStdinButStaysAliveTimesOut),
+    ("testStdinProtectionFailureStartsNoHelperAndLeaksNothing", codexHelperContainment.testStdinProtectionFailureStartsNoHelperAndLeaksNothing),
+    ("testProtectionIsLimitedToTheStdinPipe", codexHelperContainment.testProtectionIsLimitedToTheStdinPipe),
+    ("testUnusableOutputIsAnExplicitFailure", codexHelperContainment.testUnusableOutputIsAnExplicitFailure),
+    ("testEnvelopeEdgeCases", codexHelperContainment.testEnvelopeEdgeCases),
+    ("testUnserializableResultIsAnExplicitFailure", codexHelperContainment.testUnserializableResultIsAnExplicitFailure),
+    ("testDeeplyNestedResultNeverEndsTheProcess", codexHelperContainment.testDeeplyNestedResultNeverEndsTheProcess),
 ])
 
 let reportPricingDisplay = ReportPricingDisplayTests()

@@ -16,7 +16,7 @@ final class DataIntegrityReadTests: XCTestCase {
         try ledgerLines([event("e1", "2026-01-15T10:00:00Z")]).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
-        guard (try? Data(contentsOf: file)) == nil else { return }   // 環境允許擁有者讀取(如 root)→ 無法模擬,略過
+        guard (try? Data(contentsOf: file)) == nil else { throw XCTSkip("環境允許擁有者讀取 mode 0 檔案(如 root)→ 無法模擬不可讀帳本") }
         let ledger = openLedger(dir)
         XCTAssertNotNil(ledger.loadError, "unreadable ledger → refused, not silently empty")
         XCTAssertTrue(ledger.allEvents.isEmpty)

@@ -312,15 +312,15 @@ final class WidgetSnapshotTests: XCTestCase {
         FileManager.default.createFile(atPath: path, contents: Data([0x41]), attributes: nil)
         let fd = open(path, O_RDWR)
         guard fd >= 0 else {
-            print("  ⓘ testEmptyExtendedACLObjectAllowed skipped — open failed"); return
+            throw XCTSkip("open failed")
         }
         defer { close(fd) }
         guard let empty = acl_init(0) else {
-            print("  ⓘ testEmptyExtendedACLObjectAllowed skipped — acl_init failed"); return
+            throw XCTSkip("acl_init failed")
         }
         defer { acl_free(UnsafeMutableRawPointer(empty)) }
         guard acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED) == 0 else {
-            print("  ⓘ testEmptyExtendedACLObjectAllowed skipped — acl_set_fd_np unsupported"); return
+            throw XCTSkip("acl_set_fd_np unsupported")
         }
         XCTAssertTrue(ExtendedACL.fdHasNoEffectiveExtendedACL(fd))
     }
@@ -335,7 +335,7 @@ final class WidgetSnapshotTests: XCTestCase {
         setACL.standardError = Pipe()
         try setACL.run(); setACL.waitUntilExit()
         guard setACL.terminationStatus == 0 else {
-            print("  ⓘ testRealExtendedACLIsDetectedAndCleared skipped — chmod +a unsupported here"); return
+            throw XCTSkip("chmod +a unsupported here")
         }
         let fd = open(path, O_RDWR)
         XCTAssertTrue(fd >= 0, "open failed")

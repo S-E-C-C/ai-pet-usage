@@ -142,17 +142,21 @@ public enum CodexAppServerLimits {
         case timeoutOrNoResult
         case rpcError
         case responseTooLarge
+        /// stdin 寫入端設不起 SIGPIPE 防護 → 不啟動 helper、不寫入(見 `ProcessTransport.makeStdinPipe`)。
+        case stdinUnprotected
     }
 
     /// 單行 JSON-RPC 訊息(已解析為物件)→ 對 `account/rateLimits/read`(id==2)回應的判斷。純函數,
     /// 可測(transport 的 reader 用它;把此前只存在於 reader 內、unit 無法覆蓋的 envelope 邏輯抽出 ——
     /// jsonrpc gate 迴歸正因 reader 解析無 unit 覆蓋才溜到 runtime 才發現)。
     /// id≠2 → ignore;id==2 ∧ 無非-null error ∧ 帶可序列化 result → result(result bytes);否則 → rpcError。
+    /// `isValidJSONObject` 必須先過:`data(withJSONObject:)` 對非容器(null/數字/字串/布林)與任意深度的非有限
+    /// 數值(`-1e309` 解析後是 −∞)丟的是 ObjC 例外,`try?` 攔不住,整個行程會中止。
     enum LineOutcome: Equatable { case ignore; case result(Data); case rpcError }
     static func classifyLine(_ obj: [String: Any]) -> LineOutcome {
         guard (obj["id"] as? Int) == 2 else { return .ignore }
         let hasError = obj["error"] != nil && !(obj["error"] is NSNull)
-        if !hasError, let result = obj["result"] as? [String: Any],
+        if !hasError, let result = obj["result"], JSONSerialization.isValidJSONObject(result),
            let rd = try? JSONSerialization.data(withJSONObject: result) {
             return .result(rd)
         }
@@ -253,6 +257,9 @@ public enum CodexAppServerLimits {
         let clientName: String
         let clientVersion: String
 
+        /// 對 stdin 寫入端設定 SIGPIPE 防護,回傳是否成功。可注入,供測試模擬設定失敗。
+        var protectStdin: @Sendable (Int32) -> Bool = { fcntl($0, F_SETNOSIGPIPE, 1) == 0 }
+
         public init(binary: URL, clientName: String = "ai-pet-usage",
                     clientVersion: String = AppVersionInfo.current.displayVersion ?? "0") {
             self.binary = binary
@@ -260,18 +267,24 @@ public enum CodexAppServerLimits {
             self.clientVersion = clientVersion
         }
 
-        /// Writing to a child that already exited must fail with EPIPE, not kill this process with SIGPIPE.
-        static func makeStdinPipe() -> Pipe {
+        /// helper 可能在我方寫完握手之前就退出或關閉 stdin;那次寫入必須得到 EPIPE(可攔的錯誤),不能是終止整個
+        /// 行程的 SIGPIPE。只設在這一條 pipe 上:全域訊號處理不動(`aipet status | head` 依賴預設行為)。
+        /// 設定失敗就關掉 pipe 並 throw —— 呼叫端在啟動 helper **之前**呼叫,所以此時沒有子行程要收。
+        func makeStdinPipe() throws -> Pipe {
             let pipe = Pipe()
-            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            guard protectStdin(pipe.fileHandleForWriting.fileDescriptor) else {
+                try? pipe.fileHandleForWriting.close()
+                try? pipe.fileHandleForReading.close()
+                throw TransportError.stdinUnprotected
+            }
             return pipe
         }
 
         public func fetchRateLimitsResult(timeout: TimeInterval) throws -> Data {
+            let inPipe = try makeStdinPipe(); let outPipe = Pipe()
             let proc = Process()
             proc.executableURL = binary
             proc.arguments = ["app-server"]
-            let inPipe = Self.makeStdinPipe(); let outPipe = Pipe()
             proc.standardInput = inPipe
             proc.standardOutput = outPipe
             proc.standardError = FileHandle.nullDevice   // 丟棄 stderr:我方不讀 → 不會因 stderr 滿而死鎖

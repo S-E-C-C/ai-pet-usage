@@ -107,13 +107,14 @@ final class HuntCoreTests: XCTestCase {
         XCTAssertEqual(components.hour, 1)
     }
 
+    // The name predates main's #171: an array now passes the line check too, and the decoder rejects it (see CodexHelperContainmentTests).
     func testClassifyLineAcceptsOnlyObjectResult() throws {
         func object(_ json: String) -> [String: Any] {
             (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]
         }
         for json in [#"{"id":2,"result":null}"#, #"{"id":2,"result":"x"}"#,
                      #"{"id":2,"result":1}"#, #"{"id":2,"result":true}"#,
-                     #"{"id":2,"result":[]}"#, #"{"id":2}"#] {
+                     #"{"id":2}"#] {
             XCTAssertEqual(CodexAppServerLimits.classifyLine(object(json)), .rpcError, json)
         }
         if case .result(let data) = CodexAppServerLimits.classifyLine(object(#"{"id":2,"result":{}}"#)) {
@@ -125,7 +126,7 @@ final class HuntCoreTests: XCTestCase {
     }
 
     func testWriteToExitedChildFailsWithoutKillingUs() throws {
-        let pipe = CodexAppServerLimits.ProcessTransport.makeStdinPipe()
+        let pipe = try CodexAppServerLimits.ProcessTransport(binary: URL(fileURLWithPath: "/nonexistent")).makeStdinPipe()
         try pipe.fileHandleForReading.close()   // what the parent sees once the child has exited
         var threw = false
         do { try pipe.fileHandleForWriting.write(contentsOf: Data("x\n".utf8)) } catch { threw = true }
