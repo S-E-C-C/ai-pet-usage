@@ -901,18 +901,18 @@ public final class UsageLedger {
         return newest.flatMap { $0.timestamp >= cutoff ? $0 : nil }
     }
 
-    /// 尾隨窗口的燃燒率(tokens/小時)。
-    public func burnRatePerHour(providerId: String? = nil, window: TimeInterval = 3600, now: Date = Date()) -> Double {
+    /// 尾隨窗口的燃燒率(tokens/小時);窗口內用量無效 → 無效。
+    public func burnRatePerHour(providerId: String? = nil, window: TimeInterval = 3600, now: Date = Date()) -> CheckedDouble {
         let interval = DateInterval(start: now.addingTimeInterval(-window), end: now)
-        let total = totals(in: interval, providerId: providerId).total
-        return Double(total) / (window / 3600)
+        guard let total = totals(in: interval, providerId: providerId).total.value else { return .invalid }
+        return CheckedDouble(Double(total) / (window / 3600))
     }
 
     public func hourlyBuckets(in interval: DateInterval, calendar: Calendar = .current) -> [HourBucket] {
         struct Acc {
             var breakdown = TokenBreakdown.zero
-            var byProvider: [String: Int] = [:]
-            var byProject: [String: Int] = [:]
+            var byProvider: [String: CheckedInt] = [:]
+            var byProject: [String: CheckedInt] = [:]
         }
         var buckets: [Date: Acc] = [:]
         forEachEvent(in: interval) { e in
@@ -939,10 +939,10 @@ public final class UsageLedger {
     public func dailyBuckets(in interval: DateInterval, calendar: Calendar = .current,
                              pricing: PricingRegistry? = nil) -> [DayBucket] {
         struct Acc {
-            var tokens = 0
-            var byProvider: [String: Int] = [:]
-            var byProject: [String: Int] = [:]
-            var byModel: [String: Int] = [:]
+            var tokens: CheckedInt = 0
+            var byProvider: [String: CheckedInt] = [:]
+            var byProject: [String: CheckedInt] = [:]
+            var byModel: [String: CheckedInt] = [:]
             var cost = CostResult.zero
         }
         var buckets: [Date: Acc] = [:]
@@ -1045,7 +1045,7 @@ public final class UsageLedger {
         struct Acc {
             var tokens = TokenBreakdown.zero
             var cost = CostResult.zero
-            var modelTokens: [String: Int] = [:]
+            var modelTokens: [String: CheckedInt] = [:]
             var providers: Set<String> = []
             var lastActive: Date?
             var lastProjectName: String??   // 語意同舊 group.last?.projectName(最後一筆,可為 nil)
@@ -1053,7 +1053,7 @@ public final class UsageLedger {
             // 且**不保留事件**(compact accumulator,守 RAM P0 的 no-copy 性質)。
             var models: [ModelAttributionKey: (tokens: TokenBreakdown, cost: CostResult)] = [:]
         }
-        var periodTotal = 0
+        var periodTotal: CheckedInt = 0
         var groups: [String: Acc] = [:]
         forEachEvent(in: interval) { e in
             periodTotal += e.tokens.total
@@ -1079,7 +1079,6 @@ public final class UsageLedger {
             acc.lastProjectName = .some(e.projectName)
             groups[pkey] = acc
         }
-        let denom = max(1, periodTotal)
         var projectModels: [String: [ModelUsageSummary]] = [:]
         let projects = groups.map { projectId, acc -> ProjectSummary in
             if collectModels {
@@ -1096,7 +1095,9 @@ public final class UsageLedger {
                 providers: acc.providers.sorted(),
                 topModel: acc.modelTokens.max { $0.value < $1.value }?.key,
                 lastActive: acc.lastActive,
-                shareOfPeriod: Double(acc.tokens.total) / Double(denom)
+                shareOfPeriod: acc.tokens.total.value.flatMap { n in
+                    periodTotal.value.map { Double(n) / Double(max(1, $0)) }
+                }
             )
         }
         .sorted { $0.tokens.total > $1.tokens.total }
@@ -1124,7 +1125,7 @@ public final class UsageLedger {
             ModelUsageSummary(providerId: $0.key.providerId, attribution: $0.key.attribution,
                               tokens: $0.value.tokens, cost: $0.value.cost)
         }
-        var providerTotals: [String: Int] = [:]
+        var providerTotals: [String: CheckedInt] = [:]
         for r in rows { providerTotals[r.providerId, default: 0] += r.tokens.total }
         // 全序(§2):provider 總量降序 → providerId 升序 → 組內 total 降序 → unattributed 殿後 →
         // exact modelId 升序。不依賴 dict 迭代序或不穩定排序(相同 key 已去重,故此序為全序)。

@@ -725,7 +725,7 @@ public final class LimitEngine {
     /// 否則 dashboard 說「官方 36%、18:20 重置」而寵物在 18:00 慶祝估算邊界,自相矛盾且
     /// 讓估算裝成官方事實(2026-07-16 使用者實測回報:提前 20 分鐘假慶祝)。
     /// 被壓下時仍標記 `estimatedResetHandled`:官方稍後過期也不得補發這個已成陳舊消息的邊界。
-    public func noteEstimatedBlock(providerId: String, blockEnd: Date?, blockTokens: Int,
+    public func noteEstimatedBlock(providerId: String, blockEnd: Date?, blockTokens: CheckedInt,
                                    lastEventAt: Date? = nil, now: Date = Date()) -> [LimitTransition] {
         var provider = store[providerId] ?? PersistedProvider()
         var transitions: [LimitTransition] = []
@@ -754,8 +754,9 @@ public final class LimitEngine {
                     changed = true
                 }
             }
-            if provider.estimatedBlockTokens != blockTokens {
-                provider.estimatedBlockTokens = blockTokens
+            // 無效的區塊用量不落地(寫成「缺席」,不寫成 0 或任何假數字)。
+            if provider.estimatedBlockTokens != blockTokens.value {
+                provider.estimatedBlockTokens = blockTokens.value
                 changed = true
             }
         }
@@ -810,7 +811,7 @@ public final class LimitEngine {
     }
 
     private func claudeStateWithOfficialFallback(ledger: UsageLedger, settings: CoreSettings,
-                                                 now: Date, lastEvent: UsageEvent?, burn: Double) -> ProviderLimitState {
+                                                 now: Date, lastEvent: UsageEvent?, burn: CheckedDouble) -> ProviderLimitState {
         let provider = store["claude-code"]
         let useOfficialFiveHour = hasUsableWindow(provider?.primary, now: now, lastEventAt: lastEvent?.timestamp)
         let useOfficialWeekly = hasUsableWindow(provider?.secondary, now: now, lastEventAt: lastEvent?.timestamp)
@@ -859,7 +860,7 @@ public final class LimitEngine {
     }
 
     private func readingBackedState(providerId: String, settings: CoreSettings, now: Date,
-                                    lastEvent: UsageEvent?, burn: Double) -> ProviderLimitState {
+                                    lastEvent: UsageEvent?, burn: CheckedDouble) -> ProviderLimitState {
         let provider = store[providerId]
 
         func windowState(_ w: PersistedWindow?, defaultMinutes: Int) -> LimitWindowState {
@@ -928,7 +929,7 @@ public final class LimitEngine {
     /// 單一演算法(FiveHourBlockAccumulator)、兩個入口:array 版保留歷史簽名與防禦性排序
     ///(測試/任意輸入);ledger 串流版免 materialize(RAM P0 2026-09-02:兩個 production
     /// 呼叫點原本每 tick 各複製 trailing-8d 上萬筆子陣列,純為餵本函式)。
-    public static func fiveHourBlock(events: [UsageEvent], now: Date) -> (start: Date, end: Date, tokens: Int)? {
+    public static func fiveHourBlock(events: [UsageEvent], now: Date) -> (start: Date, end: Date, tokens: CheckedInt)? {
         var acc = FiveHourBlockAccumulator()
         for e in events.sorted(by: { $0.timestamp < $1.timestamp }) { acc.add(e) }
         return acc.result(now: now)
@@ -937,7 +938,7 @@ public final class LimitEngine {
     /// 免複製串流入口:走訪 ledger 的排序 COW 快照(events 依 timestamp 升冪是 indexRange
     /// 的既有前提,故不需重排),不建中間陣列;與 array 版共用同一 accumulator,勿分岔。
     public static func fiveHourBlock(ledger: UsageLedger, interval: DateInterval,
-                                     providerId: String, now: Date) -> (start: Date, end: Date, tokens: Int)? {
+                                     providerId: String, now: Date) -> (start: Date, end: Date, tokens: CheckedInt)? {
         var acc = FiveHourBlockAccumulator()
         ledger.forEachEvent(in: interval, providerId: providerId) { acc.add($0) }
         return acc.result(now: now)
@@ -948,7 +949,7 @@ public final class LimitEngine {
     private struct FiveHourBlockAccumulator {
         private var blockStart: Date?
         private var blockEnd = Date.distantPast
-        private var tokens = 0
+        private var tokens: CheckedInt = 0
 
         mutating func add(_ e: UsageEvent) {
             if e.timestamp >= blockEnd {
@@ -962,21 +963,21 @@ public final class LimitEngine {
             tokens += e.tokens.total
         }
 
-        func result(now: Date) -> (start: Date, end: Date, tokens: Int)? {
+        func result(now: Date) -> (start: Date, end: Date, tokens: CheckedInt)? {
             guard let start = blockStart, now < blockEnd else { return nil }
             return (start, blockEnd, tokens)
         }
     }
 
     private func claudeState(ledger: UsageLedger, settings: CoreSettings, now: Date,
-                             lastEvent: UsageEvent?, burn: Double) -> ProviderLimitState {
+                             lastEvent: UsageEvent?, burn: CheckedDouble) -> ProviderLimitState {
         let block = Self.fiveHourBlock(ledger: ledger, interval: .trailing(days: 8, now: now),
                                        providerId: "claude-code", now: now)   // RAM P0:免 12k 複本
         let weeklyTokens = ledger.totals(in: .trailing(days: 7, now: now), providerId: "claude-code").total
 
-        func percent(_ tokens: Int, budget: Int?) -> Double? {
-            guard let budget, budget > 0 else { return nil }
-            return Double(tokens) / Double(budget) * 100
+        func percent(_ tokens: CheckedInt, budget: Int?) -> Double? {
+            guard let budget, budget > 0, let n = tokens.value else { return nil }   // 用量無效 → 沒有百分比
+            return Double(n) / Double(budget) * 100
         }
 
         // idle = 本週有活動,但當前無 active 5h 區塊(區別於「從未使用」)。採 weekly(7d)資格窗
@@ -1019,10 +1020,12 @@ public final class LimitEngine {
 
         // 投影只在有 active block 時計算:idle 後首小時的殘留 burn 不得產生「exhausts at …」(round-2)。
         var projected: Date?
-        if let block, let budget = settings.claudeFiveHourTokenBudget, burn > 1000 {
-            let remaining = Double(budget - block.tokens)
-            if remaining > 0 { projected = now.addingTimeInterval(remaining / burn * 3600) }
-            else if block.tokens >= budget { projected = now }
+        if let block, let budget = settings.claudeFiveHourTokenBudget,
+           let used = block.tokens.value, let rate = burn.value, rate > 1000 {
+            let (left, overflow) = budget.subtractingReportingOverflow(used)
+            let remaining = Double(left)
+            if !overflow, remaining > 0 { projected = now.addingTimeInterval(remaining / rate * 3600) }
+            else if used >= budget { projected = now }
         }
 
         let warning = deriveWarning(fiveHour: fiveHour, weekly: weekly, settings: settings,

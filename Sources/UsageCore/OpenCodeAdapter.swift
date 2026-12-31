@@ -137,7 +137,8 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
         var id: String
         var directory: String?
         var modelJSON: String?
-        var cost: Double
+        /// nil = 欄位有值但不是合法金額(負值、非有限、非數字)。
+        var cost: Double?
         var input: Int
         var outputFolded: Int
         var cacheRead: Int
@@ -162,6 +163,8 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
 
         for row in rows {
             maxSeen = max(maxSeen, row.timeUpdatedMs)
+            // 成本無效的列本輪不採用、基準不動:當成 0 會被判成成本倒退,之後又把整段成本重算一次。
+            guard let rowCost = row.cost else { parseErrors += 1; continue }
             let ctxKey = "s:\(row.id)"
             var base = context[ctxKey].flatMap { Baseline(serialized: $0) } ?? Baseline()
 
@@ -170,7 +173,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
                 || row.cacheRead < base.cacheRead || row.cacheWrite < base.cacheWrite {
                 context[ctxKey] = Baseline(epoch: base.epoch + 1, input: row.input,
                                            output: row.outputFolded, cacheRead: row.cacheRead,
-                                           cacheWrite: row.cacheWrite, cost: row.cost).serialized
+                                           cacheWrite: row.cacheWrite, cost: rowCost).serialized
                 continue
             }
 
@@ -183,9 +186,9 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
             // cost 倒退獨立處理:重設 cost 基準、本輪不掛 providerCost;token 差額照發(C4)。
             // 重設必須**立即持久化**(R2 grok F1)—— cost-only 倒退若不寫回 context,
             // 之後每輪都會從陳舊高基準重算成「又一次倒退」,合法增量被反覆吞掉。
-            var costDelta = row.cost - base.cost
+            var costDelta = rowCost - base.cost
             if costDelta < -1e-6 {
-                base.cost = row.cost
+                base.cost = rowCost
                 costDelta = 0
                 context[ctxKey] = base.serialized
             }
@@ -227,7 +230,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
 
             // cost 基準:差額被接受才推進到當前值;歧義/零差額則保留(累積到下一次
             // 帶 token 的差額)。倒退情形已在上方重設。
-            let newCostBase = providerCost != nil ? row.cost : base.cost
+            let newCostBase = providerCost != nil ? rowCost : base.cost
             context[ctxKey] = Baseline(epoch: base.epoch, input: row.input, output: row.outputFolded,
                                        cacheRead: row.cacheRead, cacheWrite: row.cacheWrite,
                                        cost: newCostBase).serialized
@@ -275,10 +278,12 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
             // 一份下一輪必 reject 的 authority,且 re-baseline 會反覆重製同一 poison。
             guard !row.id.isEmpty else { parseErrors += 1; excludedRows += 1; continue }
             guard let tc = row.timeCreatedMs else { parseErrors += 1; excludedRows += 1; continue }
+            // 成本無效的列同樣無法納入 census(同 X4):既有 anchor 不動,boundary 不推進。
+            guard let rowCost = row.cost else { parseErrors += 1; excludedRows += 1; continue }
             let ik = IncarnationKey(sessionId: row.id, timeCreatedMs: tc)
             let current = AnchorCounters(input: row.input, output: row.outputFolded,
                                          cacheRead: row.cacheRead, cacheWrite: row.cacheWrite,
-                                         cost: row.cost)
+                                         cost: rowCost)
 
             if establishAll {
                 // 顯式 re-baseline:所有可觀測 incarnation 一律 zero-delta 重錨。
@@ -312,7 +317,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
                     // 首窗全零時 growth() 回 nil,此處仍必須立 zero-delta anchor;否則 boundary
                     // 越過其 timeCreated 後,該 incarnation 永久落入 R1(c) 歧義,其後真實用量
                     // 全數被 fail-closed 丟棄(testReproGrokR2F1ZeroFirstWindowIncarnationLosesAnchor)。
-                    proposals[ik] = growth(row: row, from: AnchorCounters(), epoch: 1, incarnation: ik,
+                    proposals[ik] = growth(row: row, cost: rowCost, from: AnchorCounters(), epoch: 1, incarnation: ik,
                                            sourcePath: key, decoder: decoder, parseErrors: &parseErrors)
                         ?? CumulativeProposal(
                             event: nil, target: CumulativeAnchor(epoch: 1, accountedThrough: current))
@@ -346,7 +351,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
                     target: CumulativeAnchor(epoch: bumped, accountedThrough: current))
                 continue
             }
-            if let p = growth(row: row, from: anchor.accountedThrough, epoch: anchor.epoch, incarnation: ik,
+            if let p = growth(row: row, cost: rowCost, from: anchor.accountedThrough, epoch: anchor.epoch, incarnation: ik,
                               sourcePath: key, decoder: decoder, parseErrors: &parseErrors) {
                 proposals[ik] = p
             }
@@ -363,7 +368,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
     }
 
     /// 同 epoch 的正向成長。回傳 nil = 本輪對該 incarnation 無任何狀態變更。
-    private func growth(row: Row, from base: AnchorCounters, epoch: Int, incarnation: IncarnationKey,
+    private func growth(row: Row, cost rowCost: Double, from base: AnchorCounters, epoch: Int, incarnation: IncarnationKey,
                         sourcePath: String,
                         decoder: JSONDecoder, parseErrors: inout Int) -> CumulativeProposal? {
         let dIn = row.input - base.input
@@ -375,8 +380,8 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
         // R5-A:cost 倒退在 census rollback predicate 已被攔截(整體換 epoch)—— 本分支為
         // 防禦性不可達;strict 語義下與 predicate 同一數值 contract(無 epsilon)。
         var costBase = base.cost
-        var costDelta = row.cost - costBase
-        if costDelta < 0 { costBase = row.cost; costDelta = 0 }
+        var costDelta = rowCost - costBase
+        if costDelta < 0 { costBase = rowCost; costDelta = 0 }
 
         guard tokenDelta > 0 else {
             // R6:cost-only 的正向變化自成一筆事件(provider 回報的成本就是該筆的成本),
@@ -387,7 +392,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
             if costDelta.isFinite, costDelta > 0 {
                 let ev = UsageEvent(
                     id: incarnation.eventId(epoch: epoch, previous: base,
-                                            target: { var t = base; t.cost = row.cost; return t }()),
+                                            target: { var t = base; t.cost = rowCost; return t }()),
                     providerId: providerId,
                     projectId: row.directory,
                     projectName: row.directory.map { URL(fileURLWithPath: $0).lastPathComponent },
@@ -398,7 +403,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
                     sourcePath: sourcePath,
                     providerCostUSD: costDelta)
                 var t = base
-                t.cost = row.cost
+                t.cost = rowCost
                 return CumulativeProposal(event: ev,
                                           target: CumulativeAnchor(epoch: epoch, accountedThrough: t))
             }
@@ -427,7 +432,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
         // 帶 token 的事件,否則會與該輪 token 已取得的 registry estimate 重複計價。
         let target = AnchorCounters(input: row.input, output: row.outputFolded,
                                     cacheRead: row.cacheRead, cacheWrite: row.cacheWrite,
-                                    cost: row.cost)
+                                    cost: rowCost)
         let event = UsageEvent(
             id: incarnation.eventId(epoch: epoch, previous: base, target: target),   // R3/X2:綁完整 operation
             providerId: providerId,
@@ -482,20 +487,32 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
             guard rc == SQLITE_ROW else { throw OpenCodeError.readFailed }   // BUSY 等 → 整輪放棄
             guard let idC = sqlite3_column_text(stmt, 0) else { continue }
             // 數值驗證(R2 codex F8):NULL/負值/超界計數器不得矽轉成 0 或負基準
-            //(負 current 會把基準重設成負、之後回到 0 便偽造正差額)。cost 為負或
-            // 非有限 → 以 0 計(歧義 → 未定價),不整輪放棄。時間戳必須為正。
-            for col in Int32(4)...9 where sqlite3_column_type(stmt, col) == SQLITE_NULL {
-                throw OpenCodeError.schemaMismatch
+            //(負 current 會把基準重設成負、之後回到 0 便偽造正差額)。時間戳必須為正。
+            // sqlite 會把 TEXT / BLOB 靜默讀成 0、把小數截斷 → 計數欄只收整數值(整數值的 REAL 亦可)。
+            let counters = (Int32(4)...8).compactMap { col -> Int64? in
+                switch sqlite3_column_type(stmt, col) {
+                case SQLITE_INTEGER: return sqlite3_column_int64(stmt, col)
+                case SQLITE_FLOAT: return Int64(exactly: sqlite3_column_double(stmt, col))
+                default: return nil
+                }
             }
-            let ti = sqlite3_column_int64(stmt, 4), to = sqlite3_column_int64(stmt, 5)
-            let tr = sqlite3_column_int64(stmt, 6), tcr = sqlite3_column_int64(stmt, 7)
-            let tcw = sqlite3_column_int64(stmt, 8), tu = sqlite3_column_int64(stmt, 9)
+            guard counters.count == 5 else { throw OpenCodeError.schemaMismatch }
+            let (ti, to, tr, tcr, tcw) = (counters[0], counters[1], counters[2], counters[3], counters[4])
             let maxSane: Int64 = 1_000_000_000_000_000   // 1e15:溢位不可能、超界即異常
-            for v in [ti, to, tr, tcr, tcw] where v < 0 || v > maxSane {
+            // 摺疊後的 output 也在同一上界內:authority 與基準的讀回端以此驗證,超過就會拒收自己寫出的檔。
+            for v in [ti, to, tr, tcr, tcw] where v < 0 || v > maxSane { throw OpenCodeError.schemaMismatch }
+            let tu = sqlite3_column_int64(stmt, 9)   // NULL 讀成 0 → 同樣拒收
+            guard to + tr <= maxSane, tu > 0,
+                  SourceValue.date(Date(timeIntervalSince1970: TimeInterval(tu) / 1000)) != nil else {
                 throw OpenCodeError.schemaMismatch
             }
-            guard tu > 0, tu <= maxSane else { throw OpenCodeError.schemaMismatch }
-            let rawCost = sqlite3_column_double(stmt, 3)
+            // cost:NULL 維持既有語意(0 = 沒有回報);非數字、負值、非有限 → nil(該列無效),不整輪放棄。
+            let cost: Double?
+            switch sqlite3_column_type(stmt, 3) {
+            case SQLITE_NULL: cost = 0
+            case SQLITE_INTEGER, SQLITE_FLOAT: cost = CheckedDouble(sqlite3_column_double(stmt, 3)).value
+            default: cost = nil
+            }
             // #50 O2-a:time_created 是 incarnation 判別子,非 accounting 資料 —— NULL / 非正 /
             // 超界不整輪放棄(那會連可用的用量一併丟掉),只令該列無法構成 incarnation key。
             let tcRaw = sqlite3_column_int64(stmt, 10)
@@ -505,7 +522,7 @@ public struct OpenCodeAdapter: ProviderAdapter, CumulativeAnchorAdapter {
                 id: String(cString: idC),
                 directory: sqlite3_column_text(stmt, 1).map { String(cString: $0) },
                 modelJSON: sqlite3_column_text(stmt, 2).map { String(cString: $0) },
-                cost: (rawCost.isFinite && rawCost >= 0) ? rawCost : 0,
+                cost: cost,
                 input: Int(ti),
                 outputFolded: Int(to) + Int(tr),
                 cacheRead: Int(tcr),

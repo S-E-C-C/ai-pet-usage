@@ -121,9 +121,15 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                             parseErrors += 1
                             return
                         }
-                        if let event = Self.parseAssistantLine(line, sourcePath: url.path),
-                           seenIDs.insert(event.id).inserted {
-                            events.append(event)
+                        // 只有成功解析的行會佔用訊息 id:計數值不合法的行不佔 id,之後同一則訊息的合法行照樣收下;
+                        // 不合法的行仍計入 parseErrors,所以這次掃描維持不完整。
+                        do {
+                            if let event = try Self.parseAssistantLine(line, sourcePath: url.path),
+                               seenIDs.insert(event.id).inserted {
+                                events.append(event)
+                            }
+                        } catch {
+                            parseErrors += 1   // 計數值不合法(負值、超界):整筆無效,不得變成 0 或部分用量
                         }
                     }
                     newState.files[key] = FileScanMark(offset: newOffset, size: size)
@@ -173,9 +179,9 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
 
             func window(_ key: String, minutes: Int) -> RateLimitWindowReading? {
                 guard let w = limits.obj(key),
-                      let percent = w.double("used_percentage") ?? w.double("used_percent") else { return nil }
-                var resetsAt: Date?
-                if let unix = w.double("resets_at") { resetsAt = Date(timeIntervalSince1970: unix) }
+                      let percent = w.double("used_percentage") ?? w.double("used_percent"),
+                      SourceValue.isValidPercent(percent) else { return nil }   // 負值 / 非有限:沒有可用讀值,不是 0%
+                let resetsAt = w.double("resets_at").flatMap { SourceValue.date(Date(timeIntervalSince1970: $0)) }
                 return RateLimitWindowReading(usedPercent: percent, windowMinutes: minutes, resetsAt: resetsAt)
             }
 
@@ -304,7 +310,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         }
     }
 
-    static func parseAssistantLine(_ line: ClaudeAssistantLine, sourcePath: String) -> UsageEvent? {
+    /// nil = 不計用量的行(非 assistant、無 usage、零用量…);throw = 任一宣告過的計數值不合法。
+    static func parseAssistantLine(_ line: ClaudeAssistantLine, sourcePath: String) throws -> UsageEvent? {
         guard line.type == "assistant",
               let message = line.message,
               let usage = message.usage,
@@ -313,6 +320,10 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
 
         let model = message.model
         if model == "<synthetic>" { return nil }
+
+        let counts = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens,
+                      usage.cache_creation?.ephemeral_5m_input_tokens, usage.cache_creation?.ephemeral_1h_input_tokens]
+        guard counts.allSatisfy(SourceValue.isValidCount) else { throw SourceValue.Invalid() }
 
         let input = usage.input_tokens ?? 0
         let output = usage.output_tokens ?? 0

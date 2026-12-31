@@ -4,7 +4,8 @@ import PetCore
 
 // MARK: - 共用格式化
 
-func tk(_ n: Int) -> String { ReportGenerator.fmtTokens(n) }
+func tk(_ n: CheckedInt) -> String { ReportGenerator.fmtTokens(n) }
+func tk(_ r: CheckedDouble) -> String { ReportGenerator.fmtTokens(r) }
 
 /// 成本顯示規則(review #7):定價缺失時不得看起來像「花費 $0」。
 /// **單一 sink 已移入 UsageCore.ReportGenerator.costDisplay**(§7;M2a 測試可斷言、GUI 與報告共用一份)。
@@ -229,28 +230,28 @@ struct TokenMixBar: View {
     let breakdown: TokenBreakdown
 
     var body: some View {
-        let totalTokens = breakdown.total
-        let total = max(1, totalTokens)
-        let input = Double(breakdown.input) / Double(total)
-        let output = Double(breakdown.output) / Double(total)
-        let cache = Double(breakdown.cacheRead + breakdown.cacheWrite) / Double(total)
+        let parts = mixParts   // nil = 總量無效
+        let totalTokens = parts?.reduce(0, +)
+        let width = (parts ?? []).map { Double($0) / Double(max(1, totalTokens ?? 1)) }
         VStack(alignment: .leading, spacing: 3) {
             GeometryReader { geo in
-                if totalTokens == 0 {
+                if parts == nil {
+                    Capsule().fill(Color.orange.opacity(0.55))   // 無效:沒有比例可畫,也不得畫成零用量
+                } else if totalTokens == 0 {
                     Capsule()
                         .fill(Theme.textDisabled.opacity(0.15))
                         .frame(height: 1)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
                     HStack(spacing: 1) {
-                        if breakdown.input > 0 {
-                            Rectangle().fill(Color.accentColor).frame(width: max(1, geo.size.width * input))
+                        if width[0] > 0 {
+                            Rectangle().fill(Color.accentColor).frame(width: max(1, geo.size.width * width[0]))
                         }
-                        if breakdown.output > 0 {
-                            Rectangle().fill(Color.teal).frame(width: max(1, geo.size.width * output))
+                        if width[1] > 0 {
+                            Rectangle().fill(Color.teal).frame(width: max(1, geo.size.width * width[1]))
                         }
-                        if breakdown.cacheRead + breakdown.cacheWrite > 0 {
-                            Rectangle().fill(Theme.textDisabled).frame(width: max(1, geo.size.width * cache))
+                        if width[2] > 0 {
+                            Rectangle().fill(Theme.textDisabled).frame(width: max(1, geo.size.width * width[2]))
                         }
                     }
                     .clipShape(Capsule())
@@ -267,9 +268,8 @@ struct TokenMixBar: View {
     /// 「配不到 1」:[1, 1, 199] 配額為 [1, 0, 99],兩個同值段若一個顯 1%、一個顯 <1%
     /// 會自相矛盾(xcheck r1)—— 實際占比判準下兩者一致顯示 "<1%"。
     private var mixLabel: String {
-        let cacheTokens = breakdown.cacheRead + breakdown.cacheWrite
-        let totalD = Double(max(1, breakdown.total))
-        let parts = [breakdown.input, breakdown.output, cacheTokens]
+        guard let parts = mixParts else { return "in — · out — · cache —" }
+        let totalD = Double(max(1, parts.reduce(0, +)))
         // 平手一致化:同值段不得一個 "1%" 一個 "<1%"(xcheck r2)。
         let shares = ReportGenerator.tieNormalizedShares(
             parts: parts, shares: ReportGenerator.integerPercentShares(parts))
@@ -278,7 +278,13 @@ struct TokenMixBar: View {
             if share == 0 || Double(part) / totalD < 0.005 { return "<1%" }
             return "\(share)%"
         }
-        return "in \(label(breakdown.input, shares[0])) · out \(label(breakdown.output, shares[1])) · cache \(label(cacheTokens, shares[2]))"
+        return "in \(label(parts[0], shares[0])) · out \(label(parts[1], shares[1])) · cache \(label(parts[2], shares[2]))"
+    }
+
+    /// [input, output, cache];總量無效(任一類別無效或加總溢位)→ nil。總量有效時各部分與其和都不會溢位。
+    private var mixParts: [Int]? {
+        guard breakdown.total.isValid else { return nil }
+        return [breakdown.input, breakdown.output, breakdown.cacheRead + breakdown.cacheWrite].compactMap(\.value)
     }
 }
 
@@ -379,8 +385,9 @@ struct HourlyChart: View {
     @State private var cursor: CGPoint = .zero
 
     private var slots: [Int] { Array(0...Calendar.current.component(.hour, from: Date())) }
-    private var maxTokens: Int { max(1, buckets.map(\.tokens).max() ?? 1) }
-    private var niceMax: Int { Int(niceCeiling(Double(maxTokens))) }
+    private var maxTokens: Int { max(1, buckets.compactMap(\.tokens.value).max() ?? 1) }
+    /// 保持 Double:接近 Int.max 的用量取整刻度後會超出 Int 範圍。
+    private var niceMax: Double { niceCeiling(Double(maxTokens)) }
 
     /// 依面板寬度選出要標 X 軸的小時索引:slot 寬決定 clock-friendly 步距(1/2/3/4/6/12/24);
     /// 首格與當前(末)小時必標;移除與末格過近的倒數第二標(當前小時優先)。bar 少時 slotW
@@ -409,9 +416,9 @@ struct HourlyChart: View {
         HStack(alignment: .top, spacing: 6) {
             // Y 軸刻度(R4:動態寬,與 Trends 日圖一致)
             VStack(alignment: .trailing) {
-                Text(tk(niceMax)).fixedSize()
+                Text(tk(CheckedDouble(niceMax))).fixedSize()
                 Spacer()
-                Text(tk(niceMax / 2)).fixedSize()
+                Text(tk(CheckedDouble(niceMax / 2))).fixedSize()
                 Spacer()
                 Text("0")
             }
@@ -441,13 +448,15 @@ struct HourlyChart: View {
                             let tokens = bucket(hour)?.tokens ?? 0
                             VStack(spacing: 2) {
                                 // 零用量 → 1pt 淡基線,不得看起來有量(review 低項)
+                                // 無效用量 → 橘色固定小高度(與 Trends「有活動、成本未知」同一表示),不得畫成無用量。
                                 RoundedRectangle(cornerRadius: 2)
                                     .fill(hoveredHour == hour ? Color.accentColor
+                                          : !tokens.isValid ? Color.orange.opacity(0.55)
                                           : tokens > 0 ? Color.accentColor.opacity(0.75)
                                           : Theme.textDisabled.opacity(0.15))
-                                    .frame(height: tokens > 0
-                                           ? max(2, barArea * CGFloat(tokens) / CGFloat(niceMax))
-                                           : 1)
+                                    .frame(height: tokens.value.map {
+                                        $0 > 0 ? max(2, barArea * CGFloat($0) / CGFloat(niceMax)) : 1
+                                    } ?? 6)
                                 // X 軸標籤:自適應步距(見 axisLabelIndices);%02d 對齊 tooltip 的 %02d:00。
                                 Text(labeled.contains(i) ? String(format: "%02d", hour) : " ")
                                     .font(Theme.FontScale.micro)
@@ -537,7 +546,7 @@ struct TodayView: View {
                         TokenMixBar(breakdown: dash.todayTotals)
                     }
                     StatTile(title: "Estimated cost", value: cost.value, caption: cost.caption)
-                    StatTile(title: "Burn rate", value: "\(tk(Int(dash.burnRateTokensPerHour)))/h",
+                    StatTile(title: "Burn rate", value: "\(tk(dash.burnRateTokensPerHour))/h",
                              caption: burnCaption(dash))
                     if model.settings.appMode == .full {
                         StatTile(title: "Pet",
@@ -612,7 +621,7 @@ struct TodayView: View {
 
     private func burnCaption(_ dash: DashboardState) -> String {
         if dash.burnCostPerHour >= 0.005 {
-            return "≈ \(ReportGenerator.fmtUSD(dash.burnCostPerHour))/h"
+            return "≈ \(ReportGenerator.fmtUSD(checked: dash.burnCostPerHour))/h"
         }
         return dash.todayCost.unknownModelTokens > 0 ? "cost rate unavailable" : "≈ $0.00/h"
     }
@@ -668,14 +677,15 @@ struct OnboardingCard: View {
 /// 的和會超過 100%(xcheck r1 twin);背景條仍用連續的 raw 佔比。
 struct ProjectShareRow: View {
     let project: ProjectSummary
-    let sharePercent: Int
+    let sharePercent: CheckedInt
 
     var body: some View {
         HStack {
             Text(project.projectName).lineLimit(1).foregroundStyle(Theme.textPrimary)
             Spacer()
             Text(tk(project.tokens.total)).monospacedDigit().foregroundStyle(Theme.textSecondary)
-            Text(project.tokens.total > 0 && sharePercent == 0 ? "<1%" : "\(sharePercent)%")
+            Text(project.tokens.total > 0 && sharePercent == 0 ? "<1%"
+                 : sharePercent.value.map { "\($0)%" } ?? "—")
                 .monospacedDigit()
                 .frame(width: 42, alignment: .trailing)
                 .foregroundStyle(Theme.textMuted)
@@ -685,10 +695,10 @@ struct ProjectShareRow: View {
         .padding(.horizontal, 6)
         .background(alignment: .leading) {
             GeometryReader { geo in
-                if project.shareOfPeriod > 0 {
+                if let share = project.shareOfPeriod, share > 0 {
                     RoundedRectangle(cornerRadius: 4)
                         .fill(Theme.accentSubtle)
-                        .frame(width: max(3, geo.size.width * project.shareOfPeriod))
+                        .frame(width: max(3, geo.size.width * share))
                 }
             }
         }
@@ -723,7 +733,7 @@ struct AgentCard: View {
             .help("\(brand.displayName) — shown as \(brand.code) in the menu bar and pet gauges")
 
             // 2. 本機用量:today 大數字 + in/out/cache(domain 由共用 caption 標示)
-            metric("today", tk((snapshot.tokenInput ?? 0) + (snapshot.tokenOutput ?? 0) + (snapshot.tokenCache ?? 0)))
+            metric("today", tk(todayTokens))
             Text("in \(tk(snapshot.tokenInput ?? 0)) · out \(tk(snapshot.tokenOutput ?? 0)) · cache \(tk(snapshot.tokenCache ?? 0))")
                 .font(Theme.FontScale.secondaryInfo)
                 .foregroundStyle(Theme.textSecondary)
@@ -818,6 +828,10 @@ struct AgentCard: View {
         return (line == "—" || line.isEmpty) ? nil : line
     }
 
+    private var todayTokens: CheckedInt {
+        [snapshot.tokenInput, snapshot.tokenOutput, snapshot.tokenCache].reduce(0) { $0 + ($1 ?? 0) }
+    }
+
     private func metric(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title).font(.caption2).foregroundStyle(Theme.textMuted)
@@ -909,7 +923,7 @@ struct LimitRow: View {
                 }
             }
             HStack(spacing: 16) {
-                Label("\(tk(Int(limit.burnRateTokensPerHour)))/h burn", systemImage: "flame")
+                Label("\(tk(limit.burnRateTokensPerHour))/h burn", systemImage: "flame")
                 if let projected = limit.projectedExhaustionAt {
                     Label("limit in ~\(countdown(to: projected))", systemImage: "hourglass")
                         .foregroundStyle(projected.timeIntervalSinceNow < 5400 ? .orange : Theme.textSecondary)
@@ -1209,7 +1223,7 @@ struct ProjectTable: View {
         .padding(.vertical, 7)
     }
 
-    private func row(_ p: ProjectSummary, shareMille: Int, selected: Bool) -> some View {
+    private func row(_ p: ProjectSummary, shareMille: CheckedInt, selected: Bool) -> some View {
         HStack(spacing: 8) {
             // 隱私:不在 tooltip 露出完整本機路徑(與報告的 redact 姿態一致)
             Text(p.projectName).lineLimit(1)
@@ -1357,11 +1371,14 @@ struct ProjectModelInspector: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
-    private func row(_ m: ModelUsageSummary, shareMille: Int) -> some View {
+    private func row(_ m: ModelUsageSummary, shareMille: CheckedInt) -> some View {
         // 模型名走封閉 modelLabel(路徑形 → basename;.unattributed → "unattributed";"" → "empty model id")。
         let label = PrivacyRedaction.modelLabel(attribution: m.attribution)
         let brand = ProviderBrands.brand(for: m.providerId)
         let cost = costDisplay(m.cost)
+        // 維持 LocalizedStringKey 的整數插值(數字依地區格式化,與先前相同);無效時才改用字樣。
+        let spoken: LocalizedStringKey = m.tokens.total.value.map { "\(brand.displayName) \(label): \($0) tokens, \(cost.value)" }
+            ?? "\(brand.displayName) \(label): \(CheckedInt.invalidLabel) tokens, \(cost.value)"
         return HStack(spacing: 8) {
             // 可見 Provider 欄(r4-B):跨 provider 平面清單中,同模型/未歸屬列以此區辨,非只在排序鍵/VoiceOver。
             Text(brand.shortName).lineLimit(1).foregroundStyle(Theme.textSecondary)
@@ -1382,7 +1399,7 @@ struct ProjectModelInspector: View {
         .padding(.horizontal, 12).padding(.vertical, 5)
         .accessibilityElement(children: .combine)
         // VoiceOver(§9.3):「<provider> <model>: <total> tokens, <cost>」
-        .accessibilityLabel("\(brand.displayName) \(label): \(m.tokens.total) tokens, \(cost.value)")
+        .accessibilityLabel(spoken)
     }
 }
 
@@ -1425,8 +1442,8 @@ struct ModelsTable: View {
 
     /// 每列的 within-provider share(‰),索引對齊 `models`。providers 由建構器保證連續 → 線性一次分組即可;
     /// 每組以 `rowShares`(與 Projects hover / 報表同一分配器)配額,和恆 ≤ 1000。
-    private var providerShareMille: [Int] {
-        var out: [Int] = []
+    private var providerShareMille: [CheckedInt] {
+        var out: [CheckedInt] = []
         out.reserveCapacity(models.count)
         var i = 0
         while i < models.count {
@@ -1484,7 +1501,7 @@ struct ModelsTable: View {
         .padding(.vertical, 7)
     }
 
-    private func row(_ m: ModelUsageSummary, shareMille: Int) -> some View {
+    private func row(_ m: ModelUsageSummary, shareMille: CheckedInt) -> some View {
         // 模型名走封閉 modelLabel(路徑形 → basename;.unattributed → "unattributed";"" → "empty model id")。
         let label = PrivacyRedaction.modelLabel(attribution: m.attribution)
         let brand = ProviderBrands.brand(for: m.providerId)

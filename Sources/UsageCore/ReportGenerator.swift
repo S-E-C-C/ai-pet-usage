@@ -11,9 +11,9 @@ public struct ReportData: Sendable {
     public var limitStates: [ProviderLimitState]
     public var projects: [ProjectSummary]
     public var models: [ModelUsageSummary]
-    public var buckets: [(String, Int)]
+    public var buckets: [(String, CheckedInt)]
     public var pricingRows: [ModelPrice]
-    public var unknownModels: [(String, Int)]
+    public var unknownModels: [(String, CheckedInt)]
     public var dataQuality: [String]
     public var petSummary: String?
     public var streak: UsageStreak
@@ -22,7 +22,7 @@ public struct ReportData: Sendable {
     public init(title: String, period: DateInterval, generatedAt: Date, timezoneName: String,
                 totals: TokenBreakdown, cost: CostResult, byProvider: [ProviderDaySummary],
                 limitStates: [ProviderLimitState], projects: [ProjectSummary], models: [ModelUsageSummary],
-                buckets: [(String, Int)], pricingRows: [ModelPrice], unknownModels: [(String, Int)],
+                buckets: [(String, CheckedInt)], pricingRows: [ModelPrice], unknownModels: [(String, CheckedInt)],
                 dataQuality: [String], petSummary: String?,
                 streak: UsageStreak = UsageStreak(current: 0, longest: 0),
                 dailyHeat: [DayBucket] = []) {
@@ -126,14 +126,18 @@ public enum ReportGenerator {
 
         // 時間軸
         html += "<section><h2>Timeline</h2>"
-        let maxTokens = max(1, data.buckets.map(\.1).max() ?? 1)
+        let maxTokens = max(1, data.buckets.compactMap(\.1.value).max() ?? 1)
         if data.buckets.isEmpty {
             html += "<p class=\"note\">No activity in this period.</p>"
         } else {
             html += "<table class=\"chart\"><tbody>"
             for (label, tokens) in data.buckets {
-                let width = max(1, Int(Double(tokens) / Double(maxTokens) * 100))
-                html += "<tr><td class=\"lbl\">\(esc(label))</td><td class=\"barcell\"><div class=\"bar\" style=\"width:\(width)%\"></div></td><td class=\"val\">\(fmtTokens(tokens))</td></tr>"
+                // 無效用量不畫長條(零用量仍是既有的 1% 長條),右欄印出無效字樣。
+                let bar = tokens.value.map { n -> String in
+                    let width = max(1, Int(Double(n) / Double(maxTokens) * 100))
+                    return "<div class=\"bar\" style=\"width:\(width)%\"></div>"
+                } ?? ""
+                html += "<tr><td class=\"lbl\">\(esc(label))</td><td class=\"barcell\">\(bar)</td><td class=\"val\">\(fmtTokens(tokens))</td></tr>"
             }
             html += "</tbody></table>"
         }
@@ -255,9 +259,18 @@ public enum ReportGenerator {
     /// token 精簡格式,全 app 單一出處(Trends 的 tokenLabel 亦轉呼叫此處)。
     /// 進位溢位防護(codex R4):999,999,999/1e6 四捨五入成 "1,000.00M" —
     /// 係數格式化後若進位到 ≥1000,自動升一級單位("1.00B"),永不出現 1,000.xx 係數。
-    public static func fmtTokens(_ n: Int) -> String {
-        let d = Double(n)
-        guard abs(d) >= 1_000 else { return "\(n)" }
+    public static func fmtTokens(_ n: Int) -> String { fmtTokens(whole: Double(n)) }
+
+    /// 受檢 token 數:無效 → 無效字樣,絕不印成 0。
+    public static func fmtTokens(_ n: CheckedInt) -> String { n.value.map { fmtTokens($0) } ?? n.description }
+
+    /// 速率與座標軸刻度(實數):截去小數後同一格式;不經 Int 轉換(接近 Int.max 的值會 trap)。
+    public static func fmtTokens(_ r: CheckedDouble) -> String {
+        r.value.map { fmtTokens(whole: $0.rounded(.towardZero)) } ?? r.description
+    }
+
+    private static func fmtTokens(whole d: Double) -> String {
+        guard abs(d) >= 1_000 else { return "\(Int(d))" }
         let units: [(divisor: Double, suffix: String, decimals: Int)] = [
             (1e3, "k", 1), (1e6, "M", 2), (1e9, "B", 2), (1e12, "T", 2),
         ]
@@ -295,8 +308,14 @@ public enum ReportGenerator {
         "$" + grouped(value, decimals: decimals)
     }
 
+    /// 受檢金額:無效 → 無效字樣,絕不印成 $0.00。
+    public static func fmtUSD(checked value: CheckedDouble, decimals: Int = 2) -> String {
+        value.value.map { fmtUSD($0, decimals: decimals) } ?? value.description
+    }
+
     static func fmtCost(_ c: CostResult) -> String {
-        var s = fmtUSD(c.knownUSD)
+        var s = fmtUSD(checked: c.knownUSD)
+        guard c.knownUSD.isValid else { return s }
         if c.unknownModelTokens > 0 { s += "+ (partial)" }
         else if c.isEstimated { s += " (est.)" }
         return s
@@ -307,22 +326,26 @@ public enum ReportGenerator {
     /// - 部分未計價 → "$X.XX+",caption 說明 +(含 opencode-reported 出處)
     /// - provider 回報成本 → 標示出處(不得籠統寫「cache rates estimated」)
     /// GUI 的 `costDisplay` 委派至此;M2a 測試直接斷言此處字串(`M-ZERO-PRICE` 的目標)。
+    /// - 金額無效(負價、非有限、溢位)→ 無效字樣,不得落到任何金額分支
     public static func costDisplay(_ c: CostResult) -> (value: String, caption: String?) {
-        if c.unknownModelTokens > 0 && c.knownUSD < 0.005 {
+        guard let known = c.knownUSD.value, let reported = c.providerReportedUSD.value else {
+            return (CheckedInt.invalidLabel, "recorded cost or price is not a valid amount")
+        }
+        if c.unknownModelTokens > 0 && known < 0.005 {
             return ("Pricing unavailable", "\(fmtTokens(c.unknownModelTokens)) tokens unpriced")
         }
         if c.unknownModelTokens > 0 {
-            let provenance = c.providerReportedUSD > 0 ? "; incl. opencode-reported (est.)" : ""
-            return (fmtUSD(c.knownUSD) + "+",
+            let provenance = reported > 0 ? "; incl. opencode-reported (est.)" : ""
+            return (fmtUSD(known) + "+",
                     "+ means \(fmtTokens(c.unknownModelTokens)) tokens are unpriced\(provenance)")
         }
-        if c.providerReportedUSD > 0 {
-            let all = abs(c.providerReportedUSD - c.knownUSD) < 0.005
-            return (fmtUSD(c.knownUSD),
+        if reported > 0 {
+            let all = abs(reported - known) < 0.005
+            return (fmtUSD(known),
                     all ? "opencode-reported (models.dev rates, est.)"
-                        : "incl. \(fmtUSD(c.providerReportedUSD)) opencode-reported (est.)")
+                        : "incl. \(fmtUSD(reported)) opencode-reported (est.)")
         }
-        return (fmtUSD(c.knownUSD), c.isEstimated ? "cache rates estimated" : nil)
+        return (fmtUSD(known), c.isEstimated ? "cache rates estimated" : nil)
     }
 
     static func money(_ v: Double) -> String { fmtUSD(v, decimals: 3) }
@@ -377,6 +400,13 @@ public enum ReportGenerator {
         return tieNormalizedShares(parts: rows, shares: shown)
     }
 
+    /// 受檢版本:任一列或期間全量無效 → 整組份額都沒有意義,全部回無效(顯示「—」)。
+    public static func rowShares(rows: [CheckedInt], periodTotal: CheckedInt, scale: Int) -> [CheckedInt] {
+        let counts = rows.compactMap(\.value)
+        guard let total = periodTotal.value, counts.count == rows.count else { return rows.map { _ in .invalid } }
+        return rowShares(rows: counts, periodTotal: total, scale: scale).map { CheckedInt($0) }
+    }
+
     /// 平手一致化:largest-remainder 的 index 決勝必然給「相同 part 值」不同配額
     /// ([6,6,988] → [1,0,99]),label 直接用配額會讓同值段一個 "1%" 一個 "<1%"
     /// (xcheck r2 三鏡)。把同值 part 的 share 齊到組內最小 —— 同值同標、決定性、
@@ -394,6 +424,10 @@ public enum ReportGenerator {
     public static func milleLabel(_ mille: Int, nonZero: Bool) -> String {
         if nonZero && mille == 0 { return "<0.1%" }
         return "\(mille / 10).\(mille % 10)%"
+    }
+
+    public static func milleLabel(_ mille: CheckedInt, nonZero: Bool) -> String {
+        mille.value.map { milleLabel($0, nonZero: nonZero) } ?? "—"
     }
 
     private static let css = """
@@ -453,7 +487,7 @@ public enum ReportGenerator {
             return html + "</section>"
         }
         let byDay = Dictionary(data.dailyHeat.map { ($0.day, $0.tokens) }, uniquingKeysWith: +)
-        let maxV = data.dailyHeat.map(\.tokens).max() ?? 0
+        let maxV = data.dailyHeat.compactMap(\.tokens.value).max() ?? 0
         // period 為半開區間 [start, end);end 若正好落在午夜(排他邊界)需退一天,
         // 否則熱圖會多出一個範圍外的空格。取 end 前一瞬的當日即最後一個可能有事件的日。
         let lastDay = cal.startOfDay(for: data.period.end.addingTimeInterval(-1))
@@ -477,7 +511,8 @@ public enum ReportGenerator {
         return html
     }
 
-    private static func heatLevel(_ tokens: Int, maxV: Int) -> Int {
+    private static func heatLevel(_ count: CheckedInt, maxV: Int) -> Int {
+        guard let tokens = count.value else { return 1 }   // 無效 = 有活動、數量不明;title 印出無效字樣
         guard tokens > 0, maxV > 0 else { return 0 }
         let ratio = Double(tokens) / Double(maxV)
         if ratio > 0.66 { return 4 }

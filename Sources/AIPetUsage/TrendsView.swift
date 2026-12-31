@@ -79,9 +79,10 @@ struct TrendsView: View {
     private func dayCountLabel(_ n: Int) -> String { "\(n) day\(n == 1 ? "" : "s")" }
 
     private func weekDeltaCaption(_ t: TrendsData) -> String? {
-        guard t.lastWeekTokens > 0 else { return t.thisWeekTokens > 0 ? "new activity" : nil }
-        let delta = Double(t.thisWeekTokens - t.lastWeekTokens) / Double(t.lastWeekTokens) * 100
-        let rounded = Int(delta.rounded())
+        guard let this = t.thisWeekTokens.value, let last = t.lastWeekTokens.value else { return nil }   // 無效 → 不比較
+        guard last > 0 else { return this > 0 ? "new activity" : nil }
+        let delta = Double(this - last) / Double(last) * 100
+        guard let rounded = Int(exactly: delta.rounded()) else { return nil }
         if rounded == 0 { return "≈ same as last week" }
         return "\(rounded > 0 ? "▲" : "▼") \(abs(rounded))% vs last week"
     }
@@ -90,12 +91,12 @@ struct TrendsView: View {
 enum TrendMetric { case tokens, cost }
 
 /// token 精簡格式 — 統一走 ReportGenerator.fmtTokens(R4:單一方言 + 千分位)。
-func tokenLabel(_ n: Int) -> String { ReportGenerator.fmtTokens(n) }
+func tokenLabel(_ n: CheckedInt) -> String { ReportGenerator.fmtTokens(n) }
 
 /// 成本精簡格式($3.40 / $1,234.56+);「+」表示當範圍含未定價 model 的用量(不讓缺定價看起來像零花費)。
 func costLabel(_ c: CostResult) -> String {
-    var s = ReportGenerator.fmtUSD(c.knownUSD)
-    if c.unknownModelTokens > 0 { s += "+" }
+    var s = ReportGenerator.fmtUSD(checked: c.knownUSD)
+    if c.knownUSD.isValid, c.unknownModelTokens > 0 { s += "+" }
     return s
 }
 
@@ -106,7 +107,7 @@ private let trendDayFormatter: DateFormatter = {
 /// 單日 hover tooltip:日期 + tokens + est. cost + top project + top model。
 func dayTooltip(day: Date, bucket: DayBucket?) -> String {
     let dateStr = trendDayFormatter.string(from: day)
-    guard let b = bucket, b.tokens > 0 else { return "\(dateStr) · no usage" }
+    guard let b = bucket, b.tokens > 0 || !b.cost.isValid else { return "\(dateStr) · no usage" }
     var lines = [dateStr, "\(tokenLabel(b.tokens)) tokens · \(costLabel(b.cost)) est."]
     if let p = b.topProject { lines.append("top project: \(p)") }
     if let m = b.topModel { lines.append("top model: \(m)") }
@@ -131,7 +132,7 @@ struct DailyBarChart: View {
     var body: some View {
         let byDay = Dictionary(daily.map { ($0.day, $0) }, uniquingKeysWith: { a, _ in a })
         let days = TrendCalendar.days(from: startDay, to: endDay, calendar: calendar)
-        let rawMax = days.map { value(byDay[$0]) }.max() ?? 0
+        let rawMax = days.compactMap { value(byDay[$0]) }.max() ?? 0
         let niceMax = niceCeiling(max(rawMax, 0.0001))
         HStack(alignment: .top, spacing: 6) {
             // Y 軸刻度(與 HourlyChart 同款;cost 模式以 $ 呈現)。
@@ -168,11 +169,11 @@ struct DailyBarChart: View {
                     HStack(alignment: .bottom, spacing: gap) {
                         ForEach(Array(days.enumerated()), id: \.element) { i, day in
                             let b = byDay[day]
-                            let hasUsage = (b?.tokens ?? 0) > 0
+                            let hasUsage = (b?.tokens ?? 0) > 0 || b?.cost.isValid == false
                             let v = value(b)
                             // 成本模式下「有用量但已知成本為 0」(整日未定價)不可畫成無用量的
-                            // 灰條;以橘色固定小高度條表示「有活動、成本未知」。
-                            let unpricedOnly = metric == .cost && hasUsage && v <= 0
+                            // 灰條;以橘色固定小高度條表示「有活動、成本未知」。數值無效(v == nil)同樣處理。
+                            let unpricedOnly = hasUsage && (v.map { metric == .cost && $0 <= 0 } ?? true)
                             VStack(spacing: 2) {
                                 RoundedRectangle(cornerRadius: 1)
                                     .fill(!hasUsage ? Color.secondary.opacity(0.12)
@@ -182,7 +183,7 @@ struct DailyBarChart: View {
                                     .frame(width: barW,
                                            height: !hasUsage ? 1
                                                : unpricedOnly ? 6
-                                               : max(2, barArea * CGFloat(v / niceMax)))
+                                               : max(2, barArea * CGFloat((v ?? 0) / niceMax)))
                                 Text(i % stride == 0 ? Self.axisDayFormatter.string(from: day) : " ")
                                     .font(Theme.FontScale.micro)
                                     .foregroundStyle(Theme.textMuted)
@@ -221,14 +222,15 @@ struct DailyBarChart: View {
         }
     }
 
-    private func value(_ b: DayBucket?) -> Double {
+    /// 無用量的日子 → 0;有紀錄但數值無效 → nil。
+    private func value(_ b: DayBucket?) -> Double? {
         guard let b else { return 0 }
-        return metric == .tokens ? Double(b.tokens) : b.cost.knownUSD
+        return metric == .tokens ? b.tokens.value.map(Double.init) : b.cost.knownUSD.value
     }
 
     private func axisLabel(_ v: Double) -> String {
         // 軸標:金額 ≥$100 去小數(避免 "$1,000.00" 過寬),小額保留兩位。
-        metric == .tokens ? tokenLabel(Int(v)) : ReportGenerator.fmtUSD(v, decimals: v >= 100 ? 0 : 2)
+        metric == .tokens ? ReportGenerator.fmtTokens(CheckedDouble(v)) : ReportGenerator.fmtUSD(v, decimals: v >= 100 ? 0 : 2)
     }
 }
 
@@ -247,7 +249,7 @@ struct UsageHeatmap: View {
 
     var body: some View {
         let byDay = Dictionary(daily.map { ($0.day, $0) }, uniquingKeysWith: { a, _ in a })
-        let maxV = daily.map(\.tokens).max() ?? 0
+        let maxV = daily.compactMap(\.tokens.value).max() ?? 0
         let weeks = weekColumns()
         // R4(使用者反悔 R3 右卡「不直覺」):回到**游標跟隨、恆在指標右側**。
         // R3 失敗根因 = tooltip 被夾在 ~75pt 寬的格網容器 → 這次 tooltip 渲染在
@@ -349,7 +351,8 @@ struct UsageHeatmap: View {
         }
     }
 
-    private func heatLevel(_ tokens: Int, maxV: Int) -> Int {
+    private func heatLevel(_ count: CheckedInt, maxV: Int) -> Int {
+        guard let tokens = count.value else { return 1 }   // 無效 = 有活動、數量不明(tooltip 印出無效字樣)
         guard tokens > 0, maxV > 0 else { return 0 }
         let ratio = Double(tokens) / Double(maxV)
         if ratio > 0.66 { return 4 }

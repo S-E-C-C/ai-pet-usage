@@ -145,7 +145,7 @@ final class ModelBreakdownM2aTests: XCTestCase {
             .filter { $0.providerId == "codex" }.reduce(CostResult.zero) { $0 + $1.cost }
         XCTAssertGreaterThan(groupCost.knownUSD, 0.0)
         XCTAssertGreaterThan(groupCost.unknownModelTokens, 0)
-        XCTAssertEqual(ReportGenerator.costDisplay(groupCost).value, ReportGenerator.fmtUSD(groupCost.knownUSD) + "+")
+        XCTAssertEqual(ReportGenerator.costDisplay(groupCost).value, ReportGenerator.fmtUSD(checked: groupCost.knownUSD) + "+")
         // all-unpriced grok-code group → "Pricing unavailable" (never $0).
         let grokLedger = UsageLedger(fileURL: nil)
         _ = grokLedger.append([UsageEvent(id: "g", providerId: "grok-code", modelId: "grok-code-fast",

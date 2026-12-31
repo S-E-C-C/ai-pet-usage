@@ -34,7 +34,7 @@ public final class FeedingEngine {
 
     /// 每次刷新呼叫:衰減飢餓、日界輪替、依 token 活動累積 XP。
     /// 日界輪替時,若前一日從未進入 warning/exhausted 則發放健康日加成。
-    public func tick(now: Date = Date(), activeMinutesToday: Double, tokensToday: Int) {
+    public func tick(now: Date = Date(), activeMinutesToday: Double, tokensToday: CheckedInt) {
         // 日界輪替
         let todayKey = PetStateData.dayKey(for: now)
         if todayKey != state.dayKey {
@@ -56,8 +56,8 @@ public final class FeedingEngine {
             state.lastDecayAt = now
         }
 
-        // token XP(封頂)
-        let target = min(Self.dailyTokenXPCap, Double(tokensToday) / 1000)
+        // token XP(封頂);用量無效時本輪不計(既有 XP 不動)
+        let target = tokensToday.value.map { min(Self.dailyTokenXPCap, Double($0) / 1000) } ?? state.xpFromTokensToday
         if target > state.xpFromTokensToday {
             state.xp += target - state.xpFromTokensToday
             state.xpFromTokensToday = target

@@ -172,9 +172,16 @@ public struct PricingRegistry: Sendable {
         // → 該事件的成本就是它,token 不再走 registry 計價(不得雙重計費);
         // 一律標 estimated(models.dev 費率是估算,非發票),並記入 providerReportedUSD
         // 供 UI/報告標示出處。registry 對此事件的 unknown-model 判定同時解除。
-        if let reported = event.providerCostUSD, reported.isFinite, reported > 0 {
-            return CostResult(knownUSD: reported, unknownModelTokens: 0, isEstimated: true,
-                              providerReportedUSD: reported)
+        if let reported = event.providerCostUSD {
+            if reported.isFinite, reported > 0 {
+                return CostResult(knownUSD: CheckedDouble(reported), unknownModelTokens: 0, isEstimated: true,
+                                  providerReportedUSD: CheckedDouble(reported))
+            }
+            // 無效的回報值(負 / 非有限)照既有政策改走 registry;但 cost-only 事件沒有 token 可計價,
+            // 走 registry 只會得到看似合法的 $0 → 標為無效。
+            if reported != 0, event.tokens.total == 0 {
+                return CostResult(knownUSD: .invalid, unknownModelTokens: 0, isEstimated: true, providerReportedUSD: .invalid)
+            }
         }
         guard let price = price(providerId: event.providerId, modelId: event.modelId) else {
             return CostResult(knownUSD: 0, unknownModelTokens: event.tokens.total, isEstimated: true)
@@ -207,24 +214,38 @@ public struct PricingRegistry: Sendable {
             cacheWrite1hRate = price.cacheWrite1hPerMillion
         }
         let t = event.tokens
-        var usd = Double(t.input) / 1e6 * inputRate
-        usd += Double(t.output) / 1e6 * outputRate
+        var usd = Self.charge(t.input, perMillion: inputRate)
+        usd += Self.charge(t.output, perMillion: outputRate)
         if t.cacheRead > 0 {
-            if let p = cacheReadRate { usd += Double(t.cacheRead) / 1e6 * p }
-            else { estimated = true }
+            if let p = cacheReadRate { usd += Self.charge(t.cacheRead, perMillion: p) }
+            else { Self.markUnpriced(t.cacheRead, usd: &usd, estimated: &estimated) }
         }
         if t.cacheWrite5m > 0 {
-            if let p = cacheWrite5mRate { usd += Double(t.cacheWrite5m) / 1e6 * p }
-            else { estimated = true }
+            if let p = cacheWrite5mRate { usd += Self.charge(t.cacheWrite5m, perMillion: p) }
+            else { Self.markUnpriced(t.cacheWrite5m, usd: &usd, estimated: &estimated) }
         }
         if t.cacheWrite1h > 0 {
-            if let p = cacheWrite1hRate { usd += Double(t.cacheWrite1h) / 1e6 * p }
-            else { estimated = true }
+            if let p = cacheWrite1hRate { usd += Self.charge(t.cacheWrite1h, perMillion: p) }
+            else { Self.markUnpriced(t.cacheWrite1h, usd: &usd, estimated: &estimated) }
         }
         // TTL 未知的快取寫入無從逐類計價 → 該部分未入帳,結果標 estimated(下界;
         // R2 codex F11:不得呈現成「免費」的精確值)。
-        if t.cacheWriteUnknown > 0 { estimated = true }
+        if t.cacheWriteUnknown > 0 { Self.markUnpriced(t.cacheWriteUnknown, usd: &usd, estimated: &estimated) }
         return CostResult(knownUSD: usd, unknownModelTokens: 0, isEstimated: estimated)
+    }
+
+    /// 沒有費率可計的 token 類別:合法的數量照舊只讓結果成為估計(下界);數量無效則金額無效 ——
+    /// 不得因為這一類沒有費率、沒被計價,就讓無效的數量消失在一個看似合法的金額裡。
+    private static func markUnpriced(_ tokens: CheckedInt, usd: inout CheckedDouble, estimated: inout Bool) {
+        estimated = true
+        if !tokens.isValid { usd = .invalid }
+    }
+
+    /// 單一 token 類別的費用。token 數無效、或費率為負 / 非有限(手改的覆寫檔可能如此)→ 無效金額;
+    /// 即使 token 數為 0 也檢查費率,壞掉的價目列不得因此看起來正常。
+    private static func charge(_ tokens: CheckedInt, perMillion rate: Double) -> CheckedDouble {
+        guard let n = tokens.value, CheckedDouble(rate).isValid else { return .invalid }
+        return CheckedDouble(Double(n) / 1e6 * rate)
     }
 
     public func cost(of events: [UsageEvent]) -> CostResult {

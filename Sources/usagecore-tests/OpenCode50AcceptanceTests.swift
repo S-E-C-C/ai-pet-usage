@@ -82,7 +82,7 @@ final class OpenCode50AcceptanceTests: XCTestCase {
         UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
     }
 
-    private func inputTotal(_ dir: URL) -> Int {
+    private func inputTotal(_ dir: URL) -> CheckedInt {
         ledger(dir).events.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
 

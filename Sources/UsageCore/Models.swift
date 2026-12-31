@@ -6,15 +6,22 @@ import Foundation
 /// `cacheWriteUnknown`:來源未標示 TTL 的快取寫入(如 opencode 的單一 cache_write 欄)——
 /// 誠實守則:不得假冒成 5m/1h 類(R1 codex C7);計入 `cacheWrite`/`total`,registry 不逐類計價。
 public struct TokenBreakdown: Codable, Hashable, Sendable {
-    public var input: Int
-    public var output: Int
-    public var cacheRead: Int
-    public var cacheWrite5m: Int
-    public var cacheWrite1h: Int
-    public var cacheWriteUnknown: Int
+    public var input: CheckedInt
+    public var output: CheckedInt
+    public var cacheRead: CheckedInt
+    public var cacheWrite5m: CheckedInt
+    public var cacheWrite1h: CheckedInt
+    public var cacheWriteUnknown: CheckedInt
 
     public init(input: Int = 0, output: Int = 0, cacheRead: Int = 0, cacheWrite5m: Int = 0,
                 cacheWrite1h: Int = 0, cacheWriteUnknown: Int = 0) {
+        self.init(input: CheckedInt(input), output: CheckedInt(output), cacheRead: CheckedInt(cacheRead),
+                  cacheWrite5m: CheckedInt(cacheWrite5m), cacheWrite1h: CheckedInt(cacheWrite1h),
+                  cacheWriteUnknown: CheckedInt(cacheWriteUnknown))
+    }
+
+    init(input: CheckedInt, output: CheckedInt, cacheRead: CheckedInt, cacheWrite5m: CheckedInt,
+         cacheWrite1h: CheckedInt, cacheWriteUnknown: CheckedInt) {
         self.input = input
         self.output = output
         self.cacheRead = cacheRead
@@ -31,16 +38,27 @@ public struct TokenBreakdown: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        input = try c.decode(Int.self, forKey: .input)
-        output = try c.decode(Int.self, forKey: .output)
-        cacheRead = try c.decode(Int.self, forKey: .cacheRead)
-        cacheWrite5m = try c.decode(Int.self, forKey: .cacheWrite5m)
-        cacheWrite1h = try c.decode(Int.self, forKey: .cacheWrite1h)
-        cacheWriteUnknown = try c.decodeIfPresent(Int.self, forKey: .cacheWriteUnknown) ?? 0
+        self.init(input: try c.decode(Int.self, forKey: .input),
+                  output: try c.decode(Int.self, forKey: .output),
+                  cacheRead: try c.decode(Int.self, forKey: .cacheRead),
+                  cacheWrite5m: try c.decode(Int.self, forKey: .cacheWrite5m),
+                  cacheWrite1h: try c.decode(Int.self, forKey: .cacheWrite1h),
+                  cacheWriteUnknown: try c.decodeIfPresent(Int.self, forKey: .cacheWriteUnknown) ?? 0)
     }
 
-    public var cacheWrite: Int { cacheWrite5m + cacheWrite1h + cacheWriteUnknown }
-    public var total: Int { input + output + cacheRead + cacheWrite5m + cacheWrite1h + cacheWriteUnknown }
+    /// 每列六欄:直接寫整數,不為每個 `CheckedInt` 另開 single-value container(10 萬列重寫約慢 25%)。
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(input.raw, forKey: .input)
+        try c.encode(output.raw, forKey: .output)
+        try c.encode(cacheRead.raw, forKey: .cacheRead)
+        try c.encode(cacheWrite5m.raw, forKey: .cacheWrite5m)
+        try c.encode(cacheWrite1h.raw, forKey: .cacheWrite1h)
+        try c.encode(cacheWriteUnknown.raw, forKey: .cacheWriteUnknown)
+    }
+
+    public var cacheWrite: CheckedInt { cacheWrite5m + cacheWrite1h + cacheWriteUnknown }
+    public var total: CheckedInt { input + output + cacheRead + cacheWrite5m + cacheWrite1h + cacheWriteUnknown }
 
     public static func + (a: TokenBreakdown, b: TokenBreakdown) -> TokenBreakdown {
         TokenBreakdown(
@@ -159,10 +177,10 @@ public struct UsageSnapshot: Codable, Sendable, Identifiable {
     public var weeklyUsagePercent: Double?
     public var resetAt: Date?
     public var updatedAt: Date?
-    public var tokenInput: Int?
-    public var tokenOutput: Int?
-    public var tokenCache: Int?
-    public var estimatedCost: Double?
+    public var tokenInput: CheckedInt?
+    public var tokenOutput: CheckedInt?
+    public var tokenCache: CheckedInt?
+    public var estimatedCost: CheckedDouble?
     public var sourceDescription: String
     public var errorMessage: String?
 
@@ -178,8 +196,8 @@ public struct UsageSnapshot: Codable, Sendable, Identifiable {
     public init(providerId: String, displayName: String, status: ProviderStatus,
                 sessionUsagePercent: Double? = nil, weeklyUsagePercent: Double? = nil,
                 resetAt: Date? = nil, updatedAt: Date? = nil,
-                tokenInput: Int? = nil, tokenOutput: Int? = nil, tokenCache: Int? = nil,
-                estimatedCost: Double? = nil, sourceDescription: String, errorMessage: String? = nil) {
+                tokenInput: CheckedInt? = nil, tokenOutput: CheckedInt? = nil, tokenCache: CheckedInt? = nil,
+                estimatedCost: CheckedDouble? = nil, sourceDescription: String, errorMessage: String? = nil) {
         self.providerId = providerId
         self.displayName = displayName
         self.status = status
@@ -223,7 +241,7 @@ public enum CorrectionReason: String, Codable, Sendable {
 
 public struct LimitWindowState: Codable, Sendable, Hashable {
     public var usedPercent: Double?
-    public var usedTokens: Int?
+    public var usedTokens: CheckedInt?
     public var budgetTokens: Int?
     public var resetAt: Date?
     public var windowMinutes: Int
@@ -238,13 +256,14 @@ public struct LimitWindowState: Codable, Sendable, Hashable {
     public var correctedAt: Date?
     public var correctedReason: CorrectionReason?
 
-    public init(usedPercent: Double? = nil, usedTokens: Int? = nil, budgetTokens: Int? = nil,
+    public init(usedPercent: Double? = nil, usedTokens: CheckedInt? = nil, budgetTokens: Int? = nil,
                 resetAt: Date? = nil, windowMinutes: Int, confidence: Confidence, idle: Bool = false,
                 corrected: Bool = false,
                 correctedAt: Date? = nil, correctedReason: CorrectionReason? = nil) {
         // 使用率天花板 100%:官方讀值或預算估算(tokens/budget×100)可能回報 >100,
         // 對外一律夾到 [0, 100],避免 UI 出現 101% / 103%。
-        self.usedPercent = usedPercent.map { min(100, max(0, $0)) }
+        // 負值與非有限值不是「0%」:沒有可信的百分比 → nil。
+        self.usedPercent = usedPercent.flatMap { SourceValue.isValidPercent($0) ? min(100, $0) : nil }
         self.usedTokens = usedTokens
         self.budgetTokens = budgetTokens
         self.resetAt = resetAt
@@ -261,7 +280,7 @@ public struct ProviderLimitState: Codable, Sendable, Identifiable {
     public var providerId: String
     public var fiveHour: LimitWindowState
     public var weekly: LimitWindowState
-    public var burnRateTokensPerHour: Double
+    public var burnRateTokensPerHour: CheckedDouble
     public var projectedExhaustionAt: Date?
     public var lastEventAt: Date?
     public var lastReadingAt: Date?
@@ -276,7 +295,7 @@ public struct ProviderLimitState: Codable, Sendable, Identifiable {
     public var id: String { providerId }
 
     public init(providerId: String, fiveHour: LimitWindowState, weekly: LimitWindowState,
-                burnRateTokensPerHour: Double = 0, projectedExhaustionAt: Date? = nil,
+                burnRateTokensPerHour: CheckedDouble = 0, projectedExhaustionAt: Date? = nil,
                 lastEventAt: Date? = nil, lastReadingAt: Date? = nil,
                 warning: WarningState = .ok, planType: String? = nil, lastSourceDescription: String? = nil,
                 fiveHourOfficial: OfficialWindowStatus = .absent, weeklyOfficial: OfficialWindowStatus = .absent) {
@@ -314,12 +333,13 @@ public struct ProjectSummary: Codable, Sendable, Identifiable {
     public var providers: [String]
     public var topModel: String?
     public var lastActive: Date?
-    public var shareOfPeriod: Double
+    /// 佔期間總量的比例;任一端無效 → nil。
+    public var shareOfPeriod: Double?
 
     public var id: String { projectId }
 
     public init(projectId: String, projectName: String, tokens: TokenBreakdown, cost: CostResult,
-                providers: [String], topModel: String?, lastActive: Date?, shareOfPeriod: Double) {
+                providers: [String], topModel: String?, lastActive: Date?, shareOfPeriod: Double?) {
         self.projectId = projectId
         self.projectName = projectName
         self.tokens = tokens
@@ -394,14 +414,14 @@ public struct ModelUsageSummary: Codable, Sendable, Identifiable {
 
 public struct HourBucket: Codable, Sendable, Identifiable {
     public var start: Date
-    public var tokens: Int
-    public var byProvider: [String: Int]
+    public var tokens: CheckedInt
+    public var byProvider: [String: CheckedInt]
     public var breakdown: TokenBreakdown
     public var topProject: String?
 
     public var id: Date { start }
 
-    public init(start: Date, tokens: Int, byProvider: [String: Int],
+    public init(start: Date, tokens: CheckedInt, byProvider: [String: CheckedInt],
                 breakdown: TokenBreakdown = .zero, topProject: String? = nil) {
         self.start = start
         self.tokens = tokens
@@ -414,8 +434,8 @@ public struct HourBucket: Codable, Sendable, Identifiable {
 /// 單日用量聚合(Trends 曲線與日曆熱圖共用)。`day` 為行事曆本地日的起點(午夜)。
 public struct DayBucket: Codable, Sendable, Identifiable {
     public var day: Date
-    public var tokens: Int
-    public var byProvider: [String: Int]
+    public var tokens: CheckedInt
+    public var byProvider: [String: CheckedInt]
     /// 當日用量最多的 project / model(依 tokens);Trends hover 顯示用。
     public var topProject: String?
     public var topModel: String?
@@ -425,7 +445,7 @@ public struct DayBucket: Codable, Sendable, Identifiable {
 
     public var id: Date { day }
 
-    public init(day: Date, tokens: Int, byProvider: [String: Int] = [:],
+    public init(day: Date, tokens: CheckedInt, byProvider: [String: CheckedInt] = [:],
                 topProject: String? = nil, topModel: String? = nil, cost: CostResult = .zero) {
         self.day = day
         self.tokens = tokens
@@ -452,13 +472,16 @@ public struct UsageStreak: Codable, Sendable, Hashable {
 /// `providerReportedUSD`:`knownUSD` 中來自 provider 自行回報(如 opencode-reported,
 /// models.dev 費率)的**子集**,供 UI/報告標示出處(R1 codex C4 — 不得只說 estimated)。
 public struct CostResult: Codable, Sendable, Hashable {
-    public var knownUSD: Double
-    public var unknownModelTokens: Int
+    public var knownUSD: CheckedDouble
+    public var unknownModelTokens: CheckedInt
     public var isEstimated: Bool
-    public var providerReportedUSD: Double
+    public var providerReportedUSD: CheckedDouble
 
-    public init(knownUSD: Double = 0, unknownModelTokens: Int = 0, isEstimated: Bool = false,
-                providerReportedUSD: Double = 0) {
+    /// 三個數值欄位都有效;任一無效時整筆成本不得當成完整數字呈現。
+    public var isValid: Bool { knownUSD.isValid && unknownModelTokens.isValid && providerReportedUSD.isValid }
+
+    public init(knownUSD: CheckedDouble = 0, unknownModelTokens: CheckedInt = 0, isEstimated: Bool = false,
+                providerReportedUSD: CheckedDouble = 0) {
         self.knownUSD = knownUSD
         self.unknownModelTokens = unknownModelTokens
         self.isEstimated = isEstimated
@@ -472,10 +495,10 @@ public struct CostResult: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        knownUSD = try c.decode(Double.self, forKey: .knownUSD)
-        unknownModelTokens = try c.decode(Int.self, forKey: .unknownModelTokens)
+        knownUSD = try c.decode(CheckedDouble.self, forKey: .knownUSD)
+        unknownModelTokens = try c.decode(CheckedInt.self, forKey: .unknownModelTokens)
         isEstimated = try c.decode(Bool.self, forKey: .isEstimated)
-        providerReportedUSD = try c.decodeIfPresent(Double.self, forKey: .providerReportedUSD) ?? 0
+        providerReportedUSD = try c.decodeIfPresent(CheckedDouble.self, forKey: .providerReportedUSD) ?? 0
     }
 
     public static func + (a: CostResult, b: CostResult) -> CostResult {

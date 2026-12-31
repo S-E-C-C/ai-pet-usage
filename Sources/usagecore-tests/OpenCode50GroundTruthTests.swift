@@ -74,7 +74,7 @@ final class OpenCode50GroundTruthTests: XCTestCase {
         UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
     }
 
-    private func ledgerInputTotal(_ dir: URL) -> Int {
+    private func ledgerInputTotal(_ dir: URL) -> CheckedInt {
         ledger(dir).events.filter { $0.providerId == "opencode" }.reduce(0) { $0 + $1.tokens.input }
     }
 

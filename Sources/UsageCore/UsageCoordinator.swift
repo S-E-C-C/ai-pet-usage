@@ -27,8 +27,8 @@ public struct DashboardState: Sendable {
     public var todayTotals: TokenBreakdown
     public var todayCost: CostResult
     public var todayByProvider: [ProviderDaySummary]
-    public var burnRateTokensPerHour: Double
-    public var burnCostPerHour: Double
+    public var burnRateTokensPerHour: CheckedDouble
+    public var burnCostPerHour: CheckedDouble
     public var hourly: [HourBucket]
     public var topProjects: [ProjectSummary]
     public var models: [ModelUsageSummary]
@@ -50,7 +50,7 @@ public struct DashboardState: Sendable {
     public init(generatedAt: Date, snapshots: [UsageSnapshot], limitStates: [ProviderLimitState],
                 reportedLimits: [ProviderReportedLimits] = [],
                 todayTotals: TokenBreakdown, todayCost: CostResult, todayByProvider: [ProviderDaySummary],
-                burnRateTokensPerHour: Double, burnCostPerHour: Double, hourly: [HourBucket],
+                burnRateTokensPerHour: CheckedDouble, burnCostPerHour: CheckedDouble, hourly: [HourBucket],
                 topProjects: [ProjectSummary], models: [ModelUsageSummary],
                 dataQuality: [String], lastRefreshAt: Date?) {
         self.generatedAt = generatedAt
@@ -154,11 +154,11 @@ public struct TrendsData: Sendable {
     public var endDay: Date            // 今天(本地日午夜)
     public var daily: [DayBucket]      // 範圍內有用量的日,依日升序
     public var streak: UsageStreak
-    public var thisWeekTokens: Int     // 最近 7 天
-    public var lastWeekTokens: Int     // 前一個 7 天
+    public var thisWeekTokens: CheckedInt     // 最近 7 天
+    public var lastWeekTokens: CheckedInt     // 前一個 7 天
 
     public init(rangeDays: Int, startDay: Date, endDay: Date, daily: [DayBucket],
-                streak: UsageStreak, thisWeekTokens: Int, lastWeekTokens: Int) {
+                streak: UsageStreak, thisWeekTokens: CheckedInt, lastWeekTokens: CheckedInt) {
         self.rangeDays = rangeDays
         self.startDay = startDay
         self.endDay = endDay
@@ -1326,6 +1326,9 @@ public actor UsageCoordinator {
 
     // MARK: Dashboard 組裝
 
+    /// 彙總含無效數值時的說明(數字本身已顯示無效字樣);兩個 sink 皆辨識此固定樣板。
+    static let invalidTotalsNote = "usage totals invalid — a recorded token count, cost or price is negative, non-finite or too large to add"
+
     public func dashboard(now: Date = Date()) -> DashboardState {
         let today = DateInterval.today(now: now)
         // 單趟累加今日總量 / 成本 / 逐 provider 分量(原本 materialize 全日事件陣列後
@@ -1421,6 +1424,7 @@ public actor UsageCoordinator {
         if ledger.loadError != nil || limits.loadError != nil || scanStateLoadError != nil {
             quality.append("state read failed — refresh skipped; data preserved")
         }
+        if !todayTotals.total.isValid || !todayCost.isValid { quality.append(Self.invalidTotalsNote) }
         for (pid, err) in refreshErrors {
             quality.append("\(pid): refresh error — \(err)")
         }
@@ -1611,7 +1615,7 @@ public actor UsageCoordinator {
         var totals = TokenBreakdown.zero
         var cost = CostResult.zero
         var perProvider: [String: ProviderAcc] = [:]
-        var dayTotals: [Date: Int] = [:]
+        var dayTotals: [Date: CheckedInt] = [:]
         let wantsDayBuckets = period.duration > 48 * 3600
         ledger.forEachEvent(in: period) { e in
             let c = self.pricing.cost(of: e)
@@ -1634,7 +1638,7 @@ public actor UsageCoordinator {
         }
 
         // 期間 ≤ 48 小時用小時刻度,否則用日刻度。
-        var buckets: [(String, Int)] = []
+        var buckets: [(String, CheckedInt)] = []
         if !wantsDayBuckets {
             let df = DateFormatter(); df.dateFormat = "MM-dd HH:00"
             buckets = ledger.hourlyBuckets(in: period, calendar: cal).map { (df.string(from: $0.start), $0.tokens) }
@@ -1645,7 +1649,7 @@ public actor UsageCoordinator {
 
         let models = ledger.modelSummaries(in: period, pricing: pricing)
         var pricingRows: [ModelPrice] = []
-        var unknown: [(String, Int)] = []
+        var unknown: [(String, CheckedInt)] = []
         for m in models {
             if let p = pricing.price(providerId: m.providerId, modelId: m.modelId) {
                 if !pricingRows.contains(p) { pricingRows.append(p) }
@@ -1656,6 +1660,14 @@ public actor UsageCoordinator {
                 unknown.append((m.providerId + "/" + PrivacyRedaction.modelLabel(attribution: m.attribution), m.tokens.total))
             }
         }
+
+        // 「用量無效」說明只看報告期間本身:dashboard 的說明是依今天算的,不得帶進一份期間有效的報告;
+        // 期間無效則一定要有(dashboard 已有就沿用原位置)。
+        let periodValid = totals.total.isValid && cost.isValid
+        let quality = periodValid
+            ? dash.dataQuality.filter { $0 != Self.invalidTotalsNote }
+            : (dash.dataQuality.contains(Self.invalidTotalsNote) ? dash.dataQuality
+                                                                  : dash.dataQuality + [Self.invalidTotalsNote])
 
         return ReportData(
             title: title,
@@ -1671,7 +1683,7 @@ public actor UsageCoordinator {
             buckets: buckets,
             pricingRows: pricingRows,
             unknownModels: unknown,
-            dataQuality: dash.dataQuality,
+            dataQuality: quality,
             petSummary: petSummary,
             streak: ledger.usageStreak(in: UsageLedger.retainedInterval(retentionDays: settings.retentionDays, now: now),
                                        now: now),   // v3.3 §1:streak 綁 retained window
