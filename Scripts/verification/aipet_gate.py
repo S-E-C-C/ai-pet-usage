@@ -1178,10 +1178,24 @@ def read_evidence(p):
         return None
 
 
+def json_bytes(obj):
+    return (json.dumps(obj, indent=1, sort_keys=True, ensure_ascii=False) + '\n').encode('utf-8')
+
+
 def write_json_x(path, obj):
-    with open(path, 'x', encoding='utf-8') as f:
-        json.dump(obj, f, indent=1, sort_keys=True, ensure_ascii=False)
-        f.write('\n')
+    with open(path, 'xb') as f:
+        f.write(json_bytes(obj))
+
+
+def bound_manifest(m, reasons):
+    """`revalidate` reads at most EVIDENCE_READ_CAP + 1 bytes of run-manifest.json, so a longer one could never be checked: the run
+    fails closed instead. The projection uses the longest verdict and scope strings, so any manifest that can still pass is no
+    longer than it; a longer file is still written, as an INVALID record."""
+    projected = dict(m, execution_verdict='INCOMPLETE', candidate_scope='REJECTED_BEFORE_EXECUTION', reasons=render(reasons))
+    projected.setdefault('evidence', {})
+    size = len(json_bytes(projected))
+    if size > EVIDENCE_READ_CAP:
+        add(reasons, 'GATE_INTERNAL_ERROR', f'run-manifest.json would be {size} bytes, over the {EVIDENCE_READ_CAP}-byte read cap')
 
 
 def candidate_scope(m, reasons):
@@ -1255,6 +1269,7 @@ def cmd_run(a):
         pipeline(a, 'formal', {}, m, reasons, stats)
     except Exception:
         add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
+    bound_manifest(m, reasons)
     ev = verdict_of(reasons) if not unknown_codes(reasons) else 'INVALID'
     gate = finish(a.out, m, reasons, stats, {'acceptance_verdict': acceptance_for(a.trust_mode, ev)})
     return exit_status(gate['acceptance_verdict']) if gate['execution_verdict'] == 'PASS' else EXIT_NOT_ACCEPTED
@@ -1286,6 +1301,7 @@ def cmd_nc_run(a):
         pipeline(a, 'negative-control', nc, m, reasons, stats)
     except Exception:
         add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
+    bound_manifest(m, reasons)
     nc_result, missing = nc_result_of(reasons, a.expect, a.expect_failed_test)
     finish(a.out, m, reasons, stats, {'acceptance_verdict': 'NOT_ACCEPTANCE', 'nc_result': nc_result,
                                       'nc_expected': a.expect, 'nc_expected_failed_tests': a.expect_failed_test,

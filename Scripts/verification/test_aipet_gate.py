@@ -1338,6 +1338,47 @@ class Containment(unittest.TestCase):
         self.assertIn('CONTAINMENT_UNVERIFIED', r)
 
 
+class RecordSize(Hermetic):
+    """A run-manifest.json that `revalidate` could not read whole is never a passing record. Small policy limits let the cap sit
+    below the size of a real record without making the policy invalid."""
+
+    SMALL = {'max_record_bytes': 1024, 'max_results_bytes': 2048, 'max_stdout_bytes': 2048}
+
+    def setUp(self):
+        global LIMITS
+        saved, LIMITS = LIMITS, self.SMALL
+        try:
+            super().setUp()
+        finally:
+            LIMITS = saved
+        self.saved_cap = G.EVIDENCE_READ_CAP
+        self.commit()
+        self.fake_build()
+
+    def tearDown(self):
+        G.EVIDENCE_READ_CAP = self.saved_cap
+        super().tearDown()
+
+    def test_a_record_within_the_cap_passes(self):
+        G.EVIDENCE_READ_CAP = 1 << 20
+        rc, g, m, out = self.run_gate()
+        self.assertEqual((rc, g['execution_verdict'], g['acceptance_verdict']), (0, 'PASS', 'PASS'), m['reasons'])
+        self.assertLessEqual(os.path.getsize(os.path.join(out, 'run-manifest.json')), G.EVIDENCE_READ_CAP)
+
+    def test_a_record_longer_than_the_cap_fails_closed(self):
+        G.EVIDENCE_READ_CAP = 2048
+        rc, g, m, out = self.run_gate()
+        self.assertGreater(os.path.getsize(os.path.join(out, 'run-manifest.json')), G.EVIDENCE_READ_CAP)
+        self.assertEqual((rc, g['execution_verdict'], g['acceptance_verdict']), (1, 'INVALID', 'INVALID'))
+        self.assertTrue(any('read cap' in d for d in m['reasons']['GATE_INTERNAL_ERROR']['details']), m['reasons'])
+
+    def test_a_negative_control_longer_than_the_cap_is_not_demonstrated(self):
+        G.EVIDENCE_READ_CAP = 2048
+        rc, g, m, out = self.run_gate('nc', 'nc-run', '--expect', 'REQUIRED_FAILED')
+        self.assertEqual((rc, g['nc_result']), (1, 'MECHANISM_NOT_DEMONSTRATED'), m['reasons'])
+        self.assertTrue(any('read cap' in d for d in m['reasons']['GATE_INTERNAL_ERROR']['details']), m['reasons'])
+
+
 class PreExecutionScope(Hermetic):
     """V-G10: a candidate already known to violate the permitted surface is not built; one whose built artifact violates
     the contract is not executed; and only an accepted scope lets the CI job run other candidate-controlled scripts."""
