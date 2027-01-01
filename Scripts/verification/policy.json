@@ -22,5 +22,5 @@
   }
  ],
  "timeout_seconds": 900,
- "limits": {"max_record_bytes": 65536, "max_results_bytes": 67108864, "max_stdout_bytes": 67108864}
+ "limits": {"max_record_bytes": 65536, "max_results_bytes": 4194304, "max_stdout_bytes": 4194304}
 }

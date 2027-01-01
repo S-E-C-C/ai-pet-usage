@@ -270,8 +270,8 @@ non-PASS and every pre-declared rejection mechanism fired.
 
 `aipet_gate.py revalidate --run-dir DIR --out NEW_DIR` answers one question: do the recorded files agree with each
 other? It reads `GATE.json`, `run-manifest.json`, `results.jsonl`, `stdout.txt` and `stderr.txt` once each, hashes and
-validates those same bytes (each file up to 64 MiB plus one byte; a longer `GATE.json` or `run-manifest.json` is
-`ORIGINAL_EVIDENCE_INVALID`, a longer evidence file is hashed by that prefix, and no policy limit may exceed 64 MiB, so a
+validates those same bytes (each file up to 4 MiB plus one byte; a longer `GATE.json` or `run-manifest.json` is
+`ORIGINAL_EVIDENCE_INVALID`, a longer evidence file is hashed by that prefix, and no policy limit may exceed 4 MiB, so a
 longer ledger or stdout is still rejected as oversized), and writes `REVALIDATION.json` with `acceptance_verdict: NOT_ACCEPTANCE` in every case.
 
 | `diagnostic_outcome` | Meaning |

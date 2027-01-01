@@ -114,7 +114,7 @@ INT_MAX = 2 ** 63 - 1
 MAX_DETAILS = 40
 # Every recorded file is read up to this many bytes plus one, so an oversized file costs bounded memory. No policy limit
 # may exceed it: a file longer than its limit then still reads as longer than the limit, and stays a rejection.
-EVIDENCE_READ_CAP = 64 << 20
+EVIDENCE_READ_CAP = 4 << 20
 
 
 class GateError(Exception):
