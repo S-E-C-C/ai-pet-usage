@@ -190,7 +190,7 @@ Measured on one Mac by hand, not with the S1 script or a seeded fixture. A side-
 
 ## Progress (2027-01-01)
 
-Covers the commits after 594eb99, from the evening of 2026-12-31 to 2027-01-01. `slim/core` is at 2c4701d, pushed to PR #167, and the PR description covers it. Every commit below passed the commit gate (sol + grok PROCEED).
+Covers the commits after 594eb99, from the evening of 2026-12-31 to 2027-01-01. `slim/core` is at 46209b6, pushed to PR #167. The PR description covers everything up to 2c4701d; the later commits change no code. Every code commit below passed the commit gate (sol + grok PROCEED).
 
 **Done**
 
@@ -205,13 +205,15 @@ Covers the commits after 594eb99, from the evening of 2026-12-31 to 2027-01-01. 
   - The log % keeps high/stale confidence. Marking it estimated would show "Awaiting fresh provider reading" on the dashboard and CLI.
   - The commit gate's Grok notes were corrected to the owner's decision.
   - It passed the gate in round 9; each reproduced finding was fixed with a test that failed first. 922 tests.
+- **Merge of upstream main (46209b6):** #167 conflicted with upstream `main` only because of 397f6fe (#174), which 23acd3c had already ported without the pet-size part. Every conflict was resolved to `slim/core`; `AppSettings.swift` and `main.swift` would have gained a second refresh setting and a second test list, so both were kept as they were too. The merged tree is identical to 5131f64, so the commit gate had nothing to review and refused the empty packet; the owner approved the commit without it. The pre-commit hook passed and the suite stayed at 80509 assertions. GitHub now reports #167 as mergeable but still blocked; which rule blocks it was not checked.
+- **Issue triage:** #58 (`aipet reindex --provider`), #59 (receipts for reindex, compact and slice-replace) and #151 (ownership proof for stale statusline hooks) no longer apply to `slim/core`: 98e5ef7 removed reindex and slice-replace, compact no longer exists as a separate step, and c2ae071 removed `aipet install-hook`. The only remaining rewrite of `ledger.jsonl` is the automatic daily retention removal, which has no GUI or CLI entry point. A closing proposal is posted on each; closing needs a maintainer, because the fork account cannot close upstream issues.
 - **Installed:** the 2c4701d build is in /Applications. That build includes 0590a4e and 23acd3c. The owner confirmed that Grok usage shows again. Right after the relaunch the app saved Grok weekly 75% in `widget-snapshot.json`.
 
 **Open**
 
 - Grok: a cached network reading can win over a newer log reading, and when the opt-in check is on, the menu labels the % "estimated". Both are known and were left out of 2c4701d. When Grok reports more than 100%, the warning icon shifts that row's percentage.
 - Not checked in the running app: the theme redraw and scroll behaviour (dce6765, cc8ab15, 541005b) and the widget changes.
-- #163, #164, #57, #69, #51 and #79 stay open upstream until #167 is merged. #149 waits for a maintainer to close it. #109 waits for the owner to reproduce it with the probe build. #151, #58 and #59 are not started.
+- #163, #164, #57, #69, #51 and #79 stay open upstream until #167 is merged. #149 waits for a maintainer to close it. #109 waits for the owner to reproduce it with the probe build. #58, #59 and #151 wait for a maintainer to close them. No open issue needs code. Not checked: people who installed the statusline hook with an older version may still have it in Claude's settings after moving to #167.
 - Unchanged: #169's check will not accept #167 as it stands; the owner's review of #175; SLIM_PLAN group C; T2-3; T2-4; the P0 scripts; a day-long memory reading; the Fable row in the installed app.
 
 ---
