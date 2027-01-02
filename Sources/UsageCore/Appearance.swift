@@ -8,7 +8,7 @@ import AppKit
 
 /// App 層級外觀偏好。`.system` = 跟隨 macOS(`NSApp.appearance = nil`)。
 /// raw value 即 settings.json 的持久化字串;UI 顯示 "System"(不是 "Default")。
-public enum AppearancePreference: String, Codable, CaseIterable, Sendable {
+public enum AppearancePreference: String, Codable, CaseIterable, Sendable, TolerantRawEnum {
     case system
     case light
     case dark
@@ -30,13 +30,19 @@ public enum AppearancePreference: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// 寬容解碼(AppSettings 逐鍵 fail-soft 慣例):先讀 raw 字串再對映,缺鍵 / null / 型別錯誤 /
-    /// 未知值("ocean")一律 → `.system`,且絕不拋出 —— 直接 `decode(AppearancePreference.self)`
-    /// 遇未知 raw 會拋,讓整份設定解碼失敗而重置 sibling。
-    public static func decodeTolerant<K: CodingKey>(from container: KeyedDecodingContainer<K>,
-                                                    forKey key: K) -> AppearancePreference {
-        let raw = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
-        return raw.flatMap(AppearancePreference.init(rawValue:)) ?? .system
+    public static let tolerantDefault: AppearancePreference = .system
+}
+
+/// 寬容解碼(AppSettings 逐鍵 fail-soft 慣例):先讀 raw 字串再對映,缺鍵 / null / 型別錯誤 /
+/// 未知值("ocean")一律 → `tolerantDefault`,且絕不拋出 —— 直接 `decode(Self.self)`
+/// 遇未知 raw 會拋,讓整份設定解碼失敗而重置 sibling。
+public protocol TolerantRawEnum: RawRepresentable where RawValue == String {
+    static var tolerantDefault: Self { get }
+}
+
+extension TolerantRawEnum {
+    public static func decodeTolerant<K: CodingKey>(from container: KeyedDecodingContainer<K>, forKey key: K) -> Self {
+        ((try? container.decodeIfPresent(String.self, forKey: key)) ?? nil).flatMap(Self.init(rawValue:)) ?? tolerantDefault
     }
 }
 

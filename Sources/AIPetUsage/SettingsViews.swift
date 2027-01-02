@@ -61,27 +61,18 @@ struct GeneralSettings: View {
             // Appearance V1:app 層級 System / Light / Dark(整 app 一體;選單列徽章例外,跟系統)。
             // caption 決定尚未定案 —— 此候選刻意不加說明行。
             Section {
-                Picker("Appearance", selection: Binding(
-                    get: { model.settings.appearance },
-                    set: { v in model.updateSettings { $0.appearance = v } }
-                )) {
+                Picker("Appearance", selection: model.settingsBinding(\.appearance)) {
                     ForEach(AppearancePreference.allCases, id: \.self) { pref in
                         Text(pref.displayName).tag(pref)
                     }
                 }
                 .pickerStyle(.segmented)
-                Picker("Font style", selection: Binding(
-                    get: { model.settings.fontDesign },
-                    set: { v in model.updateSettings { $0.fontDesign = v } }
-                )) {
+                Picker("Font style", selection: model.settingsBinding(\.fontDesign)) {
                     ForEach(FontDesignPreference.allCases, id: \.self) { style in
                         Text(style.displayName).tag(style)
                     }
                 }
-                Picker("Text size", selection: Binding(
-                    get: { model.settings.fontSize },
-                    set: { v in model.updateSettings { $0.fontSize = v } }
-                )) {
+                Picker("Text size", selection: model.settingsBinding(\.fontSize)) {
                     ForEach(FontSizePreference.allCases, id: \.self) { size in
                         Text(size.displayName).tag(size)
                     }
@@ -108,15 +99,11 @@ struct GeneralSettings: View {
                     }
                 }
                 if model.settings.dashboardTextColor == .custom {
-                    ColorPicker("Main text", selection: hexColorBinding(
-                        get: { model.settings.dashboardTextPrimaryHex },
-                        set: { v in model.updateSettings { $0.dashboardTextPrimaryHex = v } }), supportsOpacity: false)
+                    ColorPicker("Main text", selection: hexColorBinding(model.settingsBinding(\.dashboardTextPrimaryHex)), supportsOpacity: false)
                     if let caption = legibilityCaption(role: .main, hex: model.settings.dashboardTextPrimaryHex) {
                         Text(caption).font(.caption).foregroundStyle(.secondary)
                     }
-                    ColorPicker("Secondary text", selection: hexColorBinding(
-                        get: { model.settings.dashboardTextSecondaryHex },
-                        set: { v in model.updateSettings { $0.dashboardTextSecondaryHex = v } }), supportsOpacity: false)
+                    ColorPicker("Secondary text", selection: hexColorBinding(model.settingsBinding(\.dashboardTextSecondaryHex)), supportsOpacity: false)
                     if let caption = legibilityCaption(role: .secondary, hex: model.settings.dashboardTextSecondaryHex) {
                         Text(caption).font(.caption).foregroundStyle(.secondary)
                     }
@@ -127,18 +114,12 @@ struct GeneralSettings: View {
             }
 
             Section {
-                Picker("Menu bar", selection: Binding(
-                    get: { model.settings.menuBarDisplayMode },
-                    set: { v in model.updateSettings { $0.menuBarDisplayMode = v } }
-                )) {
+                Picker("Menu bar", selection: model.settingsBinding(\.menuBarDisplayMode)) {
                     ForEach(MenuBarDisplayMode.allCases, id: \.self) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }
-                Picker("Badge label", selection: Binding(
-                    get: { model.settings.menuBarBadgeLabelStyle },
-                    set: { v in model.updateSettings { $0.menuBarBadgeLabelStyle = v } }
-                )) {
+                Picker("Badge label", selection: model.settingsBinding(\.menuBarBadgeLabelStyle)) {
                     ForEach(MenuBarBadgeLabelStyle.allCases, id: \.self) { style in
                         Text(style.displayName).tag(style)
                     }
@@ -159,9 +140,7 @@ struct GeneralSettings: View {
                     }
                 }
                 if model.settings.menuBarBadgeInk == .custom {
-                    ColorPicker("Badge ink", selection: hexColorBinding(
-                        get: { model.settings.menuBarBadgeInkHex },
-                        set: { v in model.updateSettings { $0.menuBarBadgeInkHex = v } }), supportsOpacity: false)
+                    ColorPicker("Badge ink", selection: hexColorBinding(model.settingsBinding(\.menuBarBadgeInkHex)), supportsOpacity: false)
                     if let caption = legibilityCaption(role: .badgeInk, hex: model.settings.menuBarBadgeInkHex) {
                         Text(caption).font(.caption).foregroundStyle(.secondary)
                     }
@@ -239,10 +218,7 @@ struct GeneralSettings: View {
                     Text("Launch at login needs the bundled app (Scripts/build-app.sh).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Toggle("Quiet mode (silence notifications)", isOn: Binding(
-                    get: { model.settings.quietMode },
-                    set: { v in model.updateSettings { $0.quietMode = v } }
-                ))
+                Toggle("Quiet mode (silence notifications)", isOn: model.settingsBinding(\.quietMode))
                 Toggle("Automatically check for updates", isOn: $autoUpdateCheck)
                 Text("Off by default. When on, checks GitHub for new releases about once a day — a version check only, no usage data is sent. You can also check any time from the menu bar.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -286,10 +262,10 @@ struct GeneralSettings: View {
             })
     }
 
-    private func hexColorBinding(get: @escaping () -> UInt32?, set: @escaping (UInt32?) -> Void) -> Binding<Color> {
+    private func hexColorBinding(_ hex: Binding<UInt32?>) -> Binding<Color> {
         Binding(
-            get: { ColorHexCodec.color(from: get()) ?? Color.primary },
-            set: { set(ColorHexCodec.hex(from: $0)) })
+            get: { ColorHexCodec.color(from: hex.wrappedValue) ?? Color.primary },
+            set: { hex.wrappedValue = ColorHexCodec.hex(from: $0) })
     }
 
     @ViewBuilder
@@ -483,10 +459,7 @@ struct ProviderSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Show Colab compute-unit balance (colab CLI)", isOn: Binding(
-                    get: { model.settings.colabCreditsEnabled },
-                    set: { v in model.updateSettings { $0.colabCreditsEnabled = v } }
-                ))
+                Toggle("Show Colab compute-unit balance (colab CLI)", isOn: model.settingsBinding(\.colabCreditsEnabled))
             } header: {
                 Text("Colab credits")
             } footer: {
@@ -495,10 +468,7 @@ struct ProviderSettings: View {
             }
 
             Section("OpenRouter credits") {
-                Toggle("Show OpenRouter credit balance (opencode)", isOn: Binding(
-                    get: { model.settings.openRouterCreditsEnabled },
-                    set: { v in model.updateSettings { $0.openRouterCreditsEnabled = v } }
-                ))
+                Toggle("Show OpenRouter credit balance (opencode)", isOn: model.settingsBinding(\.openRouterCreditsEnabled))
                 Text("""
                 Off by default. Reads opencode's OpenRouter API key and asks openrouter.ai for prepaid \
                 credit totals — about every 15 minutes and on manual Refresh.
@@ -594,10 +564,7 @@ struct ProviderSettings: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if info.providerId == "antigravity" {
-                        Toggle("Show plan usage % (agy /usage)", isOn: Binding(
-                            get: { model.settings.antigravityQuotaEnabled },
-                            set: { v in model.updateSettings { $0.antigravityQuotaEnabled = v } }
-                        ))
+                        Toggle("Show plan usage % (agy /usage)", isOn: model.settingsBinding(\.antigravityQuotaEnabled))
                         .disabled(!model.settings.core.enabledProviders.contains("antigravity"))
                         Text("""
                         Off by default. Local token totals still come from agy brain transcripts with no network. \
@@ -608,10 +575,7 @@ struct ProviderSettings: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if info.providerId == "grok-code" {
-                        Toggle("Show Grok weekly usage % (grok CLI)", isOn: Binding(
-                            get: { model.settings.grokQuotaEnabled },
-                            set: { v in model.updateSettings { $0.grokQuotaEnabled = v } }
-                        ))
+                        Toggle("Show Grok weekly usage % (grok CLI)", isOn: model.settingsBinding(\.grokQuotaEnabled))
                         .disabled(!model.settings.core.enabledProviders.contains("grok-code"))
                         Text("""
                         Off by default. Uses the session token your grok CLI saved in `auth.json` (active account only) \
@@ -863,5 +827,12 @@ struct DataPrivacySettings: View {
             model.updateSettings { $0.dailyExportFolderPath = url.path }
             model.applyScheduledExport()
         }
+    }
+}
+
+extension AppModel {
+    /// Two-way binding to one settings field; writes go through `updateSettings` like every other setting.
+    func settingsBinding<T>(_ field: WritableKeyPath<AppSettings, T>) -> Binding<T> {
+        Binding(get: { self.settings[keyPath: field] }, set: { v in self.updateSettings { $0[keyPath: field] = v } })
     }
 }

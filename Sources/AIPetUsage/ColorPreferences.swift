@@ -4,7 +4,7 @@ import UsageCore
 
 // MARK: - Dashboard text colors
 
-enum DashboardTextColorPreference: String, Codable, CaseIterable, Sendable {
+enum DashboardTextColorPreference: String, Codable, CaseIterable, Sendable, TolerantRawEnum {
     case system
     case highContrast
     case custom
@@ -17,16 +17,12 @@ enum DashboardTextColorPreference: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    static func decodeTolerant<K: CodingKey>(from container: KeyedDecodingContainer<K>,
-                                             forKey key: K) -> DashboardTextColorPreference {
-        let raw = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
-        return raw.flatMap(DashboardTextColorPreference.init(rawValue:)) ?? .system
-    }
+    static let tolerantDefault: DashboardTextColorPreference = .system
 }
 
 // MARK: - Menu bar badge ink
 
-enum MenuBarBadgeInkPreference: String, Codable, CaseIterable, Sendable {
+enum MenuBarBadgeInkPreference: String, Codable, CaseIterable, Sendable, TolerantRawEnum {
     case automatic
     case light
     case dark
@@ -41,11 +37,7 @@ enum MenuBarBadgeInkPreference: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    static func decodeTolerant<K: CodingKey>(from container: KeyedDecodingContainer<K>,
-                                             forKey key: K) -> MenuBarBadgeInkPreference {
-        let raw = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
-        return raw.flatMap(MenuBarBadgeInkPreference.init(rawValue:)) ?? .automatic
-    }
+    static let tolerantDefault: MenuBarBadgeInkPreference = .automatic
 
     func baseColor(systemIsDark: Bool, customHex: UInt32?) -> Color {
         switch self {
@@ -68,7 +60,7 @@ enum MenuBarBadgeInkPreference: String, Codable, CaseIterable, Sendable {
     }
 }
 
-enum MenuBarBadgeLabelStyle: String, Codable, CaseIterable, Sendable {
+enum MenuBarBadgeLabelStyle: String, Codable, CaseIterable, Sendable, TolerantRawEnum {
     case code
     case short
     case full
@@ -81,11 +73,7 @@ enum MenuBarBadgeLabelStyle: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    static func decodeTolerant<K: CodingKey>(from container: KeyedDecodingContainer<K>,
-                                             forKey key: K) -> MenuBarBadgeLabelStyle {
-        let raw = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
-        return raw.flatMap(MenuBarBadgeLabelStyle.init(rawValue:)) ?? .code
-    }
+    static let tolerantDefault: MenuBarBadgeLabelStyle = .code
 }
 
 enum ColorHexCodec {

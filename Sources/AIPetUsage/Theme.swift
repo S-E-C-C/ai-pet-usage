@@ -5,7 +5,7 @@ import UsageCore
 
 // MARK: - Font preferences (settings.json, GUI-only)
 
-enum FontDesignPreference: String, Codable, CaseIterable, Sendable {
+enum FontDesignPreference: String, Codable, CaseIterable, Sendable, TolerantRawEnum {
     case system, rounded, serif, monospaced
 
     var displayName: String {
@@ -26,14 +26,10 @@ enum FontDesignPreference: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    static func decodeTolerant<K: CodingKey>(from container: KeyedDecodingContainer<K>,
-                                             forKey key: K) -> FontDesignPreference {
-        let raw = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
-        return raw.flatMap(FontDesignPreference.init(rawValue:)) ?? .system
-    }
+    static let tolerantDefault: FontDesignPreference = .system
 }
 
-enum FontSizePreference: String, Codable, CaseIterable, Sendable {
+enum FontSizePreference: String, Codable, CaseIterable, Sendable, TolerantRawEnum {
     case small, standard, large
 
     var displayName: String {
@@ -52,11 +48,7 @@ enum FontSizePreference: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    static func decodeTolerant<K: CodingKey>(from container: KeyedDecodingContainer<K>,
-                                             forKey key: K) -> FontSizePreference {
-        let raw = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil
-        return raw.flatMap(FontSizePreference.init(rawValue:)) ?? .standard
-    }
+    static let tolerantDefault: FontSizePreference = .standard
 }
 
 @MainActor

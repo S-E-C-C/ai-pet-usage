@@ -420,24 +420,8 @@ private struct ColabCreditsRow: View {
         let p = status.presentation(now: now)
         Group {
             if p.detail == nil {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Circle().fill(Self.yellow).frame(width: 8, height: 8)
-                        Text("Colab")
-                            .font(.callout.weight(.medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if let age = p.age {
-                            Text(age)
-                                .font(.caption).monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Text(p.detail.map { "\(p.primary) · \($0)" } ?? p.primary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 16)
-                }
+                CreditStateRows(dot: Self.yellow, title: "Colab", age: p.age,
+                                line: p.detail.map { "\(p.primary) · \($0)" } ?? p.primary)
             } else {
                 HStack(spacing: 8) {
                     Circle().fill(Self.yellow).frame(width: 8, height: 8)
@@ -460,10 +444,7 @@ private struct ColabCreditsRow: View {
                     // Never squeeze the values: "Colab" has room to give, the rate text did not.
                     .fixedSize(horizontal: true, vertical: false)
                     .layoutPriority(1)
-                    Text(p.age.map { "\($0)" } ?? "")
-                        .font(.caption).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 34, alignment: .trailing)
+                    CreditAgeColumn(age: p.age)
                 }
             }
         }
@@ -511,29 +492,12 @@ private struct GrokQuotaRow: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    if let line = failureStateLine {
-                        Text(line)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, 16)
-                    }
+                    if let line = failureStateLine { CreditStateLine(text: line) }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Circle().fill(Self.dot).frame(width: 8, height: 8)
-                        Text("Grok weekly")
-                            .font(.callout.weight(.medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    Text(status.health == .schemaKilled ? "provider changed format"
-                         : (status.lastOutcome?.stateLine ?? "connecting…"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 16)
-                }
+                CreditStateRows(dot: Self.dot, title: "Grok weekly", age: nil,
+                                line: status.health == .schemaKilled ? "provider changed format"
+                                    : (status.lastOutcome?.stateLine ?? "connecting…"))
             }
         }
     }
@@ -576,24 +540,8 @@ private struct OpenRouterCreditsRow: View {
                 // 狀態/錯誤句(no key / key rejected / unreachable…):右欄擠壓會把
                 // 「key rejected — re-log in with opencode」截成「key rejected - re-l…」
                 // (2026-08-08 使用者回報)。改整寬第二行,完整句永遠可讀、可換行。
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Circle().fill(Self.teal).frame(width: 8, height: 8)
-                        Text("OpenRouter")
-                            .font(.callout.weight(.medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if let age = p.age {
-                            Text(age)
-                                .font(.caption).monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Text(p.detail.map { "\(p.primary) · \($0)" } ?? p.primary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 16)   // 對齊 dot 後的文字欄
-                }
+                CreditStateRows(dot: Self.teal, title: "OpenRouter", age: p.age,
+                                line: p.detail.map { "\(p.primary) · \($0)" } ?? p.primary)
             } else {
                 HStack(spacing: 8) {
                     Circle().fill(Self.teal).frame(width: 8, height: 8)
@@ -619,16 +567,63 @@ private struct OpenRouterCreditsRow: View {
                                 .lineLimit(1).minimumScaleFactor(0.85)
                         }
                     }
-                    Text(p.age.map { "\($0)" } ?? "")
-                        .font(.caption).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 34, alignment: .trailing)
+                    CreditAgeColumn(age: p.age)
                 }
             }
         }
         .help(p.tooltip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(p.tooltip)
+    }
+}
+
+/// Credit row without numbers: dot and name, then the full-width state sentence (wraps, never truncated).
+private struct CreditStateRows: View {
+    let dot: Color
+    let title: LocalizedStringKey
+    let age: String?
+    let line: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Circle().fill(dot).frame(width: 8, height: 8)
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let age {
+                    Text(age)
+                        .font(.caption).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            CreditStateLine(text: line)
+        }
+    }
+}
+
+/// State sentence under a credit row's name, aligned with the text after the dot.
+private struct CreditStateLine: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 16)
+    }
+}
+
+/// Right-hand age column of a credit row ("3m"); empty keeps the column width.
+private struct CreditAgeColumn: View {
+    let age: String?
+
+    var body: some View {
+        Text(age ?? "")
+            .font(.caption).monospacedDigit()
+            .foregroundStyle(.secondary)
+            .frame(width: 34, alignment: .trailing)
     }
 }
 

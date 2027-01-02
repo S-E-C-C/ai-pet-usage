@@ -137,42 +137,6 @@ struct AppSettings: Codable {
                                                            forKey: .chromeBadgeLabelOverrides)
         core = (try? c.decodeIfPresent(CoreSettings.self, forKey: .core)) ?? CoreSettings() ?? CoreSettings()
     }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(quietMode, forKey: .quietMode)
-        try c.encode(refreshIntervalSeconds, forKey: .refreshIntervalSeconds)
-        try c.encode(notificationsEnabled, forKey: .notificationsEnabled)
-        try c.encode(launchAtLogin, forKey: .launchAtLogin)
-        try c.encode(menuBarDisplayMode, forKey: .menuBarDisplayMode)
-        try c.encodeIfPresent(alertsSnoozedUntil, forKey: .alertsSnoozedUntil)
-        try c.encode(dailyExportEnabled, forKey: .dailyExportEnabled)
-        try c.encode(dailyExportHour, forKey: .dailyExportHour)
-        try c.encode(dailyExportMinute, forKey: .dailyExportMinute)
-        try c.encode(dailyExportRangeDays, forKey: .dailyExportRangeDays)
-        try c.encodeIfPresent(dailyExportFolderPath, forKey: .dailyExportFolderPath)
-        try c.encode(openRouterCreditsEnabled, forKey: .openRouterCreditsEnabled)
-        try c.encode(colabCreditsEnabled, forKey: .colabCreditsEnabled)
-        try c.encode(grokQuotaEnabled, forKey: .grokQuotaEnabled)
-        try c.encodeIfPresent(grokQuotaKilledAtVersion, forKey: .grokQuotaKilledAtVersion)
-        try c.encode(cursorQuotaEnabled, forKey: .cursorQuotaEnabled)
-        try c.encode(cursorPlanQuotaNetworkConsentGiven, forKey: .cursorPlanQuotaNetworkConsentGiven)
-        try c.encode(usageMonitorWelcomeAcknowledged, forKey: .usageMonitorWelcomeAcknowledged)
-        try c.encodeIfPresent(cursorQuotaBearerFilePath, forKey: .cursorQuotaBearerFilePath)
-        try c.encode(antigravityQuotaEnabled, forKey: .antigravityQuotaEnabled)
-        try c.encodeIfPresent(chromeProviderSelection, forKey: .chromeProviderSelection)
-        try c.encode(appearance, forKey: .appearance)
-        try c.encode(fontDesign, forKey: .fontDesign)
-        try c.encode(fontSize, forKey: .fontSize)
-        try c.encode(dashboardTextColor, forKey: .dashboardTextColor)
-        try c.encodeIfPresent(dashboardTextPrimaryHex, forKey: .dashboardTextPrimaryHex)
-        try c.encodeIfPresent(dashboardTextSecondaryHex, forKey: .dashboardTextSecondaryHex)
-        try c.encode(menuBarBadgeInk, forKey: .menuBarBadgeInk)
-        try c.encodeIfPresent(menuBarBadgeInkHex, forKey: .menuBarBadgeInkHex)
-        try c.encode(menuBarBadgeLabelStyle, forKey: .menuBarBadgeLabelStyle)
-        try c.encodeIfPresent(chromeBadgeLabelOverrides, forKey: .chromeBadgeLabelOverrides)
-        try c.encode(core, forKey: .core)
-    }
 }
 
 /// 崩潰安全的設定存放(原子寫入 JSON;UserDefaults 在非 bundle 執行下不可靠)。

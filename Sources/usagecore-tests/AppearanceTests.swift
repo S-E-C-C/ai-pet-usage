@@ -447,7 +447,9 @@ final class AppearanceWiringGuardTests: XCTestCase {
         let text = try read(appSource("SettingsViews.swift"))
         let picker = try section(text, from: "Picker(\"Appearance\"", to: ".pickerStyle(.segmented)")
         XCTAssertTrue(picker.contains("AppearancePreference.allCases"))
-        XCTAssertTrue(picker.contains("model.updateSettings { $0.appearance = "))
+        XCTAssertTrue(picker.contains("model.settingsBinding(\\.appearance)"))
+        XCTAssertTrue(text.contains("set: { v in self.updateSettings { $0[keyPath: field] = v } }"),
+                      "settingsBinding must write through updateSettings")
     }
 
     // A1-F1:切到 custom 的同一次 update 先以目前 Theme token 補齊兩色,避免 picker 與 Theme 顯示不同色。
