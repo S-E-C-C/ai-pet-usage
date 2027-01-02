@@ -86,7 +86,10 @@ public struct GrokCodeAdapter: ProviderAdapter {
                 guard url.lastPathComponent == "updates.jsonl" else { continue }
                 let key = url.path
                 let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue } // 無新內容
+                if let mark, mark.size == size, mark.offset == size {   // 無新內容
+                    parseErrors += SourceValue.storedRejected(mark.context)   // 先前被拒的紀錄仍在檔案裡:每次都回報
+                    continue
+                }
                 scanned += 1
 
                 // 檔案被截斷/重寫(offset > size)→ 從 0 重掃並重置上下文;
@@ -100,6 +103,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
                 // 每次實際掃描此檔時,讀一次 summary.json/signals.json 補齊 model 與 cwd。
                 Self.loadSessionMeta(sessionDir: sessionDir, encodedCwd: encodedCwd, ctx: &ctx)
 
+                var rejected = ctx.rejectedRecords   // 先前存下的;本次新拒的逐筆累加
                 do {
                     // quickFilters 只放行含 "totalTokens" 的行:訊息 chunk 等根本不會被 JSON 解析。
                     let newOffset = try JSONLScanner.scan(
@@ -107,11 +111,13 @@ public struct GrokCodeAdapter: ProviderAdapter {
                     ) { hit in
                         Self.parseLine(hit.data, decoder: decoder, ctx: &ctx, sessionId: sessionId,
                                        byteOffset: hit.byteOffset, sourcePath: url.path,
-                                       events: &events, parseErrors: &parseErrors)
+                                       events: &events, parseErrors: &rejected)
                     }
+                    ctx.rejectedRecords = rejected
+                    parseErrors += rejected
                     newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
                 } catch {
-                    parseErrors += 1
+                    parseErrors += 1 + rejected
                     complete = false   // 檔案內容讀取失敗 → 不完整(契約 E)
                 }
             }
@@ -176,21 +182,32 @@ public struct GrokCodeAdapter: ProviderAdapter {
         /// 上一筆已處理的累計 token 值(近似 context 大小);差值計算的基準。
         var cumulativeTokens: Int = 0
         var hasBaseline = false
+        /// 已存的基準值不是合法計數(舊版可能存下負值;字串壞掉、缺值):原字串原樣保留到下一筆合法紀錄為止,
+        /// 不得當成 0 基準(會把整段累計重算一次)。
+        var invalidStoredTotal: String?
+        /// 此檔中被拒的紀錄數(先前存下的 + 這次新拒的);見 `SourceValue.rejectedRecordsKey`。
+        var rejectedRecords = 0
 
         init(from dict: [String: String]?) {
             guard let dict else { return }
             cwd = dict["cwd"]
             model = dict["model"]
-            cumulativeTokens = Int(dict["total"] ?? "") ?? 0
             hasBaseline = dict["baseline"] == "1"
+            if let v = Int(dict["total"] ?? ""), SourceValue.isValidCount(v) {
+                cumulativeTokens = v
+            } else if hasBaseline {
+                invalidStoredTotal = dict["total"] ?? ""
+            }
+            rejectedRecords = SourceValue.storedRejected(dict)
         }
 
         func serialized() -> [String: String] {
             var d: [String: String] = [:]
             if let cwd { d["cwd"] = cwd }
             if let model { d["model"] = model }
-            d["total"] = String(cumulativeTokens)
+            d["total"] = invalidStoredTotal ?? String(cumulativeTokens)
             d["baseline"] = hasBaseline ? "1" : "0"
+            if rejectedRecords > 0 { d[SourceValue.rejectedRecordsKey] = String(rejectedRecords) }
             return d
         }
     }
@@ -225,10 +242,28 @@ public struct GrokCodeAdapter: ProviderAdapter {
             parseErrors += 1
             return
         }
+        // 計數器有寫、但不是 0...2^53 的整數(負值、小數、超界、非數字):無效紀錄,基準不動
+        //(這段成長由下一筆合法紀錄承接)。
+        if rec.totalPresent, !(rec.totalTokens.map(SourceValue.isValidCount) ?? false) {
+            parseErrors += 1
+            return
+        }
         // 只認帶 _meta.totalTokens 的紀錄;其餘(訊息 chunk、生命週期)不計 token。
         guard let total = rec.totalTokens else { return }
-        // 無法解析時間戳者一律跳過(與 CodexAdapter 同序:時間戳優先於基準更新)。
-        guard let ts = Self.resolveTimestamp(rec) else { return }
+        // 時間戳優先於基準更新(與 CodexAdapter 同序)。兩個來源都缺 → 跳過(既有行為);
+        // 有寫但都不合法(型別錯、超出範圍、非有限)→ 無效紀錄,基準不動。
+        guard let ts = Self.resolveTimestamp(rec) else {
+            if rec.timestampPresent || rec.agentTimestampPresent { parseErrors += 1 }
+            return
+        }
+        // 已存的基準不合法:真正的差值已無從得知 → 計一次無效,以目前值重新定基準、不產生事件
+        //(不得以 0 或負值基準把用量重算或放大)。
+        if ctx.hasBaseline, ctx.invalidStoredTotal != nil {
+            parseErrors += 1
+            ctx.invalidStoredTotal = nil
+            ctx.cumulativeTokens = total
+            return
+        }
 
         // 每檔單一累計基準;差值 = 目前累計 − 基準。首筆(尚無基準)差值即目前累計值。
         let delta = ctx.hasBaseline ? (total - ctx.cumulativeTokens) : total
@@ -261,12 +296,13 @@ public struct GrokCodeAdapter: ProviderAdapter {
     /// 解析時間戳:頂層 `timestamp` 規格為 epoch 秒;防禦性地把 > 1e12 的值視為毫秒。
     /// 後援 `_meta.agentTimestampMs`(毫秒);兩者皆無則回傳 nil(該筆跳過)。
     static func resolveTimestamp(_ rec: GrokRecord) -> Date? {
-        if let raw = rec.timestamp {
-            let seconds = raw > 1_000_000_000_000 ? raw / 1000 : raw
-            return Date(timeIntervalSince1970: seconds)
+        // 依序取第一個有寫且合法的來源;範圍在毫秒判斷之後套用(`SourceValue.date`)。
+        if let raw = rec.timestamp,
+           let d = SourceValue.date(secondsSince1970: raw > 1_000_000_000_000 ? raw / 1000 : raw) {
+            return d
         }
-        if let ms = rec.agentTimestampMs {
-            return Date(timeIntervalSince1970: ms / 1000)
+        if let ms = rec.agentTimestampMs, let d = SourceValue.date(secondsSince1970: ms / 1000) {
+            return d
         }
         return nil
     }
@@ -278,6 +314,10 @@ public struct GrokCodeAdapter: ProviderAdapter {
         let totalTokens: Int?
         let eventId: String?
         let agentTimestampMs: Double?
+        /// 鍵有寫且不是 null(值可能不合法)。
+        let timestampPresent: Bool
+        let totalPresent: Bool
+        let agentTimestampPresent: Bool
 
         private enum Keys: String, CodingKey { case timestamp, params }
         private enum ParamsKeys: String, CodingKey { case meta = "_meta" }
@@ -287,18 +327,24 @@ public struct GrokCodeAdapter: ProviderAdapter {
             let c = try decoder.container(keyedBy: Keys.self)
             // timestamp 可能是整數或浮點,decode(Double) 兩者皆可;缺鍵/型別不符則為 nil。
             timestamp = try? c.decode(Double.self, forKey: .timestamp)
+            timestampPresent = c.contains(.timestamp) && (try? c.decodeNil(forKey: .timestamp)) != true
 
             guard let params = try? c.nestedContainer(keyedBy: ParamsKeys.self, forKey: .params),
                   let meta = try? params.nestedContainer(keyedBy: MetaKeys.self, forKey: .meta) else {
                 totalTokens = nil
                 eventId = nil
                 agentTimestampMs = nil
+                totalPresent = false
+                agentTimestampPresent = false
                 return
             }
-            totalTokens = (try? meta.decode(Int.self, forKey: .totalTokens))
-                ?? (try? meta.decode(Double.self, forKey: .totalTokens)).map { Int($0) }
+            // 只以整數解碼(整數值的浮點寫法如 100.0 也可);小數、超出 Int 範圍、字串都不是計數值 —— 不再經 Double
+            // 轉 Int(超界會終止行程,小數會被截斷)。
+            totalTokens = try? meta.decode(Int.self, forKey: .totalTokens)
+            totalPresent = meta.contains(.totalTokens) && (try? meta.decodeNil(forKey: .totalTokens)) != true
             eventId = try? meta.decode(String.self, forKey: .eventId)
             agentTimestampMs = try? meta.decode(Double.self, forKey: .agentTimestampMs)
+            agentTimestampPresent = meta.contains(.agentTimestampMs) && (try? meta.decodeNil(forKey: .agentTimestampMs)) != true
         }
     }
 }

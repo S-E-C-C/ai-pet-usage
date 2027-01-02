@@ -6,10 +6,12 @@ public enum ResetLabel {
 
     /// 倒數字串:`—`(nil)、`now`(已到/過期)、`59m`、`4h 59m`、`6d 3h`(>48h 進位到「日 時」)。
     public static func countdown(to date: Date?, now: Date = Date()) -> String {
-        guard let date else { return "—" }
+        // 日期不在 [1970, 10000) 內(舊資料或其他來源的極端值)→ 無法倒數,視為未知;範圍內一律可安全換算。
+        guard let date, SourceValue.isInDomain(date), SourceValue.isInDomain(now) else { return "—" }
         let s = date.timeIntervalSince(now)
         if s <= 0 { return "now" }
-        let h = Int(s) / 3600, m = (Int(s) % 3600) / 60
+        guard let whole = Int(exactly: s.rounded(.towardZero)) else { return "—" }
+        let h = whole / 3600, m = (whole % 3600) / 60
         if h > 48 { return "\(h / 24)d \(h % 24)h" }
         return h > 0 ? "\(h)h \(m)m" : "\(m)m"
     }

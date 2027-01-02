@@ -1390,4 +1390,27 @@ runSuite("ProjectInspectorSelectionTests", [
     ("testRetainedNeverResurrects", projectInspectorSelection.testRetainedNeverResurrects),
 ])
 
+let providerInputValidation = ProviderInputValidationTests()
+runSuite("ProviderInputValidationTests", [
+    ("testClaudeCountAboveTheBoundRejectsTheWholeLine", providerInputValidation.testClaudeCountAboveTheBoundRejectsTheWholeLine),
+    ("testClaudeNegativeCountRejectsTheWholeLine", providerInputValidation.testClaudeNegativeCountRejectsTheWholeLine),
+    ("testClaudeRejectedLineDoesNotOccupyTheMessageId", providerInputValidation.testClaudeRejectedLineDoesNotOccupyTheMessageId),
+    ("testClaudeValidLinesAreUnchanged", providerInputValidation.testClaudeValidLinesAreUnchanged),
+    ("testClaudeRejectedLinesStayReportedOnLaterRefreshes", providerInputValidation.testClaudeRejectedLinesStayReportedOnLaterRefreshes),
+    ("testStoredRejectedCountIsReadWithinItsBound", providerInputValidation.testStoredRejectedCountIsReadWithinItsBound),
+    ("testCorruptStoredRejectedCountsNeverTrapAndStayVisible", providerInputValidation.testCorruptStoredRejectedCountsNeverTrapAndStayVisible),
+    ("testInvalidStatuslinePercentYieldsNoReadingInsteadOfZero", providerInputValidation.testInvalidStatuslinePercentYieldsNoReadingInsteadOfZero),
+    ("testStatuslineAliasIsUsedOnlyWhenThePreferredKeyIsAbsent", providerInputValidation.testStatuslineAliasIsUsedOnlyWhenThePreferredKeyIsAbsent),
+    ("testOutOfRangeStatuslineResetIsUnknownAndThePercentIsKept", providerInputValidation.testOutOfRangeStatuslineResetIsUnknownAndThePercentIsKept),
+    ("testExtremeStatuslineResetDoesNotStickTheLimitsState", providerInputValidation.testExtremeStatuslineResetDoesNotStickTheLimitsState),
+    ("testGrokCountOutsideTheIntegerRangeIsRejected", providerInputValidation.testGrokCountOutsideTheIntegerRangeIsRejected),
+    ("testGrokInvalidCountDoesNotMoveTheBaseline", providerInputValidation.testGrokInvalidCountDoesNotMoveTheBaseline),
+    ("testGrokValidRecordsAreUnchanged", providerInputValidation.testGrokValidRecordsAreUnchanged),
+    ("testGrokOutOfRangeTimestampIsRejectedAndTheNextValidRecordCarriesTheGrowth", providerInputValidation.testGrokOutOfRangeTimestampIsRejectedAndTheNextValidRecordCarriesTheGrowth),
+    ("testGrokTimestampSourcesAreJudgedInOrder", providerInputValidation.testGrokTimestampSourcesAreJudgedInOrder),
+    ("testGrokInvalidStoredBaselineRebaselinesWithoutAnEvent", providerInputValidation.testGrokInvalidStoredBaselineRebaselinesWithoutAnEvent),
+    ("testResetConversionsOutsideTheDateDomainAreUnknown", providerInputValidation.testResetConversionsOutsideTheDateDomainAreUnknown),
+    ("testDiagnosticResetMinutesOutsideTheDateDomainAreUnknown", providerInputValidation.testDiagnosticResetMinutesOutsideTheDateDomainAreUnknown),
+])
+
 finishTestRun()
