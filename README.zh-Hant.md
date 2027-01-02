@@ -169,13 +169,14 @@ open "dist/AI Pet Usage.app"
 - 🚫 不需要帳號憑證 —— 沒有 app 帳號、不用登入。(可選的 OpenRouter credits 監控只是重用 opencode 已存的 key、僅作為請求標頭;app 永遠不會向你要憑證。)
 - 💬 app 啟動時 macOS 可能會詢問通知權限(通知預設開啟);可在 Settings → General 關閉通知。
 - 🧩 Provider 轉接器保持隔離,資料來源變動不影響寵物引擎。
+- 🗄️ **本版會保留本機歷史,不會自動清除。** 舊使用紀錄的自動刪除已暫停:保留期間(預設 92 天)只限制 app 與報告顯示哪些已儲存的紀錄,較舊的紀錄仍留在本機帳本中,帳本(以及 app 的記憶體用量)會持續變大。**Full Reindex**(Settings → Data & Privacy、`aipet reindex`)也因此在本版無法使用。若要清除本機歷史,請結束 app 並刪除其資料夾(見 [`PRIVACY.md`](PRIVACY.md))。
 
 ## ⚙️ 併行模型(app + CLI)
 
 app 與 `aipet` CLI 共用 `~/Library/Application Support/AIPetUsage/`。這在設計上是安全的:
 
 - CLI 的 `status`/`report` **預設唯讀** —— 直接呈現磁碟上既有的帳本與額度狀態(加 `--refresh` 才重新掃描 provider 記錄)。
-- 每個寫入階段(app 刷新、CLI `--refresh`、`reindex`)都會取得一把獨占的跨行程檔案鎖(`refresh.lock`,以 flock 實作)。無法在 60 秒內取得鎖的行程會略過寫入,在資料品質註記回報「refresh skipped」,並提供快取資料。
+- 每個寫入階段(app 刷新、CLI `--refresh`)都會取得一把獨占的跨行程檔案鎖(`refresh.lock`,以 flock 實作)。無法在 60 秒內取得鎖的行程會略過寫入,在資料品質註記回報「refresh skipped」,並提供快取資料。
 - 寫入前,每個行程都會與另一方的進度收斂(檔案大小改變時重載帳本、以每檔 max-offset 合併掃描狀態、重載額度狀態)。事件 ID 以內容為準恆定,任何重疊都會去重而非重複計數。
 
 ## 🧭 產品方向

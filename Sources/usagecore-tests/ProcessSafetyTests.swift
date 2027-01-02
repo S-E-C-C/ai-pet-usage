@@ -1,5 +1,5 @@
 import Foundation
-import UsageCore
+@testable import UsageCore
 
 // MARK: - 跨行程安全(code review findings 的回歸測試)
 
@@ -109,7 +109,7 @@ final class CompactionLockTests: XCTestCase {
 
         // init(以及唯讀的 dashboard())不得改寫帳本檔
         let coordinator = UsageCoordinator(dataDir: dataDir, settings: CoreSettings(),
-                                           adapters: [CodexAdapter(roots: [makeTempDir()])])
+                                           adapters: [CodexAdapter(roots: [makeTempDir()])], historyDeletion: .allowed)
         let semaphore = DispatchSemaphore(value: 0)
         Task {
             _ = await coordinator.dashboard()

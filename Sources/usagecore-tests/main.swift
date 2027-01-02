@@ -434,6 +434,21 @@ runSuite("CompactionLockTests", [
     ("testInitIsReadOnlyAndCompactionRunsUnderRefresh", compactionLock.testInitIsReadOnlyAndCompactionRunsUnderRefresh),
 ])
 
+let historyDeletion = HistoryDeletionContainmentTests()
+runSuite("HistoryDeletionContainmentTests", [
+    ("testRegeneratedShorterRetentionKeepsAllRowsOnDisk", historyDeletion.testRegeneratedShorterRetentionKeepsAllRowsOnDisk),
+    ("testRefreshKeepsExpiredRowsAndKeepsAppending", historyDeletion.testRefreshKeepsExpiredRowsAndKeepsAppending),
+    ("testRequestedFullReindexIsRefusedAndChangesNothing", historyDeletion.testRequestedFullReindexIsRefusedAndChangesNothing),
+    ("testInterruptedReindexCompletesWithoutDeletingHistory", historyDeletion.testInterruptedReindexCompletesWithoutDeletingHistory),
+    ("testInterruptedReindexWithIncompleteRescanKeepsIntentAndHistory", historyDeletion.testInterruptedReindexWithIncompleteRescanKeepsIntentAndHistory),
+    ("testResumeIsDeferredWhileARescannedIdIsHeldByAnUnreadableRow", historyDeletion.testResumeIsDeferredWhileARescannedIdIsHeldByAnUnreadableRow),
+    ("testResumeIsDeferredWhenARescannedIdIsHeldByARowTheGateDidNotVerify", historyDeletion.testResumeIsDeferredWhenARescannedIdIsHeldByARowTheGateDidNotVerify),
+    ("testNewDataQualityNotesMapToFixedShareSafeText", historyDeletion.testNewDataQualityNotesMapToFixedShareSafeText),
+    ("testProductionBuildReportsFullReindexUnavailable", historyDeletion.testProductionBuildReportsFullReindexUnavailable),
+    ("testCLIReindexIsRefusedBeforeTouchingTheDataFolder", historyDeletion.testCLIReindexIsRefusedBeforeTouchingTheDataFolder),
+    ("testCLIOutputInsideTheDataFolderIsRefused", historyDeletion.testCLIOutputInsideTheDataFolderIsRefused),
+])
+
 // RAM P0(2026-09-02):C parity / D scan-state 快取 oracle / B retention characterization
 let fiveHourParity = FiveHourBlockParityTests()
 runSuite("FiveHourBlockParityTests", [
@@ -1045,6 +1060,7 @@ runSuite("Limit49V3Tests", [
 let oc50gt = OpenCode50GroundTruthTests()
 runSuite("OpenCode50GroundTruthTests", [
     ("testRetentionThenMarkLossMustNotRecount", oc50gt.testRetentionThenMarkLossMustNotRecount),
+    ("testSuspendedDeletionKeepsExpiredCumulativeEventAndNeverRecounts", oc50gt.testSuspendedDeletionKeepsExpiredCumulativeEventAndNeverRecounts),
     ("testMarkLossWithoutCompactionMustNotRecountAndMustCountNewGrowth", oc50gt.testMarkLossWithoutCompactionMustNotRecountAndMustCountNewGrowth),
     ("testCrossProcessMustDeriveFromDurableAuthority", oc50gt.testCrossProcessMustDeriveFromDurableAuthority),
     ("testCursorMustNotHideRollback", oc50gt.testCursorMustNotHideRollback),
@@ -1078,6 +1094,10 @@ runSuite("OpenCode50AcceptanceTests", [
     ("testA1A3SourceRowGoneRecoveryReplaysExactPreparedEvent", oc50acc.testA1A3SourceRowGoneRecoveryReplaysExactPreparedEvent),
     ("testA2LedgerAlreadyHasEventFinalizesWithoutDuplicate", oc50acc.testA2LedgerAlreadyHasEventFinalizesWithoutDuplicate),
     ("testA4ExpiredPendingFinalizesWithoutResurrection", oc50acc.testA4ExpiredPendingFinalizesWithoutResurrection),
+    ("testA4SuspendedExpiredPendingIsReplayedNotDropped", oc50acc.testA4SuspendedExpiredPendingIsReplayedNotDropped),
+    ("testPendingHeldByUnreadableLedgerRowFailsClosed", oc50acc.testPendingHeldByUnreadableLedgerRowFailsClosed),
+    ("testSuspendedRebaselineReplaysExpiredPending", oc50acc.testSuspendedRebaselineReplaysExpiredPending),
+    ("testRebaselineRefusesPendingHeldByUnreadableLedgerRow", oc50acc.testRebaselineRefusesPendingHeldByUnreadableLedgerRow),
     ("testRetentionCutoffBoundariesMatchCompaction", oc50acc.testRetentionCutoffBoundariesMatchCompaction),
     ("testB2bMissingKnownAuthorityFailsClosed", oc50acc.testB2bMissingKnownAuthorityFailsClosed),
     ("testB2cAbsentAuthorityWithPriorEvidenceFailsClosed", oc50acc.testB2cAbsentAuthorityWithPriorEvidenceFailsClosed),

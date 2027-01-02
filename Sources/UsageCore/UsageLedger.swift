@@ -317,10 +317,18 @@ public final class UsageLedger {
 
     /// #50:某個決定性事件 id 是否已在帳本(含 raw-only 保留 id)。
     ///
-    /// **只在該事件未過期時才可作為證據** —— compaction 會把過期事件的 id 一併移除且不留
-    /// tombstone,故「不存在」對過期事件不可判定。呼叫端須先以 `isExpired` 分流。
+    /// 在會做 physical compaction 的模式下,**只在該事件未過期時才可作為證據** —— compaction 會把
+    /// 過期事件的 id 一併移除且不留 tombstone,故「不存在」對過期事件不可判定。(本版暫停 compaction,
+    /// 「不存在」即可信。)raw-only 保留 id 只證明「有一列佔用此 id」,不證明該 event 已可讀地入帳。
     public func containsEvent(id: String) -> Bool {
         ids.contains(id) || reservedRawIDs.contains(id)
+    }
+
+    /// 正面入帳證據:帳本有一列**可解碼**的事件使用此 id(不含 raw-only 保留 id)。
+    /// pending reconciliation 只憑這個結算 —— raw-only 佔用的 id 既無法重播(append 去重會吞掉)
+    /// 也無法證明已入帳。
+    public func containsDecodedEvent(id: String) -> Bool {
+        ids.contains(id)
     }
 
     /// v3.3 §1b O4 raw-only 在場證據:此 provider 是否有 classifier-rejected(raw-only)行

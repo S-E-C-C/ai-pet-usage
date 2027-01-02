@@ -430,7 +430,7 @@ final class CodexSourceBTests: XCTestCase {
         let reset = now.addingTimeInterval(3 * 3600)
         let fake = FakeCodexAdapter([codexReading(fiveHour: win(40, 300, reset), weekly: nil, at: now)])  // A 40% @ now(新)
         let dir = makeTempDir()
-        let coord = UsageCoordinator(dataDir: dir, settings: sbSettings(), adapters: [fake])
+        let coord = UsageCoordinator(dataDir: dir, settings: sbSettings(), adapters: [fake], historyDeletion: .allowed)
         sbSet(coord, [codexReading(fiveHour: win(19, 300, reset), weekly: nil,
                                    at: now.addingTimeInterval(-3600))])   // stash:STALE B 19% @ 1h 前
         // normal:A 新於 B → A 40% 勝(stale B 以 observedAt 自然落敗)。

@@ -233,7 +233,7 @@ final class Limit49V2Tests: XCTestCase {
                     ScanState(files: ["r\(round)": FileScanMark(offset: Int64(round), size: 1)]))
         }
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [adapter], limitsDurabilityOps: DurabilityOpsRecorder().ops)
+                                 adapters: [adapter], limitsDurabilityOps: DurabilityOpsRecorder().ops, historyDeletion: .allowed)
         _ = runRefresh(c)                 // baseline 60
         _ = runRefresh(c, full: true)     // requested full + cumulative → else 路徑;45 應立即下修
         let text = String(data: (try? Data(contentsOf: dir.appendingPathComponent("limits-state.json"))) ?? Data(),
@@ -268,14 +268,14 @@ final class Limit49V2Tests: XCTestCase {
         }
         let rec = DurabilityOpsRecorder()
         let c1 = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                  adapters: [makeAdapter()], limitsDurabilityOps: rec.ops)
+                                  adapters: [makeAdapter()], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh(c1)                 // baseline 60(watermark r1 persisted)
         rec.failSyncFile = true
         _ = runRefresh(c1, full: true)     // full 失敗:C-MF2 空 watermark 已 durable;limits commit 失敗
         // process death:全新 coordinator(pending set 消失)
         let rec2 = DurabilityOpsRecorder()
         let c2 = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                  adapters: [makeAdapter()], limitsDurabilityOps: rec2.ops)
+                                  adapters: [makeAdapter()], limitsDurabilityOps: rec2.ops, historyDeletion: .allowed)
         _ = runRefresh(c2)                 // ordinary 輪;row 2:durable intent(pre-clear)⇒ full 續跑
         let text = String(data: (try? Data(contentsOf: dir.appendingPathComponent("limits-state.json"))) ?? Data(),
                           encoding: .utf8) ?? ""

@@ -157,7 +157,7 @@ final class Limit49V3Tests: XCTestCase {
         }
         let settings = CoreSettings(enabledProviders: ["pa", "pb"])
         let c1 = UsageCoordinator(dataDir: dir, settings: settings,
-                                  adapters: [makeA(), makeB()], limitsDurabilityOps: rec.ops)
+                                  adapters: [makeA(), makeB()], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh(c1)   // baseline:gen[pa]=1, gen[pb]=1, acks=1
         XCTAssertEqual(readLimits(dir)["pa"]?.reconcileGeneration, 1, "前置 gen[pa]=1")
         rec.failSyncFile = true   // requested full:A(先)ingest 失敗;B 的 closure 中途解除 → B 成功
@@ -170,7 +170,7 @@ final class Limit49V3Tests: XCTestCase {
         XCTAssertEqual(scan["pa"]?.pendingFullReconcile, true, "R7(amended):pre-clear 豎起顯式 durable intent")
         // process death → restart(全新 coordinator;fail 已解除)
         let c2 = UsageCoordinator(dataDir: dir, settings: settings,
-                                  adapters: [makeA(), makeB()], limitsDurabilityOps: DurabilityOpsRecorder().ops)
+                                  adapters: [makeA(), makeB()], limitsDurabilityOps: DurabilityOpsRecorder().ops, historyDeletion: .allowed)
         _ = runRefresh(c2)
         let lim2 = readLimits(dir), scan2 = readScan(dir)
         XCTAssertEqual(lim2["pa"]?.reconcileGeneration, 2,
@@ -323,7 +323,7 @@ final class Limit49V3Tests: XCTestCase {
         let dir = makeTempDir()
         let rec = DurabilityOpsRecorder()
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [makeReplayAdapter("codex")], limitsDurabilityOps: rec.ops)
+                                 adapters: [makeReplayAdapter("codex")], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh(c)   // gen=1, ack=1, wm=r1
         rec.failSyncFile = true
         _ = runRefresh(c, full: true)   // pre-clear durable;full ingest 失敗 → 凍結於 intent 態
@@ -488,7 +488,7 @@ final class Limit49V3Tests: XCTestCase {
         let dir = makeTempDir()
         let rec = DurabilityOpsRecorder()
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [makeReplayAdapter("codex")], limitsDurabilityOps: rec.ops)
+                                 adapters: [makeReplayAdapter("codex")], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh(c)                    // gen=1, ack=1
         rec.failSyncFile = true
         let oFail = runRefresh(c, full: true)   // requested full 失敗:intent 凍結
@@ -807,7 +807,7 @@ final class Limit49V3Tests: XCTestCase {
         }
         let rec = DurabilityOpsRecorder()
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [adapter], limitsDurabilityOps: rec.ops)
+                                 adapters: [adapter], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh(c)                    // baseline 60
         rec.failSyncFile = true
         let out = runRefresh(c, full: true)  // requested full:append 成功、limits fold 失敗
@@ -833,7 +833,7 @@ final class Limit49V3Tests: XCTestCase {
         }
         let rec = DurabilityOpsRecorder()
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [adapter], limitsDurabilityOps: rec.ops)
+                                 adapters: [adapter], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh(c)                    // r1 baseline(gen=1)
         rec.failSyncFile = true
         _ = runRefresh(c, full: true)        // r2 requested full 失敗 → intent 凍結
@@ -863,7 +863,7 @@ final class Limit49V3Tests: XCTestCase {
         }
         let rec = DurabilityOpsRecorder()
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [adapter], limitsDurabilityOps: rec.ops)
+                                 adapters: [adapter], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh(c)   // baseline(gen=1)
         // requested full 輪:preflight 探測 unavailable(prefill .preservedUnavailable)、
         // 主迴圈 guard 探測 available(真正 attempt)→ limits fold 失敗。

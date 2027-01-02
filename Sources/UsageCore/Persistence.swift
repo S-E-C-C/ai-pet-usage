@@ -18,6 +18,18 @@ public enum AppPaths {
     public static func ensureDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
+
+    /// `url`(可尚不存在)是否落在 `directory` 之內(含其本身)。兩側都先標準化並解析**父目錄**的
+    /// symlink(經由連結目錄指進資料夾也算);比較不分大小寫(預設 APFS 不分大小寫,寧可多擋)。
+    /// 目的地本身若是 symlink,原子 rename 取代的是連結而非其目標,故不需解析檔名本身。
+    public static func isInside(_ url: URL, directory: URL) -> Bool {
+        let std = url.standardizedFileURL
+        let parent = std.deletingLastPathComponent().resolvingSymlinksInPath()
+        let target = parent.appendingPathComponent(std.lastPathComponent).standardizedFileURL.path.lowercased()
+        var dir = directory.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        while dir.count > 1 && dir.hasSuffix("/") { dir.removeLast() }
+        return target == dir || target.hasPrefix(dir == "/" ? "/" : dir + "/")
+    }
 }
 
 public enum JSONCodecError: Error {

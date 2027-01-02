@@ -87,19 +87,38 @@ public struct RefreshOutcome: Sendable {
     public var transitions: [LimitTransition]
     public var dashboard: DashboardState
     public var insertedEvents: Int
-    /// 另一個行程(app ↔ CLI)正持有資料鎖,本次刷新未執行寫入。
+    /// 本次刷新未執行寫入:另一個行程(app ↔ CLI)持有資料鎖、刷新進行中、狀態檔不可讀,
+    /// 或請求的 Full Reindex 在本版不可用(此時另設 `fullReindexUnavailable`)。
     public var skipped: Bool
     /// #48 §7:fullReindex 時逐 requested provider 的 data action(增量刷新為空)。
     public var providerOutcomes: [String: ProviderDataAction]
+    /// 請求的 Full Reindex 因本版暫停歷史刪除而被拒絕(未取鎖、未掃描、未寫入)。
+    /// 此時 `skipped` 也為 true(本次未寫入);呼叫端須先看本旗標,不得把它當成鎖被佔用 / 刷新進行中 /
+    /// 狀態檔不可讀來回報。
+    public var fullReindexUnavailable: Bool
 
     public init(transitions: [LimitTransition], dashboard: DashboardState, insertedEvents: Int,
-                skipped: Bool = false, providerOutcomes: [String: ProviderDataAction] = [:]) {
+                skipped: Bool = false, providerOutcomes: [String: ProviderDataAction] = [:],
+                fullReindexUnavailable: Bool = false) {
         self.transitions = transitions
         self.dashboard = dashboard
         self.insertedEvents = insertedEvents
         self.skipped = skipped
         self.providerOutcomes = providerOutcomes
+        self.fullReindexUnavailable = fullReindexUnavailable
     }
+}
+
+/// 歷史刪除政策(internal:不是 retention policy API)。`.suspended` = 本版 production:
+/// 不做自動 physical compaction、拒絕請求的 Full Reindex、不以「過期」為由結算 pending;較早版本中斷的
+/// Full Reindex 續跑只在 main 的提交前判定通過、且不會去重掉任何未經驗證的同 id 事件時,才以 append 完成,
+/// 否則延後(intent 保留,什麼都不寫)。
+/// `.allowed` = 先前的刪除行為,只保留給既有刪除機制的測試(`@testable`)與日後重新啟用。
+enum HistoryDeletionPolicy: Sendable, Equatable {
+    case suspended
+    case allowed
+
+    static let production: HistoryDeletionPolicy = .suspended
 }
 
 public enum ReportKind: Sendable {
@@ -190,7 +209,18 @@ public struct WatchPlan: Sendable, Equatable {
 /// 串起 adapters → 帳本 → 限額引擎,對 UI/CLI 提供單一入口。
 /// 每個 adapter 獨立失敗(規格要求),不會拖垮其他 provider 或寵物。
 public actor UsageCoordinator {
+    /// 本版是否提供 Full Reindex。它會以 retention cutoff 取代整個 provider 切片(刪除較舊的歷史列),
+    /// 而本版暫停所有歷史刪除 ⇒ 不提供。App 與 CLI 依此停用入口(唯讀旗標,非政策設定)。
+    public static var fullReindexAvailable: Bool { HistoryDeletionPolicy.production == .allowed }
+    /// App、CLI 與 data-quality 共用的**同一句**原因(App 停用按鈕的說明亦以此開頭)。
+    public static let fullReindexUnavailableReason =
+        "Full reindex is unavailable in this build: automatic deletion of usage history is suspended, so the ledger cannot be rebuilt."
+    /// 請求被拒時(CLI `aipet reindex`、coordinator data-quality 註記)的完整訊息。
+    public static let fullReindexUnavailableMessage = fullReindexUnavailableReason + " No data was changed."
+
     public let dataDir: URL
+    /// 歷史刪除政策(production 恆為 `.production`;僅 tests 經 internal init 改成 `.allowed`)。
+    let historyDeletion: HistoryDeletionPolicy
     private var settings: CoreSettings
     private let adapters: [ProviderAdapter]
     private let ledger: UsageLedger
@@ -304,7 +334,8 @@ public actor UsageCoordinator {
         let gen = limits.reconcileGeneration(for: pid)
         guard let ack = scanStates[pid]?.ackGeneration else { return nil }
         guard let g = gen else {
-            return "scan-state acks generation \(ack) but limits has no reconciliation identity (row 8) — fail closed; explicit reindex required"
+            // 本版不提供 Full Reindex(且它從未清除 poison)⇒ 不得建議使用者去執行它;如實說明狀態。
+            return "scan-state acks generation \(ack) but limits has no reconciliation identity (row 8) — fail closed; this provider stays paused and its history is preserved (no in-app repair in this build)"
         }
         if g < ack {
             return "scan-state acks generation \(ack) ahead of limits generation \(g) (row 5) — fail closed; limits store appears rolled back"
@@ -419,13 +450,22 @@ public actor UsageCoordinator {
         } else if case .rejected(let why) = authority {
             return .failed("existing authority is unreadable — resolve it before re-baselining: \(why)")
         }
+        // settle 可能已把 pending 的 event 重播進帳本(durable append)—— 之後任何失敗訊息都不得宣稱
+        // 「沒有改變任何狀態」;重播的列保留,下一次刷新以「帳本已有該列」結算 pending。
+        var replayedDuringSettle = 0
         if existing.values.contains(where: { $0.pending != nil }) {
             let settled = settlePendings(existing, pid: pid)
-            guard settled.allSatisfy({ $0.value.pending == nil }) else {
-                return .failed("outstanding reconciliation could not be settled — re-baseline refused so that no committed usage is discarded")
+            replayedDuringSettle = settled.replayed
+            guard settled.anchors.allSatisfy({ $0.value.pending == nil }) else {
+                let why = settled.failure.map { " (\($0))" } ?? ""
+                let kept = replayedDuringSettle > 0
+                    ? "; \(replayedDuringSettle) pending usage event(s) were replayed into the ledger and stay recorded" : ""
+                return .failed("outstanding reconciliation could not be settled\(why)\(kept) — re-baseline refused so that no committed usage is discarded")
             }
-            existing = settled
+            existing = settled.anchors
         }
+        let replayKept = replayedDuringSettle > 0
+            ? " (\(replayedDuringSettle) pending usage event(s) were replayed into the ledger and stay recorded)" : ""
 
         // F5(grok-50-r2):成功完成的 re-baseline 本身就是一次 complete census —— 記下其
         // 開始時刻,成功 durable 寫入時經由**同一個** saveAnchors helper 推進
@@ -438,17 +478,20 @@ public actor UsageCoordinator {
             derivation = try ca.censusCumulative(anchors: existing, scanState: ScanState(),
                                                  boundaryMs: nil, establishAll: true)
         } catch {
+            if replayedDuringSettle > 0 {
+                return .failed("source census failed — \(replayedDuringSettle) pending usage event(s) were replayed into the ledger and stay recorded; the re-baseline was not applied: \(error)")
+            }
             return .failed("source census failed — no accounting state was changed: \(error)")
         }
         // 防禦:establishment 依定義不得產生事件。
         guard derivation.events.isEmpty else {
-            return .failed("internal invariant violated — re-baseline must not produce usage events")
+            return .failed("internal invariant violated — re-baseline must not produce usage events\(replayKept)")
         }
         // X4:re-baseline 是顯式 all-or-nothing recovery —— 任何無法納入 census 的列都使
         // 本輪無法認證 complete census(F5 boundary 是 re-baseline 的核心產物),整體失敗、
         // 不留 partial recovery state(與既有「任一步驟失敗即整體失敗」哲學一致)。
         guard derivation.excludedRows == 0 else {
-            return .failed("\(derivation.excludedRows) source row(s) cannot join the census — the re-baseline cannot certify a complete census; repair the source first")
+            return .failed("\(derivation.excludedRows) source row(s) cannot join the census — the re-baseline cannot certify a complete census; repair the source first\(replayKept)")
         }
 
         // R2:自既有 authority 出發,只 upsert 當下可觀測者 —— 暫時缺席 ≠ 刪除。
@@ -461,9 +504,9 @@ public actor UsageCoordinator {
         } catch let u as AuthorityOutcomeUnknown {
             // F2:同 refresh 路徑 —— in-memory authority 失效,任何後續 accounting 前先 reconcile。
             authorityWriteOutcomeUnknown = true
-            return .outcomeUnknown(u.detail)
+            return .outcomeUnknown(u.detail + replayKept)
         } catch {
-            return .failed("durable write failed — previous accounting state remains authoritative: \(error)")
+            return .failed("durable write failed — previous accounting state remains authoritative\(replayKept): \(error)")
         }
         return .ok(sessions: fresh.count)
     }
@@ -505,31 +548,68 @@ public actor UsageCoordinator {
         loadedAuthorityDurabilityConfirmed = true
     }
 
-    /// R2:把所有未完成的 pending 依 P3 recovery 規則 settle(過期即 finalize;帳本已有即 finalize;
-    /// 否則重播 Pending 保存的那個 event)。回傳 settle 後的 anchors;未能完成者其 pending 仍在。
-    private func settlePendings(_ anchors: [IncarnationKey: CumulativeAnchor],
-                                pid: String) -> [IncarnationKey: CumulativeAnchor] {
+    /// pending 結算判定 —— refresh 的 P3 recovery 與 re-baseline 的 settle **共用同一規則**。
+    enum PendingSettlement: Equatable {
+        /// 僅 `.allowed`(舊刪除行為):event 已過期 ⇒ 不重播直接結算(該段歷史本就會被刪除)。
+        case finalizeExpired
+        /// 帳本已有**可解碼**的同 id 列 ⇒ 該 operation 已提交,結算。
+        case finalizeCommitted
+        /// 帳本沒有此 id ⇒ 重播 Pending 保存的那個 event,落盤成功後才結算。
+        case replay
+        /// 只有「無法解碼、但 id 被保留」的列佔用此 id:重播會被 id 去重吞掉,也無法證明已入帳
+        /// ⇒ 不結算、不重播,呼叫端 fail closed(pending 保留,可日後恢復)。
+        case conflict
+    }
+
+    static let pendingConflictReason =
+        "a pending reconciliation cannot settle: its operation id is held by a ledger row that cannot be read"
+
+    /// 中斷的 Full Reindex 在本版以「不刪除」方式完成時的 data-quality 註記。
+    static let resumedWithoutDeletionNote =
+        "resumed full reconciliation (row 2) completed without deleting history — rescanned rows were merged by id (history deletion is suspended in this build)"
+
+    func settlementDecision(for pend: PendingReconciliation, now: Date) -> PendingSettlement {
+        // 本版暫停歷史刪除 ⇒ 年齡不是結算依據:過期 event 照樣重播(在 retention 視窗外不可見,但不遺失)。
+        if historyDeletion == .allowed,
+           UsageLedger.isExpired(pend.event.timestamp, retentionDays: settings.retentionDays, now: now) {
+            return .finalizeExpired
+        }
+        if ledger.containsDecodedEvent(id: pend.event.id) { return .finalizeCommitted }
+        if ledger.containsEvent(id: pend.event.id) { return .conflict }
+        return .replay
+    }
+
+    /// R2:把所有未完成的 pending 依 `settlementDecision` settle。回傳 settle 後的 anchors(未能完成者其
+    /// pending 仍在)、實際重播落盤的筆數,以及無法完成的原因(conflict 或落盤失敗的實際錯誤)。
+    private func settlePendings(_ anchors: [IncarnationKey: CumulativeAnchor], pid: String)
+        -> (anchors: [IncarnationKey: CumulativeAnchor], replayed: Int, failure: String?) {
         var out = anchors
         var replay: [UsageEvent] = []
+        var failure: String?
+        let now = Date()
         for (k, anchor) in anchors {
             guard let pend = anchor.pending else { continue }
-            if UsageLedger.isExpired(pend.event.timestamp, retentionDays: settings.retentionDays, now: Date())
-                || ledger.containsEvent(id: pend.event.id) {
+            switch settlementDecision(for: pend, now: now) {
+            case .finalizeExpired, .finalizeCommitted:
                 out[k] = CumulativeAnchor(epoch: anchor.epoch, accountedThrough: pend.target)
-            } else {
+            case .replay:
                 replay.append(pend.event)
+            case .conflict:
+                failure = Self.pendingConflictReason
             }
         }
-        guard !replay.isEmpty else { return out }
-        _ = ledger.append(replay)
-        guard ledger.writeError == nil else { return out }   // 未能落盤 ⇒ pending 保留 ⇒ 呼叫端失敗
+        guard !replay.isEmpty else { return (out, 0, failure) }
+        let appended = ledger.append(replay)
+        if let we = ledger.writeError {   // 未能落盤 ⇒ pending 保留 ⇒ 呼叫端失敗(帶實際原因)
+            return (out, 0, "ledger write failed: \(we)")
+        }
         let done = Set(replay.map(\.id))
         for (k, anchor) in out {
             if let pend = anchor.pending, done.contains(pend.event.id) {
                 out[k] = CumulativeAnchor(epoch: anchor.epoch, accountedThrough: pend.target)
             }
         }
-        return out
+        return (out, appended, failure)
     }
 
     /// #48 gate 判定(純函式,可測):whole-file raw canonicalization → per-provider baseline 切片 →
@@ -611,6 +691,16 @@ public actor UsageCoordinator {
                   limitsDurabilityOps: .production)
     }
 
+    /// internal(tests-only via `@testable`):指定歷史刪除政策。既有刪除機制(compaction / Full Reindex
+    /// 取代)的測試以 `.allowed` 建構;production 一律經 public init(恆為 `.production`)。
+    init(dataDir: URL? = nil, settings: CoreSettings = CoreSettings(),
+         adapters: [ProviderAdapter]? = nil, refreshLockTimeout: TimeInterval = 60,
+         readOnly: Bool = false, historyDeletion: HistoryDeletionPolicy) {
+        self.init(dataDir: dataDir, settings: settings, adapters: adapters,
+                  refreshLockTimeout: refreshLockTimeout, readOnly: readOnly,
+                  limitsDurabilityOps: .production, historyDeletion: historyDeletion)
+    }
+
     /// production wiring 的 adapter 列表(internal:tests 走訪它驗 capability 宣告集合,不另抄一份)。
     /// adapter init 皆無 I/O(只組 URL)。
     static let defaultProductionAdapters: [any ProviderAdapter] = [
@@ -623,9 +713,11 @@ public actor UsageCoordinator {
          adapters: [ProviderAdapter]? = nil, refreshLockTimeout: TimeInterval = 60,
          readOnly: Bool = false, limitsDurabilityOps: DurabilityOps,
          anchorDurabilityOps: DurabilityOps? = nil,
-         ledgerDurabilityOps: DurabilityOps? = nil) {
+         ledgerDurabilityOps: DurabilityOps? = nil,
+         historyDeletion: HistoryDeletionPolicy = .production) {
         let dir = dataDir ?? AppPaths.dataDirectory()
         self.dataDir = dir
+        self.historyDeletion = historyDeletion
         self.settings = settings
         // opencode 預設**停用**(enabledProviders 預設集不含它;R1 雙審裁決:db 與 OAuth
         // 憑證同檔,保守側勝出)——註冊於此使 Settings → Providers 顯示啟用開關。
@@ -782,6 +874,17 @@ public actor UsageCoordinator {
 
     public func refresh(fullReindex: Bool = false) async -> RefreshOutcome {
         let now = Date()
+        // 本版暫停歷史刪除:請求的 Full Reindex(以 retention cutoff 取代整個 provider 切片)一律拒絕 ——
+        // 在取鎖、掃描與任何寫入之前;以獨立訊號回報,不偽裝成一般刷新,也不與鎖衝突混用。
+        // not-attempted 涵蓋**所有** enabled provider id(含沒有 adapter 的設定殘留)。
+        if fullReindex && historyDeletion == .suspended {
+            var dash = dashboard(now: now)
+            dash.dataQuality.append(Self.fullReindexUnavailableMessage)
+            var outcomes: [String: ProviderDataAction] = [:]
+            for pid in settings.enabledProviders { outcomes[pid] = .notAttempted }
+            return RefreshOutcome(transitions: [], dashboard: dash, insertedEvents: 0, skipped: true,
+                                  providerOutcomes: outcomes, fullReindexUnavailable: true)
+        }
         if refreshInFlight {
             var dash = dashboard(now: now)
             dash.dataQuality.append("refresh skipped — a refresh is already in progress")
@@ -851,7 +954,10 @@ public actor UsageCoordinator {
         // 的 fixed cutoff snapshot(same-snapshot 紀律:compactRawPreserving 以同一 now 求
         // cutoff 一次)。未達門檻時過期行合法暫存 —— logical layer(§1)保證 product 不可見,
         // §3 projection 保證 gate 不把它們判成 history loss。
-        if ledger.shouldPhysicallyCompact(retentionDays: settings.retentionDays, now: now) {
+        // 本版暫停歷史刪除(`.suspended`):不做自動 physical compaction —— retention 只是顯示視窗,
+        // 過期列留在磁碟上(product 仍不可見);設定檔遺失/重建成預設值也不會因此刪掉歷史。
+        if historyDeletion == .allowed,
+           ledger.shouldPhysicallyCompact(retentionDays: settings.retentionDays, now: now) {
             // gate-r2 luna L1-殘餘:讀不到 raw 或 canonicalization 失敗**一律**跳過 compact(fail closed)
             // ——typed 重寫會消滅 malformed/duplicate/unknown-key raw 證據,不得在可疑/不可驗檔上發生。
             // Memory P2 Option C(C1):此 guard 只需 success/failure 判決,改用 validate-only 入口——
@@ -938,6 +1044,9 @@ public actor UsageCoordinator {
                         providerLastOkAt[pid] = now
                         let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86400)
                         let freshKept = result.events.filter { $0.timestamp >= cutoff }
+                        // 本版暫停歷史刪除(`.suspended`)時,此處只可能是較早版本中斷的 Full Reindex 續跑(row 2;
+                        // requested 已在 refresh 開頭被拒)。下列提交前判定與 main 完全相同、兩種政策共用:任一不成立
+                        // ⇒ 延後(不寫帳本 / limits / scan state,intent 保留,下輪再試)。差別只在 `.pass` 之後。
                         if let reason = compactBlockedReason {
                             // 契約 step 4(luna L2)/luna L1:compact 失敗或 raw 可疑 ⇒ 不得比較,全量 preserve。
                             fullReindexPreservedProviderIds.insert(pid)
@@ -984,6 +1093,47 @@ public actor UsageCoordinator {
                         switch Self.monotonicGateDecision(baselineRaw: baselineRaw, providerId: pid, candidate: freshKept,
                                                           retentionDays: settings.retentionDays, now: now) {
                         case .pass:
+                            if historyDeletion == .suspended {
+                                // 不 replace:以 id 去重的 append 併入同一份 retained candidate,既有列(含 retention
+                                // 視窗外的)一律保留。append 的去重會略過「帳本已有同 id」的重掃事件 —— 只有 gate 剛驗證
+                                // 為相同的列(本 provider、retention 視窗內、可讀)才可作為「已入帳」的證據;同 id 若被
+                                // 讀不出的列、他 provider 的列或視窗外的列佔住,略過就等於靜默丟掉一筆有效事件 ⇒
+                                // 不提交、保留 intent,以與 gate 相同的 history-mismatch 訊息延後。
+                                var verified: Set<String> = []
+                                ledger.forEachEvent(in: DateInterval(start: cutoff, end: .distantFuture), providerId: pid) {
+                                    verified.insert($0.id)
+                                }
+                                let unverifiedHeld = freshKept.filter {
+                                    ledger.containsEvent(id: $0.id) && !verified.contains($0.id)
+                                }.count
+                                if unverifiedHeld > 0 {
+                                    fullReindexPreservedProviderIds.insert(pid)
+                                    refreshQualityNotes.append("\(pid): reindex blocked — history mismatch (retained 0, missing 0, changed \(unverifiedHeld), duplicate 0, canonicalization 0)")
+                                    parseErrorCounts[pid] = result.parseErrors
+                                    refreshErrors[pid] = nil
+                                    continue
+                                }
+                                inserted += ledger.append(freshKept)
+                                if let we = ledger.writeError { throw we }   // 落盤失敗 → catch;intent 保留,下輪重試
+                                switch limits.ingest(readings: result.rateLimits, settings: settings, fullReindex: true,
+                                                     now: now, reconcilingProvider: pid) {
+                                case .unchanged:
+                                    adoptScanState(pid, newState)
+                                    refreshErrors[pid] = nil
+                                    refreshQualityNotes.append("\(pid): \(Self.resumedWithoutDeletionNote)")
+                                case .committed(let t):
+                                    adoptScanState(pid, newState)
+                                    transitions += t
+                                    refreshErrors[pid] = nil
+                                    refreshQualityNotes.append("\(pid): \(Self.resumedWithoutDeletionNote)")
+                                case .failed(let err):
+                                    // limits durable commit 未成立 ⇒ watermark 不推、intent 保留 ⇒ 下輪 row 2 再續跑。
+                                    refreshQualityNotes.append("\(pid): limits durable save failed — full reconciliation will resume next refresh (row 2)")
+                                    refreshErrors[pid] = String(describing: err)
+                                }
+                                parseErrorCounts[pid] = result.parseErrors
+                                continue
+                            }
                             // C-MF2 安全排序:先把此 provider 的 watermark 持久化為空,再 replace,最後才提交 newState。
                             // #83 R4:pre-clear 保留 acknowledged generation(寫入當下 gen——該 gen 已 durable
                             // committed,R5 允許)並豎起顯式 durable full intent(R7 amended:唯一寫出點在此);
@@ -1101,19 +1251,31 @@ public actor UsageCoordinator {
                     }
 
                     // P3 recovery —— 完全不依賴來源列是否仍存在。
+                    // 結算規則與 re-baseline 共用 `settlementDecision`(本版不以年齡結算;只認可解碼的同 id 列)。
                     var recoveryEvents: [UsageEvent] = []
+                    var settlementConflict = false
                     for (k, anchor) in anchors {
                         guard let pend = anchor.pending else { continue }
-                        if UsageLedger.isExpired(pend.event.timestamp,
-                                                 retentionDays: settings.retentionDays, now: now) {
-                            // 過期 span 對任何可觀測聚合的貢獻恆為 0 ⇒ finalize、不 resurrection。
+                        switch settlementDecision(for: pend, now: now) {
+                        case .finalizeExpired:
+                            // 僅 `.allowed`:過期 span 對任何可觀測聚合的貢獻恆為 0 ⇒ finalize、不 resurrection。
                             anchors[k] = CumulativeAnchor(epoch: anchor.epoch, accountedThrough: pend.target)
                             refreshQualityNotes.append("\(pid): reconciliation intent older than retention — finalized without replay")
-                        } else if ledger.containsEvent(id: pend.event.id) {
+                        case .finalizeCommitted:
                             anchors[k] = CumulativeAnchor(epoch: anchor.epoch, accountedThrough: pend.target)
-                        } else {
+                        case .replay:
                             recoveryEvents.append(pend.event)   // 重播 Pending 保存的**那個** event
+                        case .conflict:
+                            settlementConflict = true
                         }
+                    }
+                    if settlementConflict {
+                        // 無法重播、也無法證明已入帳 ⇒ 本 provider 本輪 fail closed:零 append、零 anchor 推進
+                        //(上面的記憶體結算不落盤);pending 保留,日後可恢復。
+                        let msg = "\(Self.pendingConflictReason) — cumulative accounting is paused for this provider; history preserved"
+                        refreshErrors[pid] = msg
+                        refreshQualityNotes.append("\(pid): \(msg)")
+                        continue
                     }
                     if !recoveryEvents.isEmpty {
                         inserted += ledger.append(recoveryEvents)

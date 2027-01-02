@@ -1,5 +1,5 @@
 import Foundation
-import UsageCore
+@testable import UsageCore
 import PetCore
 
 // MARK: - FeedingEngine
@@ -558,7 +558,8 @@ final class CoordinatorIntegrationTests: XCTestCase {
             adapters: [
                 CodexAdapter(roots: [codexRoot]),
                 ClaudeCodeAdapter(roots: [missingClaudeRoot], statuslineFiles: [], planConfigFiles: [])
-            ]
+            ],
+            historyDeletion: .allowed   // Full Reindex 機制本身(本版 production 停用)
         )
 
         let expectation = DispatchSemaphore(value: 0)

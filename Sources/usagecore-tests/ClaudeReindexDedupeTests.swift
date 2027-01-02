@@ -28,7 +28,9 @@ final class ClaudeReindexDedupeTests: XCTestCase {
     private func refresh(_ dir: URL, _ adapter: ProviderAdapter, full: Bool) -> RefreshOutcome {
         var settings = CoreSettings()
         settings.enabledProviders = [adapter.providerId]
-        let coordinator = UsageCoordinator(dataDir: dir, settings: settings, adapters: [adapter])
+        // Full Reindex 機制本身(本版 production 停用)以 `.allowed` 驗證;一般刷新維持 production 政策。
+        let coordinator = UsageCoordinator(dataDir: dir, settings: settings, adapters: [adapter],
+                                           historyDeletion: full ? .allowed : .production)
         let done = DispatchSemaphore(value: 0)
         var outcome: RefreshOutcome?
         Task { outcome = await coordinator.refresh(fullReindex: full); done.signal() }
