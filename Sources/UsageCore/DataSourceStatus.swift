@@ -61,9 +61,22 @@ public enum SourceHealth: String, Codable, Sendable, Comparable {
 public enum RecoveryAction: Equatable, Codable, Sendable {
     case none
     case reLogin(cli: String)           // 「跑一次 <cli> 任意指令重登」
+    case reLoginInstruction(String)     // 非 CLI 來源的純文字重登指引(如 Cursor bearer JWT)
     case retryLater                     // 退避中/暫時性
     case updateApp                      // schemaKilled:等 app 更新
     case reEnableToggle                 // 使用者關閉;開回即恢復
+
+    /// 封閉 recovery 文案(契約 §1;絕不顯示原始錯誤)。
+    public var displayText: String? {
+        switch self {
+        case .none: return nil
+        case .reEnableToggle: return "Enable it in the Providers tab to resume."
+        case .retryLater: return "Will keep retrying automatically."
+        case .reLogin(let cli): return "Run `\(cli)` once in a terminal to re-log in."
+        case .reLoginInstruction(let message): return message
+        case .updateApp: return "The provider changed its format — update the app."
+        }
+    }
 }
 
 /// 出處註記(契約 §2;封閉 enum,r3 ultra#9)。
@@ -244,16 +257,27 @@ public enum HealthDisplay {
     /// 恢復動作映射(封閉;契約 §1/§5)。
     public static func recovery(for health: SourceHealth, presence: SourcePresence,
                                 cli: String) -> RecoveryAction {
+        recovery(for: health, presence: presence, authAction: .reLogin(cli: cli))
+    }
+
+    /// 非 CLI 來源的恢復動作映射(直接顯示純文字重登指引,不包成終端機指令)。
+    public static func recovery(for health: SourceHealth, presence: SourcePresence,
+                                instruction: String) -> RecoveryAction {
+        recovery(for: health, presence: presence, authAction: .reLoginInstruction(instruction))
+    }
+
+    private static func recovery(for health: SourceHealth, presence: SourcePresence,
+                                 authAction: RecoveryAction) -> RecoveryAction {
         switch presence {
         case .disabled: return .reEnableToggle
         case .unavailable(let r):
-            return r == .notLoggedIn ? .reLogin(cli: cli) : .none
+            return r == .notLoggedIn ? authAction : .none
         case .active: break
         }
         switch health {
         case .ok, .stale: return .none
         case .transientError, .rateLimited: return .retryLater
-        case .authExpired: return .reLogin(cli: cli)
+        case .authExpired: return authAction
         case .schemaKilled: return .updateApp
         }
     }

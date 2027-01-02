@@ -151,8 +151,11 @@ final class AntigravityQuotaThrottleTests: XCTestCase {
                            now: { now }, quotaFetcher: { calls += 1; return nil })
         let (_, state) = try a.refreshUsage(state: ScanState())
         let secondLine = #"{"step_index":2,"created_at":"2026-12-07T00:00:01Z","input_tokens":1,"output_tokens":1,"model":"m"}"#
-        try (line + "\n" + secondLine + "\n")
-            .write(to: transcript, atomically: true, encoding: .utf8)
+        // Append on the same file. An atomic rewrite is a new inode and is read from byte 0.
+        let handle = try FileHandle(forWritingTo: transcript)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((secondLine + "\n").utf8))
+        try handle.close()
         now = t0.addingTimeInterval(1)
         let (result, _) = try a.refreshUsage(state: state)
         XCTAssertEqual(calls, 1)

@@ -929,6 +929,15 @@ struct AgentCard: View {
 private struct RangeControls: View {
     @Binding var selection: RangeSelection
     let reload: () async -> Void
+    @State private var draftStart: Date
+    @State private var draftEnd: Date
+
+    init(selection: Binding<RangeSelection>, reload: @escaping () async -> Void) {
+        self._selection = selection
+        self.reload = reload
+        self._draftStart = State(initialValue: selection.wrappedValue.customStart)
+        self._draftEnd = State(initialValue: selection.wrappedValue.customEnd)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -940,10 +949,14 @@ private struct RangeControls: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .onChange(of: selection.preset) {
+                draftStart = selection.customStart
+                draftEnd = selection.customEnd
                 Task { await reload() }
             }
             Spacer()
         }
+        .onChange(of: selection.customStart) { _, newValue in draftStart = newValue }
+        .onChange(of: selection.customEnd) { _, newValue in draftEnd = newValue }
 
         if selection.preset == .custom {
             // Custom 區間(Usage-M3 A1 r3,owner 裁決):preset 列下方的**平鋪 inline 篩選列** —— 無標題、無卡片容器
@@ -952,15 +965,19 @@ private struct RangeControls: View {
             // 語意色。語意不變:只編日期不 reload(Projects 的選取保留),Apply 才 reload。Projects 與 Models 分頁共用。
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 customFieldLabel("From")
-                customDateField("From", selection: $selection.customStart)
+                customDateField("From", selection: $draftStart)
                 Text(Image(systemName: "arrow.right"))
                     .font(.caption)
                     .foregroundStyle(Theme.textMuted)
                     .padding(.horizontal, 4)
                     .accessibilityHidden(true)
                 customFieldLabel("To")
-                customDateField("To", selection: $selection.customEnd)
-                Button("Apply") { Task { await reload() } }
+                customDateField("To", selection: $draftEnd)
+                Button("Apply") {
+                    selection.customStart = draftStart
+                    selection.customEnd = draftEnd
+                    Task { await reload() }
+                }
                     .padding(.leading, 6)
             }
             .controlSize(.small)

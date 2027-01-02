@@ -1375,4 +1375,32 @@ runSuite("MalformedCountTests", [
     ("testAntigravitySummaryClampsAHandEditedPercent", malformedCount.testAntigravitySummaryClampsAHandEditedPercent),
 ])
 
+let huntLimit = HuntLimitTests()
+runSuite("HuntLimitTests", [
+    ("testWeeklyOnlyWarningsAndEmptyData", huntLimit.testWeeklyOnlyWarningsAndEmptyData),
+    ("testPrimaryWarningsStayUnchanged", huntLimit.testPrimaryWarningsStayUnchanged),
+    ("testDecreaseReplayWithAndWithoutRestart", huntLimit.testDecreaseReplayWithAndWithoutRestart),
+    ("testNewWindowReplayWithAndWithoutRestart", huntLimit.testNewWindowReplayWithAndWithoutRestart),
+    ("testCandidatesRequireADifferentPersistedSecond", huntLimit.testCandidatesRequireADifferentPersistedSecond),
+    ("testDSTRepeatedHoursStaySeparate", huntLimit.testDSTRepeatedHoursStaySeparate),
+    ("testNormalHourlyBucketsAndEmptyInterval", huntLimit.testNormalHourlyBucketsAndEmptyInterval),
+])
+
+let huntRange = HuntRangeTests()
+runSuite("HuntRangeTests", [
+    ("testInvertedCustomRangeSwapsEndpointsBeforeDayRounding", huntRange.testInvertedCustomRangeSwapsEndpointsBeforeDayRounding),
+    ("testEqualCustomRangeKeepsSingleDayBehavior", huntRange.testEqualCustomRangeKeepsSingleDayBehavior),
+    ("testInvertedCustomRangeStillClampsEndToNow", huntRange.testInvertedCustomRangeStillClampsEndToNow),
+    ("testCursorRecoveryInstructionRendersPlainTextWithoutRunBacktick", huntRange.testCursorRecoveryInstructionRendersPlainTextWithoutRunBacktick),
+])
+
+let huntReader = HuntReaderTests()
+runSuite("HuntReaderTests", [
+    ("testAgyCacheReadIsPerRequest", huntReader.testAgyCacheReadIsPerRequest),
+    ("testSameSizeReplacementIsRead", huntReader.testSameSizeReplacementIsRead),
+    ("testLargerReplacementIsReadFromZeroWithAFreshBaseline", huntReader.testLargerReplacementIsReadFromZeroWithAFreshBaseline),
+    ("testAppendReadsOnlyTheNewLine", huntReader.testAppendReadsOnlyTheNewLine),
+    ("testSavedStateWithoutIdentityIsNotReread", huntReader.testSavedStateWithoutIdentityIsNotReread),
+])
+
 finishTestRun()

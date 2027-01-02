@@ -69,12 +69,15 @@ public struct CodexAdapter: ProviderAdapter {
         for root in roots {
             for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl", where: Self.isRolloutLog) {
                 let key = url.path
-                let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue }
+                let resume = JSONLScanner.resume(saved: state.files[key], url: url)
+                if resume.isUnchanged(size: size) {
+                    if let learned = resume.markLearningIdentity(size: size) { newState.files[key] = learned }
+                    continue
+                }
                 scanned += 1
 
-                var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
-                let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                var ctx = FileContext(from: resume.contextForResume(size: size))
+                let startOffset = resume.startOffset(size: size)
                 let fileStem = url.deletingPathExtension().lastPathComponent
 
                 do {
@@ -94,7 +97,8 @@ public struct CodexAdapter: ProviderAdapter {
                         Self.parseLine(line, ctx: &ctx, fileStem: fileStem, byteOffset: hit.byteOffset,
                                        sourcePath: url.path, events: &events, readings: &readings)
                     }
-                    newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                    newState.files[key] = FileScanMark(offset: newOffset, size: size,
+                                                       context: resume.contextRecordingIdentity(ctx.serialized()))
                 } catch {
                     parseErrors += 1
                 }

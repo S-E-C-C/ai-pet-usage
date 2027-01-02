@@ -455,13 +455,7 @@ private struct SourceHealthRow: View {
 
     /// 封閉 recovery 文案(契約 §1;絕不顯示原始錯誤)。
     private var recoveryLine: String? {
-        switch status.recoveryAction {
-        case .none: return nil
-        case .reEnableToggle: return "Enable it in the Providers tab to resume."
-        case .retryLater: return "Will keep retrying automatically."
-        case .reLogin(let cli): return "Run `\(cli)` once in a terminal to re-log in."
-        case .updateApp: return "The provider changed its format — update the app."
-        }
+        status.recoveryAction.displayText
     }
 }
 
@@ -719,7 +713,9 @@ struct LimitsPricingSettings: View {
                                 TextField("$/M input", text: $inputPrice).frame(width: 90)
                                 TextField("$/M output", text: $outputPrice).frame(width: 90)
                                 TextField("$/M cache read", text: $cachePrice).frame(width: 110)
-                                Button("Save") { saveOverride(entry.model) }.controlSize(.small)
+                                Button("Save") { saveOverride(entry.model) }
+                                    .controlSize(.small)
+                                    .disabled(parsedOverridePrices == nil)
                                 Button("Cancel") { editingModel = nil }.controlSize(.small)
                             }
                             .textFieldStyle(.roundedBorder)
@@ -735,18 +731,38 @@ struct LimitsPricingSettings: View {
         .task { seenModels = await model.coordinator.modelsSeenWithPricing() }
     }
 
+    private static func parseNonNegativePrice(_ raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(trimmed), value.isFinite, value >= 0 else { return nil }
+        return value == 0 ? 0 : value
+    }
+
+    private var parsedOverridePrices: (input: Double, output: Double, cacheRead: Double?)? {
+        guard let input = Self.parseNonNegativePrice(inputPrice),
+              let output = Self.parseNonNegativePrice(outputPrice) else { return nil }
+        let trimmedCache = cachePrice.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheRead: Double?
+        if trimmedCache.isEmpty {
+            cacheRead = nil
+        } else {
+            guard let parsedCache = Self.parseNonNegativePrice(trimmedCache) else { return nil }
+            cacheRead = parsedCache
+        }
+        return (input, output, cacheRead)
+    }
+
     private func saveOverride(_ m: ModelUsageSummary) {
         // .unattributed(nil modelId)無模型可定價 —— D1 已將其自清單過濾,此 guard 為防禦性兜底。
         guard let modelId = m.modelId else { return }
-        guard let input = Double(inputPrice), let output = Double(outputPrice) else { return }
+        guard let parsed = parsedOverridePrices else { return }
         let existing = seenModels.first { $0.model.id == m.id }?.price
         let price = ModelPrice.userOverride(
             basedOn: existing,
             providerId: m.providerId,
             modelId: modelId,
-            input: input,
-            output: output,
-            cacheRead: Double(cachePrice),
+            input: parsed.input,
+            output: parsed.output,
+            cacheRead: parsed.cacheRead,
             effectiveFrom: PricingRegistry.dayKey(for: Date())
         )
         editingModel = nil

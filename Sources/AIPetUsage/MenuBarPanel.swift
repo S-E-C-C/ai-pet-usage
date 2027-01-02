@@ -487,27 +487,36 @@ private struct GrokQuotaRow: View {
     var body: some View {
         Group {
             if let snap = status.snapshot {
-                HStack(spacing: 8) {
-                    Circle().fill(Self.dot).frame(width: 8, height: 8)
-                    Text("Grok weekly")
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .trailing, spacing: 4) {
-                        HStack(spacing: 6) {
-                            if snap.reportedPercentOverflow {
-                                Image(systemName: "exclamationmark.triangle")
-                                    .font(.caption2).foregroundStyle(.orange)
-                                    .help("Provider reported a value above 100% — shown clamped")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Circle().fill(Self.dot).frame(width: 8, height: 8)
+                        Text("Grok weekly")
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            HStack(spacing: 6) {
+                                if snap.reportedPercentOverflow {
+                                    Image(systemName: "exclamationmark.triangle")
+                                        .font(.caption2).foregroundStyle(.orange)
+                                        .help("Provider reported a value above 100% — shown clamped")
+                                }
+                                UsageQuotaProgressBar(percent: Double(snap.usedPercent),
+                                                        width: MenuPanelMetrics.quotaBarWidth)
+                                Text("\(Int(snap.usedPercent))%")
+                                    .font(.callout.weight(.semibold)).monospacedDigit()
                             }
-                            UsageQuotaProgressBar(percent: Double(snap.usedPercent),
-                                                    width: MenuPanelMetrics.quotaBarWidth)
-                            Text("\(Int(snap.usedPercent))%")
-                                .font(.callout.weight(.semibold)).monospacedDigit()
+                            Text(subline(snap))
+                                .font(.caption2).monospacedDigit()
+                                .foregroundStyle(.secondary)
                         }
-                        Text(subline(snap))
-                            .font(.caption2).monospacedDigit()
+                    }
+                    if let line = failureStateLine {
+                        Text(line)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 16)
                     }
                 }
             } else {
@@ -529,9 +538,15 @@ private struct GrokQuotaRow: View {
         }
     }
 
+    private var failureStateLine: String? {
+        guard let outcome = status.lastOutcome else { return nil }
+        if case .success = outcome { return nil }
+        return outcome.stateLine
+    }
+
     private func subline(_ snap: GrokQuotaSnapshot) -> String {
         var parts: [String] = []
-        if let end = snap.periodEnd { parts.append("resets \(timeAgoOrIn(end))") }
+        if let end = status.periodEnd, end > now { parts.append("resets \(timeAgoOrIn(end))") }
         parts.append("as of \(timeAgo(snap.fetchedAt))")
         return parts.joined(separator: " · ")
     }

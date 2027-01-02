@@ -69,7 +69,7 @@ final class CursorQuotaChecker {
             provenanceNote: stale.note,
             recoveryAction: HealthDisplay.recovery(
                 for: health, presence: presence,
-                cli: "Paste a dashboard JWT into the bearer file (Settings path or default), or set CURSOR_ACCESS_TOKEN"))
+                instruction: "Paste a dashboard JWT into the bearer file (Settings path or default), or set CURSOR_ACCESS_TOKEN."))
     }
 
     private func fetch(_ isCurrent: @escaping @MainActor () -> Bool) async {

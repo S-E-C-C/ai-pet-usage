@@ -59,8 +59,9 @@ public struct RangeSelection: Equatable, Sendable {
             // 涵蓋整個本機歷史(帳本有保留期上限,起點取足夠早即可;coordinator 再 clamp 進 retained window)
             return DateInterval(start: Date(timeIntervalSince1970: 0), end: now)
         case .custom:
-            let start = cal.startOfDay(for: customStart)
-            let customEndStart = cal.startOfDay(for: customEnd)
+            let (rawStart, rawEnd) = customStart > customEnd ? (customEnd, customStart) : (customStart, customEnd)
+            let start = cal.startOfDay(for: rawStart)
+            let customEndStart = cal.startOfDay(for: rawEnd)
             let next = cal.date(byAdding: .day, value: 1, to: customEndStart)
                 .map { cal.startOfDay(for: $0) } ?? customEndStart.addingTimeInterval(86400)
             let end = min(next, now)

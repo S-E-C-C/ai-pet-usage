@@ -81,10 +81,13 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         for root in roots {
             for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl") {
                 let key = url.path
-                let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue } // 無新內容
+                let resume = JSONLScanner.resume(saved: state.files[key], url: url)
+                if resume.isUnchanged(size: size) {
+                    if let learned = resume.markLearningIdentity(size: size) { newState.files[key] = learned }
+                    continue // 無新內容
+                }
                 scanned += 1
-                let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                let startOffset = resume.startOffset(size: size)
                 do {
                     // 隱私邊界:以**窄 Decodable** 只解出宣告過的 metadata/usage 欄位。提示詞、assistant
                     // 內容、tool payload 等未宣告欄位不會被 decode 成我方持有的物件(對照舊碼:
@@ -101,7 +104,8 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                             events.append(event)
                         }
                     }
-                    newState.files[key] = FileScanMark(offset: newOffset, size: size)
+                    newState.files[key] = FileScanMark(offset: newOffset, size: size,
+                                                       context: resume.contextRecordingIdentity(nil))
                 } catch {
                     parseErrors += 1
                 }

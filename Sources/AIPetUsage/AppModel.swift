@@ -594,6 +594,7 @@ final class AppModel {
 
     func providerName(_ id: String) -> String {
         if let ag = AntigravityQuotaDisplay.displayName(forGroupId: id) { return ag }
+        if let cl = ClaudeScopedDisplay.displayName(forChromeId: id) { return cl }
         if let cu = CursorQuotaDisplay.displayName(forChromeId: id) { return cu }
         return dashboard.snapshots.first { $0.providerId == id }?.displayName ?? id
     }
@@ -953,7 +954,12 @@ final class AppModel {
     var alertSummary: (text: String, isDanger: Bool)? {
         var worst: (name: String, window: String, percent: Double, reset: Date?)?
         for st in orderedChromeLimitStates {
-            for (label, w) in [("5h", st.fiveHour), ("weekly", st.weekly)] {
+            var windows: [(String, LimitWindowState)] = []
+            if !LimitMeterChrome.skipsFiveHourMeter(st.providerId) {
+                windows.append(("5h", st.fiveHour))
+            }
+            windows.append((LimitMeterChrome.periodLimitLabel(providerId: st.providerId), st.weekly))
+            for (label, w) in windows {
                 guard let p = w.usedPercent, p >= settings.core.warnThresholdPercent else { continue }
                 if worst == nil || p > worst!.percent {
                     worst = (providerName(st.providerId), label, p, w.resetAt)

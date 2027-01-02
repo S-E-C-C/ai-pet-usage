@@ -17,12 +17,14 @@ final class ReviewFixTests: XCTestCase {
         feed(#"{"step_index":1,"created_at":"2026-12-01T00:00:00Z","input_tokens":1,"cache_read_tokens":50000}"#, 0)
         feed(#"{"step_index":2,"created_at":"2026-12-01T00:00:01Z","content":"grep input_tokens"}"#, 1)
         feed(#"{"step_index":3,"created_at":"2026-12-01T00:00:02Z","input_tokens":1,"cache_read_tokens":50100}"#, 2)
-        XCTAssertEqual(events.map(\.tokens.cacheRead), [50_000, 100])
+        // cache_read_tokens is that request's cached prefix, not a running total.
+        // The delta behaviour expected [50_000, 100] then [50_000, 100, 0, 70] (50100 − 50000 = 100).
+        // The same lines now report the counts they carry: 50000, 50100, 0, 70.
+        XCTAssertEqual(events.map(\.tokens.cacheRead), [50_000, 50_100])
         XCTAssertEqual(errors, 0)
-        // Compaction (a real smaller value, zero included) still restarts the baseline.
         feed(#"{"step_index":4,"created_at":"2026-12-01T00:00:03Z","input_tokens":1,"cache_read_tokens":0}"#, 3)
         feed(#"{"step_index":5,"created_at":"2026-12-01T00:00:04Z","input_tokens":1,"cache_read_tokens":70}"#, 4)
-        XCTAssertEqual(events.map(\.tokens.cacheRead), [50_000, 100, 0, 70])
+        XCTAssertEqual(events.map(\.tokens.cacheRead), [50_000, 50_100, 0, 70])
     }
 
     // MARK: Cursor — log rotation (`X.log` → `X.1.log`) neither repeats nor loses requests

@@ -78,14 +78,17 @@ public struct GrokCodeAdapter: ProviderAdapter {
         for root in roots {
             for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl", where: Self.isUpdatesLog) {
                 let key = url.path
-                let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue } // 無新內容
+                let resume = JSONLScanner.resume(saved: state.files[key], url: url)
+                if resume.isUnchanged(size: size) {
+                    if let learned = resume.markLearningIdentity(size: size) { newState.files[key] = learned }
+                    continue // 無新內容
+                }
                 scanned += 1
 
-                // 檔案被截斷/重寫(offset > size)→ 從 0 重掃並重置上下文;
-                // 事件 id 內容穩定,帳本去重會吸收重播。
-                var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
-                let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                // 換檔(inode 不同)或截斷(offset > size)→ 從 0 重掃並重置上下文;
+                // 舊狀態沒有 inode 則不強制重讀。事件 id 內容穩定,帳本去重會吸收重播。
+                var ctx = FileContext(from: resume.contextForResume(size: size))
+                let startOffset = resume.startOffset(size: size)
                 let sessionDir = url.deletingLastPathComponent()
                 let sessionId = sessionDir.lastPathComponent
                 let encodedCwd = sessionDir.deletingLastPathComponent().lastPathComponent
@@ -102,7 +105,8 @@ public struct GrokCodeAdapter: ProviderAdapter {
                                        byteOffset: hit.byteOffset, sourcePath: url.path,
                                        events: &events, parseErrors: &parseErrors)
                     }
-                    newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                    newState.files[key] = FileScanMark(offset: newOffset, size: size,
+                                                       context: resume.contextRecordingIdentity(ctx.serialized()))
                 } catch {
                     parseErrors += 1
                 }

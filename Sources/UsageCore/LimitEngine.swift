@@ -318,7 +318,8 @@ public final class LimitEngine {
                 // 重放(observedAt 未前進)不可自我確認。第二筆採「最新值」——
                 // 兩筆間的小幅回升(60→45.0→45.4)仍屬同一次下修事件。
                 if var p = current.pendingDecrease {
-                    if observedAt > p.observedAt {
+                    // 以持久化的整秒精度比較,重啟截斷小數後重放仍不可自我確認。
+                    if observedAt > p.observedAt, !Self.samePersistedInstant(observedAt, p.observedAt) {
                         p.percent = reading.usedPercent
                         p.observedAt = observedAt
                         p.count += 1
@@ -419,7 +420,8 @@ public final class LimitEngine {
         // 就作廢候選,且萬一誤接管,真實窗同樣兩筆內奪回,不會永久卡死。
         if var p = current.pending, isSameWindow(p.resetsAt, reading.resetsAt) {
             // 同一筆讀數的重放(observedAt 未前進)不得自我確認。
-            guard observedAt > p.observedAt else { return current }
+            // 以持久化的整秒精度比較,重啟截斷小數後重放仍不可自我確認。
+            guard observedAt > p.observedAt, !Self.samePersistedInstant(observedAt, p.observedAt) else { return current }
             p.count += 1
             // 候選窗內同樣適用單調防護:亂序的較低樣本不得拉低接管值。
             p.percent = max(p.percent, reading.usedPercent)
@@ -635,6 +637,7 @@ public final class LimitEngine {
 
         let warning = deriveWarning(fiveHour: fiveHour, weekly: weekly, settings: settings,
                                     lastEventAt: lastEvent?.timestamp, lastReadingAt: provider?.primary?.observedAt,
+                                    lastWeeklyReadingAt: provider?.secondary?.observedAt,
                                     now: now)
         return ProviderLimitState(
             providerId: providerId,
@@ -663,8 +666,10 @@ public final class LimitEngine {
     }
 
     private func deriveWarning(fiveHour: LimitWindowState, weekly: LimitWindowState, settings: CoreSettings,
-                               lastEventAt: Date?, lastReadingAt: Date?, now: Date) -> WarningState {
-        guard lastEventAt != nil || lastReadingAt != nil else { return .noData }
+                               lastEventAt: Date?, lastReadingAt: Date?, lastWeeklyReadingAt: Date? = nil,
+                               now: Date) -> WarningState {
+        let newestReadingAt = [lastReadingAt, lastWeeklyReadingAt].compactMap { $0 }.max()
+        guard lastEventAt != nil || newestReadingAt != nil else { return .noData }
         let percents = [fiveHour.usedPercent, weekly.usedPercent].compactMap { $0 }
         if percents.contains(where: { $0 >= 99.5 }) { return .exhausted }
         if percents.contains(where: { $0 >= settings.warnThresholdPercent }) { return .warning }

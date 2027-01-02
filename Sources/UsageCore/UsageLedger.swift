@@ -594,8 +594,7 @@ public final class UsageLedger {
         }
         var buckets: [Date: Acc] = [:]
         forEachEvent(in: interval) { e in
-            let comps = calendar.dateComponents([.year, .month, .day, .hour], from: e.timestamp)
-            guard let hourStart = calendar.date(from: comps) else { return }
+            guard let hourStart = calendar.dateInterval(of: .hour, for: e.timestamp)?.start else { return }
             var acc = buckets[hourStart] ?? Acc()
             acc.breakdown = acc.breakdown + e.tokens
             acc.byProvider[e.providerId, default: 0] += e.tokens.total

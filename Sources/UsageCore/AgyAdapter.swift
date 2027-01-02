@@ -87,7 +87,7 @@ public struct AgyAdapter: ProviderAdapter {
     }
 
     public func explainDataSources() -> String {
-        "Reads Antigravity CLI brain transcripts (transcript.jsonl) under ~/.gemini/antigravity-cli/brain — per-turn input/output tokens and cache_read deltas. Optional Settings → Antigravity official quota runs `agy -p \"/usage\" --output-format json` when enabled (may trigger agy sign-in). Workspace paths come from cache/conversation_metadata.json. Prompts and message bodies are never read."
+        "Reads Antigravity CLI brain transcripts (transcript.jsonl) under ~/.gemini/antigravity-cli/brain — per-turn input/output tokens and per-request cache reads. Optional Settings → Antigravity official quota runs `agy -p \"/usage\" --output-format json` when enabled (may trigger agy sign-in). Workspace paths come from cache/conversation_metadata.json. Prompts and message bodies are never read."
     }
 
     public func explainRequiredPermissions() -> String {
@@ -105,13 +105,17 @@ public struct AgyAdapter: ProviderAdapter {
         for root in roots {
             for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl", includeHidden: true, where: Self.isTranscriptLog) {
                 let key = url.path
-                let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue }
+                let resume = JSONLScanner.resume(saved: state.files[key], url: url)
+                if resume.isUnchanged(size: size) {
+                    if let learned = resume.markLearningIdentity(size: size) { newState.files[key] = learned }
+                    continue
+                }
                 scanned += 1
 
                 let conversationId = Self.conversationId(from: url)
                 let projectId = conversationId.flatMap { workspaceByConversation[$0] }
-                var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
+                let mark = resume.mark
+                var ctx = FileContext(from: resume.contextForResume(size: size))
                 if ctx.model == nil, let cached = mark?.context?["model"], !cached.isEmpty {
                     ctx.model = cached
                 }
@@ -120,7 +124,7 @@ public struct AgyAdapter: ProviderAdapter {
                     ctx.projectName = URL(fileURLWithPath: projectId).lastPathComponent
                 }
 
-                let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                let startOffset = resume.startOffset(size: size)
                 do {
                     let newOffset = try JSONLScanner.scan(
                         url: url, from: startOffset, quickFilters: ["input_tokens"]
@@ -129,7 +133,8 @@ public struct AgyAdapter: ProviderAdapter {
                                        byteOffset: hit.byteOffset, sourcePath: url.path, ctx: &ctx,
                                        events: &events, parseErrors: &parseErrors)
                     }
-                    newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                    newState.files[key] = FileScanMark(offset: newOffset, size: size,
+                                                       context: resume.contextRecordingIdentity(ctx.serialized()))
                 } catch {
                     parseErrors += 1
                 }
@@ -210,7 +215,8 @@ public struct AgyAdapter: ProviderAdapter {
         var model: String?
         var projectId: String?
         var projectName: String?
-        /// Last observed cumulative `cache_read_tokens` in this transcript (per-file scan cursor).
+        /// Last reported `cache_read_tokens`, kept so a saved scan mark from older versions still loads.
+        /// It does not change the emitted cache read.
         var lastCacheRead: Int = 0
 
         init(from dict: [String: String]?) {
@@ -231,16 +237,14 @@ public struct AgyAdapter: ProviderAdapter {
         }
     }
 
-    /// `cache_read_tokens` in transcripts is a **cumulative** context counter (resets after compaction).
-    /// Emit positive deltas only; on regression, reset baseline (same pattern as Grok session counters).
+    /// `cache_read_tokens` is the cached prefix of this request's prompt, not a running total
+    /// (a later line may be smaller without that meaning the counter was reset).
+    /// Emit `max(0, raw)`. `lastCacheRead` is updated only so the saved scan mark still round-trips;
+    /// it does not change the emitted value.
     static func cacheReadDelta(raw: Int, ctx: inout FileContext) -> Int {
-        if raw < ctx.lastCacheRead {
-            ctx.lastCacheRead = raw
-            return raw
-        }
-        let delta = raw - ctx.lastCacheRead
-        ctx.lastCacheRead = raw
-        return delta
+        let reported = max(0, raw)
+        ctx.lastCacheRead = reported
+        return reported
     }
 
     struct TokenLine: Decodable {
@@ -268,7 +272,8 @@ public struct AgyAdapter: ProviderAdapter {
             parseErrors += 1   // malformed counts: skipped before they touch the cache-read baseline
             return
         }
-        // The quick filter also matches lines that only mention `input_tokens`: no field, no change to the baseline.
+        // No `cache_read_tokens` field (the quick filter also matches a bare `input_tokens`) → 0,
+        // and `lastCacheRead` stays as saved.
         let cacheRead = rec.cache_read_tokens.map { cacheReadDelta(raw: max(0, $0), ctx: &ctx) } ?? 0
         let tokens = TokenBreakdown(input: input, output: output, cacheRead: cacheRead)
         guard tokens.total > 0 else { return }

@@ -84,9 +84,12 @@ Task {
         }
 
         if command == "report" {
-            let days = value(for: "--days").flatMap(Int.init)
             let kind: ReportKind
-            if let days, days > 1 {
+            if args.contains("--days") {
+                guard let raw = value(for: "--days"), let days = Int(raw), days >= 1 else {
+                    fputs("error: --days needs a positive whole number of days\n", stderr)
+                    exit(2)
+                }
                 // v3.3 B3(owner SETTLED):--days > retention ⇒ effectiveDays = min(N, retention);
                 // 接受指令、只顯示 retained 窗、明示 clamp 不 silent(非 error、非假裝取得 N 天)。
                 let retention = UsageLedger.effectiveRetentionDays(await coordinator.currentSettings().retentionDays)
@@ -95,8 +98,10 @@ Task {
                     print("note: only the most recent \(retention) days are retained; " +
                           "showing \(retention) days instead of the requested \(days).")
                 }
-                kind = .range(.trailing(days: effectiveDays),
-                              title: "Usage Report — last \(effectiveDays) days")
+                let title = effectiveDays == 1
+                    ? "Usage Report — last 1 day"
+                    : "Usage Report — last \(effectiveDays) days"
+                kind = .range(.trailing(days: effectiveDays), title: title)
             } else {
                 kind = .today
             }

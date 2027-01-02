@@ -3346,8 +3346,10 @@ final class AgyAdapterTests: XCTestCase {
                                  conversationMetadataURLs: [cache.appendingPathComponent("conversation_metadata.json")],
                                  quotaFetcher: { nil })
         let (result, _) = try adapter.refreshUsage(state: ScanState())
-        XCTAssertEqual(result.events.map(\.tokens.cacheRead), [1000, 1500, 1500])
-        XCTAssertEqual(result.events.map(\.tokens.cacheRead).reduce(0, +), 4000)
+        // cache_read_tokens is per request. The old delta expectation was [1000, 1500, 1500]
+        // (and those deltas summed to the last cumulative value, 4000).
+        XCTAssertEqual(result.events.map(\.tokens.cacheRead), [1000, 2500, 4000])
+        XCTAssertEqual(result.events.map(\.tokens.cacheRead).reduce(0, +), 7500)
     }
 
     func testIgnoresChunkTranscripts() throws {
