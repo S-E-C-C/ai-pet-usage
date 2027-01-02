@@ -124,11 +124,8 @@ The audited skip sites are:
 
 | Test | Precondition | Disposition |
 |---|---|---|
-| `MonotonicMatrixTests.testMX16b_frozenIsolatedCopyEntryPoint` | `AIPET_MX_FROZEN_COPY_DIR` names an isolated frozen-data copy | **Conditional** (optional characterization); the gate never sets the variable |
-| `MonotonicMatrixTests.testMX18_replacementFailureNoPartialSlice` | read-only directory is enforced (not root) | Required; skip is `INCOMPLETE` |
-| `DiagnosticTests.testCLIDiagNoFilesystemMutation` | `.build/debug/aipet` exists (the gate builds it) | Required |
-| `DataIntegrityTests` — `testUnreadableLedgerIsPoisonedNotEmpty`, `testAppendWriteFailureRollsBackMemory`, `testCASRefusesUnreconciledSnapshot`, `testCompactSkippedWhenRawUnreadable`, `testCompactRefusesUnreconciledSnapshot`, `testCASRefusesUnstattableLedgerPath`, `testListFilesFlagsIncompleteOnUnreadableSubtree`, `testStatFailurePreservesExistingLedgerFailClosed` | POSIX permission bits are enforced (not root) | Required |
-| `InstallHookTests` — `testACLClearedOnCreatedFiles`, `testHookACLRepairedWhenPresent`, `testAlreadyInstalledHardlinkToHookRefused`, `testHookACLLookupErrorFailsClosed` | extended ACLs are enforced | Required |
+| `DataIntegrityReadTests` — `testUnreadableLedgerIsPoisonedNotEmpty` | POSIX permission bits are enforced (not root) | Required |
+| `WidgetSnapshotTests` — `testEmptyExtendedACLObjectAllowed`, `testRealExtendedACLIsDetectedAndCleared` | extended ACLs are supported | Required |
 
 ## Evidence format (ledger record version 2)
 
@@ -238,7 +235,6 @@ filter it matches, and that workflow runs scripts from the pull request:
 
 | Workflow | Runs from the pull request | Build step in the workflow file | Credentials |
 |---|---|---|---|
-| `statusline-hook-tests` | the hook and its shell tests | None | Read-only token, not persisted, no secrets |
 | `pricing-validate` | its copy of the price-list validator | None | Read-only token, not persisted, no secrets |
 | `pricing-lifecycle-tests` | the regression script of the price-refresh workflow | None | Read-only token, not persisted, no secrets |
 

@@ -12,15 +12,7 @@
  ],
  "build_inputs": ["Package.swift", "Package@swift-*.swift", "Package.resolved", ".swift-version", ".swiftpm", "Scripts/swiftpm.sh"],
  "protected_paths": [".gitattributes", ".github", "Scripts/.gitattributes", "Scripts/verification", "Sources/.gitattributes", "Sources/usagecore-tests/.gitattributes", "Sources/usagecore-tests/TestHarness.swift"],
- "conditional": [
-  {
-   "suite": "MonotonicMatrixTests",
-   "test": "testMX16b_frozenIsolatedCopyEntryPoint",
-   "kind": "optional-characterization",
-   "precondition": "AIPET_MX_FROZEN_COPY_DIR names an isolated copy of the frozen forensics dataset; the gate never sets it",
-   "rationale": "Entry point for an owner-run characterization over an isolated frozen-data copy; it must not read real data in CI or in formal runs. A skip is recorded as CONDITIONAL_SKIPPED and never counted as an executed oracle."
-  }
- ],
+ "conditional": [],
  "timeout_seconds": 900,
  "limits": {"max_record_bytes": 65536, "max_results_bytes": 67108864, "max_stdout_bytes": 67108864}
 }

@@ -36,6 +36,8 @@ final class UpdateChecker {
 
     /// single-flight:選單/設定/延遲自動可能併發,避免疊多個 fetch 與 modal alert。
     private var isChecking = false
+    private var isManualInFlight = false
+    private var pendingManualCheck = false
 
     /// 手動:忽略節流與 skip,無更新時回報「已是最新」、失敗時回報錯誤。
     /// 自動:遵守每日節流、尊重 skip、靜默失敗(隱私與不打擾)。
@@ -43,10 +45,27 @@ final class UpdateChecker {
         // 自動路徑:於此刻(啟動 8s 延遲之後)重讀開關,使延遲期間關閉也能生效。
         if !manual, !Self.autoCheckEnabled { return }
         // 併發防護:isChecking 於首個 await 前同步設定,MainActor 序列化 prologue → 真正單流。
-        guard !isChecking else { return }
+        if isChecking {
+            if manual, !isManualInFlight { pendingManualCheck = true }
+            return
+        }
         isChecking = true
-        defer { isChecking = false }
+        defer {
+            isChecking = false
+            isManualInFlight = false
+            pendingManualCheck = false
+        }
+        var currentManual = manual
+        while true {
+            isManualInFlight = currentManual
+            await performCheck(manual: currentManual)
+            guard pendingManualCheck else { break }
+            pendingManualCheck = false
+            currentManual = true
+        }
+    }
 
+    private func performCheck(manual: Bool) async {
         // source/dev 建置:不比對更新(避免對 0.0.0 誤報「落後」)。
         if versionInfo.isDevBuild {
             if manual {
@@ -68,10 +87,14 @@ final class UpdateChecker {
         let defaults = UserDefaults.standard
         let now = Date()
         if !manual {
-            if let last = defaults.object(forKey: Key.lastCheck) as? Date,
-               now.timeIntervalSince(last) < minInterval { return }          // 每日成功節流
-            if let attempt = defaults.object(forKey: Key.lastAttempt) as? Date,
-               now.timeIntervalSince(attempt) < failureBackoff { return }    // 失敗退避
+            if let last = defaults.object(forKey: Key.lastCheck) as? Date {
+                let elapsed = now.timeIntervalSince(last)
+                if elapsed >= 0, elapsed < minInterval { return }            // 每日成功節流
+            }
+            if let attempt = defaults.object(forKey: Key.lastAttempt) as? Date {
+                let elapsed = now.timeIntervalSince(attempt)
+                if elapsed >= 0, elapsed < failureBackoff { return }         // 失敗退避
+            }
         }
         defaults.set(now, forKey: Key.lastAttempt) // 記錄嘗試(失敗退避基準)
 

@@ -126,117 +126,6 @@ final class TrustFreshnessTests: XCTestCase {
     }
 }
 
-// MARK: - Conflict flag 生命週期(契約 §2)
-
-final class TrustConflictTests: XCTestCase {
-    let t0 = date("2026-08-01T10:00:00Z")
-
-    private func pair(_ tracker: inout ConflictTracker, minute: Int, local: Double, api: Double) -> Bool {
-        let la = t0.addingTimeInterval(Double(minute) * 60)
-        let aa = la.addingTimeInterval(60)   // 相差 1 分鐘(可比)
-        return tracker.observe(localPercent: local, localObservedAt: la,
-                               apiPercent: api, apiObservedAt: aa)
-    }
-
-    func testRaiseAfterThreeDivergentAndPairDedup() {
-        var c = ConflictTracker()
-        XCTAssertTrue(pair(&c, minute: 0, local: 30, api: 55))
-        XCTAssertFalse(c.isRaised)
-        // 同一 pair 重複投遞不重計(identity = observedAt 組)
-        XCTAssertFalse(pair(&c, minute: 0, local: 30, api: 55), "同 pair 不構成新一輪")
-        XCTAssertTrue(pair(&c, minute: 20, local: 32, api: 58))
-        XCTAssertFalse(c.isRaised)
-        XCTAssertTrue(pair(&c, minute: 40, local: 31, api: 60))
-        XCTAssertTrue(c.isRaised, "連續 3 輪可比且差 >10pt → 升起")
-    }
-
-    func testIncomparableWhenObservedTooFarApart() {
-        var c = ConflictTracker()
-        let la = t0
-        let aa = t0.addingTimeInterval(31 * 60)   // >30min → 不可比
-        XCTAssertFalse(c.observe(localPercent: 10, localObservedAt: la,
-                                 apiPercent: 90, apiObservedAt: aa), "相距 >30min 絕不誤報")
-    }
-
-    func testClearByConvergenceAndByWithdrawal() {
-        var c = ConflictTracker()
-        _ = pair(&c, minute: 0, local: 30, api: 55)
-        _ = pair(&c, minute: 20, local: 30, api: 55)
-        _ = pair(&c, minute: 40, local: 30, api: 55)
-        XCTAssertTrue(c.isRaised)
-        _ = pair(&c, minute: 60, local: 50, api: 52)
-        _ = pair(&c, minute: 80, local: 51, api: 53)
-        XCTAssertTrue(c.isRaised, "收斂未滿 3 輪仍維持")
-        _ = pair(&c, minute: 100, local: 52, api: 54)
-        XCTAssertFalse(c.isRaised, "連續 3 輪收斂 → 清除")
-
-        var d = ConflictTracker()
-        _ = pair(&d, minute: 0, local: 30, api: 55)
-        _ = pair(&d, minute: 20, local: 30, api: 55)
-        _ = pair(&d, minute: 40, local: 30, api: 55)
-        XCTAssertTrue(d.isRaised)
-        d.sourceWithdrawn()
-        XCTAssertFalse(d.isRaised, "單源撤回(presence ≠ active)→ 清除")
-    }
-
-    func testPairDedupSurvivesNonAdjacencyAndReset() {
-        // r1 三鏡:P1→P2→P1 不得重計;reset(過期/撤回)後老 pair 不得復用為新證據
-        var c = ConflictTracker()
-        XCTAssertTrue(pair(&c, minute: 0, local: 30, api: 55))    // P1
-        XCTAssertTrue(pair(&c, minute: 20, local: 30, api: 55))   // P2
-        let la1 = t0, aa1 = t0.addingTimeInterval(60)
-        XCTAssertFalse(c.observe(localPercent: 30, localObservedAt: la1,
-                                 apiPercent: 55, apiObservedAt: aa1),
-                       "P1 非相鄰重現(P1→P2→P1)不得重計 —— 高水位去重")
-        XCTAssertFalse(c.isRaised, "兩組真實 pair 不足以升起")
-        // 過期 reset 後,未前進的老 pair 不得復算(r1 sol#3)
-        var e = ConflictTracker()
-        _ = pair(&e, minute: 0, local: 30, api: 55)
-        _ = pair(&e, minute: 20, local: 30, api: 55)
-        _ = pair(&e, minute: 40, local: 30, api: 55)
-        XCTAssertTrue(e.isRaised)
-        e.expireIfDue(now: t0.addingTimeInterval(48 * 3600), ttl: 3600)
-        XCTAssertFalse(e.isRaised)
-        XCTAssertFalse(pair(&e, minute: 40, local: 30, api: 55),
-                       "過期後重投最後一組老 pair → 不構成新一輪(高水位不因 reset 回退)")
-        XCTAssertFalse(e.isRaised)
-        // r2 sol#2 + r3 兩鏡:一邊前進、另一邊**回退**(撤回源的老讀數)也不得入證。
-        // 時戳必須落在 30min 可比窗內,否則可比性 guard 先擋、測不到高水位邏輯
-        // (r3 抓到的空洞測試):e 的 api 高水位 = t0+41m;此處 api=+40m(回退)、
-        // local=+60m(前進),相差 20m 可比 —— 舊 `||` gate 會錯誤放行,新 guard 必拒。
-        let newLocal = t0.addingTimeInterval(60 * 60)
-        let staleApi = t0.addingTimeInterval(40 * 60)
-        XCTAssertFalse(e.observe(localPercent: 30, localObservedAt: newLocal,
-                                 apiPercent: 55, apiObservedAt: staleApi),
-                       "新 local + 回退 api(可比窗內)→ 拒(兩邊不回退且至少一邊前進)")
-        XCTAssertFalse(e.isRaised)
-    }
-
-    func testTwoStageExpiry() {
-        let ttl: TimeInterval = 3600
-        var c = ConflictTracker()
-        _ = pair(&c, minute: 0, local: 30, api: 55)
-        _ = pair(&c, minute: 20, local: 30, api: 55)
-        _ = pair(&c, minute: 40, local: 30, api: 55)
-        XCTAssertTrue(c.isRaised)
-        // elapsed < ttl → 保留
-        c.expireIfDue(now: t0.addingTimeInterval(41 * 60 + 600), ttl: ttl)
-        XCTAssertTrue(c.isRaised)
-        // elapsed > ttl → 清除
-        c.expireIfDue(now: t0.addingTimeInterval(41 * 60).addingTimeInterval(ttl + 1), ttl: ttl)
-        XCTAssertFalse(c.isRaised, "逾 TTL 無新可比對 → 自動過期")
-
-        // 兩段式:elapsed < 0(時鐘異常)→ 直接 expired,絕不 clamp-then-compare
-        var e = ConflictTracker()
-        _ = pair(&e, minute: 0, local: 30, api: 55)
-        _ = pair(&e, minute: 20, local: 30, api: 55)
-        _ = pair(&e, minute: 40, local: 30, api: 55)
-        XCTAssertTrue(e.isRaised)
-        e.expireIfDue(now: t0.addingTimeInterval(-3600), ttl: ttl)
-        XCTAssertFalse(e.isRaised, "負 elapsed(回撥)視為 expired —— clamp 會偽裝成剛發生")
-    }
-}
-
 // MARK: - Ordering 三類(契約 §7;對既有 LimitEngine,owner K1 fixture 準則)
 
 final class TrustOrderingTests: XCTestCase {
@@ -262,7 +151,7 @@ final class TrustOrderingTests: XCTestCase {
     private func run(batches: [[RateLimitReading]],
                      perStep: ((Int, FoldedState) -> Void)? = nil) -> FoldedState {
         let dir = makeTempDir()
-        let engine = LimitEngine(stateURL: dir.appendingPathComponent("limits.json"))
+        let engine = LimitEngine(dataDir: dir)
         let settings = CoreSettings()
         let ledger = UsageLedger(fileURL: nil)
         let now = base.addingTimeInterval(4 * 3600)
@@ -372,17 +261,14 @@ final class TrustWiringTests: XCTestCase {
         var displayName: String { providerId }
         var roots: [URL] { [] }
         var watchFiles: [URL] { [] }
-        var historyModel: ProviderHistoryModel { .rebuildableHistory }
         func detectAvailability() -> ProviderAvailability { ProviderAvailability(available: true, detail: "mock") }
         func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) {
             if box.fail { throw Failure() }
-            return (AdapterRefreshResult(events: box.events, parseErrors: box.parseErrors,
-                                         completeness: .complete), state)
+            return (AdapterRefreshResult(events: box.events, parseErrors: box.parseErrors), state)
         }
         func explainDataSources() -> String { "mock" }
         func explainRequiredPermissions() -> String { "mock" }
-        func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
-    }
+        }
 
     private func runRefresh(_ coord: UsageCoordinator) {
         let sem = DispatchSemaphore(value: 0)
@@ -405,9 +291,9 @@ final class TrustWiringTests: XCTestCase {
     }
 
     func testActiveOkAfterSuccessfulRefresh() {
-        let box = Box()
+        let box = Box(), eventTime = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded() - 3600)
         box.events = [UsageEvent(id: "e1", providerId: "mock", projectId: "/p", projectName: "p",
-                                 modelId: "m", timestamp: date("2026-08-01T09:00:00Z"),
+                                 modelId: "m", timestamp: eventTime,
                                  tokens: TokenBreakdown(input: 10), sourceKind: "mock")]
         let coord = mkCoord(box, dir: makeTempDir())
         runRefresh(coord)
@@ -415,7 +301,7 @@ final class TrustWiringTests: XCTestCase {
         XCTAssertEqual(s.presence, .active)
         XCTAssertEqual(s.health, .ok)
         XCTAssertNotNil(s.lastObservedOk, "成功 refresh 記錄觀測時刻")
-        XCTAssertEqual(s.newestDataAt, date("2026-08-01T09:00:00Z"), "data age 用事件時戳(兩層語義)")
+        XCTAssertEqual(s.newestDataAt, eventTime, "data age 用事件時戳(兩層語義)")
         XCTAssertEqual(s.kind, .localLogs)
         XCTAssertEqual(s.recoveryAction, .none)
     }
@@ -458,52 +344,5 @@ final class TrustWiringTests: XCTestCase {
         let s2 = statuses(coord, now: Date()).first { $0.providerId == "mock" }!
         XCTAssertEqual(s2.provenanceNote, .parseWarnings, "parser drift 顯註記,不偽裝 idle")
         XCTAssertEqual(s2.health, .ok, "零星壞行容忍,不改 health(與現行為一致)")
-    }
-}
-
-// MARK: - planLabel fallback 決策樹(契約 §2;純函數)
-
-final class TrustPlanLabelTests: XCTestCase {
-    func testDecisionTreeBranches() {
-        typealias P = PlanLabelResolver
-        let localOK = P.Source(value: "pro", health: .ok, presence: .active, everHadValue: true)
-        let localStale = P.Source(value: "pro", health: .stale, presence: .active, everHadValue: true)
-        let localFailedWithHistory = P.Source(value: "pro", health: .transientError, presence: .active, everHadValue: true)
-        let localLoggedOutWithHistory = P.Source(value: "pro", health: .ok, presence: .unavailable(.notLoggedIn), everHadValue: true)
-        let localDisabled = P.Source(value: "pro", health: .ok, presence: .disabled, everHadValue: true)
-        let localKilled = P.Source(value: "pro", health: .schemaKilled, presence: .active, everHadValue: true)
-        let localEmpty = P.Source(value: nil, health: .ok, presence: .active, everHadValue: false)
-        let apiOK = P.Source(value: "plus", health: .ok, presence: .active, everHadValue: true)
-
-        XCTAssertEqual(P.resolve(local: localOK, api: apiOK), .init(value: "pro", origin: .local, staleMark: false))
-        XCTAssertEqual(P.resolve(local: localStale, api: apiOK), .init(value: "pro", origin: .local, staleMark: true))
-        XCTAssertEqual(P.resolve(local: localFailedWithHistory, api: apiOK),
-                       .init(value: "pro", origin: .localLastGood, staleMark: true),
-                       "失敗但曾有值 → last-good,不跳源")
-        XCTAssertEqual(P.resolve(local: localLoggedOutWithHistory, api: apiOK),
-                       .init(value: "pro", origin: .localLastGood, staleMark: true),
-                       "unavailable 曾有值 → last-good(登出不跳源)")
-        XCTAssertEqual(P.resolve(local: localDisabled, api: apiOK),
-                       .init(value: "plus", origin: .api, staleMark: false),
-                       "disabled 源之值一律不用(全域鐵則 0b)→ 落 API")
-        XCTAssertEqual(P.resolve(local: localKilled, api: apiOK),
-                       .init(value: "plus", origin: .api, staleMark: false),
-                       "schemaKilled 直接值不可用(全域鐵則 0a)→ 落 API")
-        XCTAssertEqual(P.resolve(local: localEmpty, api: apiOK),
-                       .init(value: "plus", origin: .api, staleMark: false))
-        XCTAssertNil(P.resolve(local: localEmpty, api: P.Source(value: nil, health: .ok, presence: .active, everHadValue: false)),
-                     "皆無 → nil(顯 —)")
-        // API 側分支同規則(r1 sol#10:每個決策樹分支一 fixture)
-        let apiStale = P.Source(value: "plus", health: .stale, presence: .active, everHadValue: true)
-        let apiFailedWithHistory = P.Source(value: "plus", health: .rateLimited, presence: .active, everHadValue: true)
-        let apiDisabled = P.Source(value: "plus", health: .ok, presence: .disabled, everHadValue: true)
-        let apiKilled = P.Source(value: "plus", health: .schemaKilled, presence: .active, everHadValue: true)
-        XCTAssertEqual(P.resolve(local: localEmpty, api: apiStale),
-                       .init(value: "plus", origin: .api, staleMark: true), "API stale 帶標")
-        XCTAssertEqual(P.resolve(local: localEmpty, api: apiFailedWithHistory),
-                       .init(value: "plus", origin: .apiLastGood, staleMark: true),
-                       "API 失敗曾有值 → apiLastGood(origin 不得退化成 .api)")
-        XCTAssertNil(P.resolve(local: localEmpty, api: apiDisabled), "API disabled 之值一律不用")
-        XCTAssertNil(P.resolve(local: localEmpty, api: apiKilled), "API killed 直接值不可用")
     }
 }

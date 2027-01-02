@@ -1,16 +1,15 @@
 import Foundation
 import AppKit
 import UsageCore
-import PetCore
 
 // Appearance V1(owner-locked contract,reviews/appearance-v1/DESIGN-NOTE.md):
 //   * app 層級偏好 System / Light / Dark,經 `NSApp.appearance` 整 app 一體套用;
 //   * 持久化在 GUI-only `AppSettings`,缺鍵/未知值 fail-soft → `.system`,不得毒化 sibling 設定;
 //   * badge exception:選單列徽章跟隨**系統**外觀(注入 `systemIsDark`),不讀 NSApp.effectiveAppearance。
-// 證據分工(owner tightening 2):PetCore 單元測試證可抽出的語意;source guard 鎖 app target 的
+// 證據分工(owner tightening 2):UsageCore 單元測試證可抽出的語意;source guard 鎖 app target 的
 // 可執行接線(usagecore-tests 無法 import executable target);live 手動切換 / 重啟持久化 = runtime acceptance。
 
-// MARK: - PetCore 語意
+// MARK: - UsageCore 語意
 
 final class AppearanceTests: XCTestCase {
     /// 模擬 `AppSettings` 的逐鍵寬容解碼形狀:appearance 走 `decodeTolerant`,sibling 各自逐鍵解碼。
@@ -31,6 +30,25 @@ final class AppearanceTests: XCTestCase {
             appearance = AppearancePreference.decodeTolerant(from: c, forKey: .appearance)
             sibling = (try? c.decodeIfPresent(Int.self, forKey: .sibling)) ?? 7
             flag = (try? c.decodeIfPresent(Bool.self, forKey: .flag)) ?? true
+        }
+    }
+
+    private struct RGBHexProbe: Decodable {
+        var primary: UInt32?
+        var secondary: UInt32?
+        var badge: UInt32?
+        var sibling: Int
+
+        private enum CodingKeys: String, CodingKey {
+            case primary, secondary, badge, sibling
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            primary = RGBHexValue.decodeTolerant(from: c, forKey: .primary)
+            secondary = RGBHexValue.decodeTolerant(from: c, forKey: .secondary)
+            badge = RGBHexValue.decodeTolerant(from: c, forKey: .badge)
+            sibling = (try? c.decodeIfPresent(Int.self, forKey: .sibling)) ?? 7
         }
     }
 
@@ -116,6 +134,110 @@ final class AppearanceTests: XCTestCase {
         }
     }
 
+    // A1-F2:0xRRGGBB 以外的值 fail-soft 為 nil,不毒化 sibling。
+    func testTranslucentSeedColorsFlattenOverBackground() {
+        let bg = 236.0 / 255  // 0xECECEC
+        // light labelColor ≈ 黑 84.7%、secondaryLabel ≈ 黑 49.8%:疊底後主/次必須不同,不能都變 0x000000。
+        let primary = RGBHexValue.flattened(red: 0, green: 0, blue: 0, alpha: 0.847,
+                                            overRed: bg, overGreen: bg, overBlue: bg)
+        let secondary = RGBHexValue.flattened(red: 0, green: 0, blue: 0, alpha: 0.498,
+                                              overRed: bg, overGreen: bg, overBlue: bg)
+        XCTAssertEqual(primary, 0x242424)
+        XCTAssertEqual(secondary, 0x767676)
+        // 不透明色四捨五入往返(0xE6 不可因截斷變 0xE5)。
+        XCTAssertEqual(RGBHexValue.flattened(red: 230.0 / 255, green: 232.0 / 255, blue: 234.0 / 255, alpha: 1,
+                                             overRed: 0, overGreen: 0, overBlue: 0), 0xE6E8EA)
+        XCTAssertEqual(RGBHexValue.flattened(red: 1, green: 1, blue: 1, alpha: 0.5,
+                                             overRed: 0, overGreen: 0, overBlue: 0), 0x808080)  // 127.5 → 128
+        XCTAssertNil(RGBHexValue.flattened(red: .nan, green: 0, blue: 0, alpha: 1,
+                                           overRed: 0, overGreen: 0, overBlue: 0))
+        XCTAssertEqual(RGBHexValue.flattened(red: 1, green: 1, blue: 1, alpha: 2,
+                                             overRed: 0, overGreen: 0, overBlue: 0), 0xFFFFFF)
+    }
+
+    func testOutOfRangeRGBHexValuesDecodeAsNilWithoutPoisoningSibling() throws {
+        let json = #"{"primary":16777216,"secondary":4294967295,"badge":16777217,"sibling":42}"#
+        let probe = try JSONDecoder().decode(RGBHexProbe.self, from: Data(json.utf8))
+        XCTAssertNil(probe.primary)
+        XCTAssertNil(probe.secondary)
+        XCTAssertNil(probe.badge)
+        XCTAssertEqual(probe.sibling, 42)
+
+        let boundary = #"{"primary":0,"secondary":16777215,"badge":66051,"sibling":9}"#
+        let valid = try JSONDecoder().decode(RGBHexProbe.self, from: Data(boundary.utf8))
+        XCTAssertEqual(valid.primary, 0)
+        XCTAssertEqual(valid.secondary, 0xFF_FF_FF)
+        XCTAssertEqual(valid.badge, 0x01_02_03)
+        XCTAssertEqual(valid.sibling, 9)
+    }
+
+    // A1-F3:自訂 badge label 必須單行、trim、最多 14 字;空白值回退預設代號。
+    func testBadgeLabelOverrideCollapsesLineBreaksAndTabsBeforeCap() {
+        let badges = MenuBadgeBuilder.badges(from: [
+            (id: "claude-code", displayName: nil,
+             badgeLabel: "  Alpha\n\tBeta\tGamma Delta  ",
+             fiveHour: 1, weekly: nil, todayActivityPercent: nil),
+        ], warn: 80, danger: 95)
+        XCTAssertEqual(badges.first?.badgeLabel, "Alpha Beta Gam")
+
+        let fallback = MenuBadgeBuilder.badges(from: [
+            (id: "claude-code", displayName: nil, badgeLabel: " \n\t ",
+             fiveHour: 1, weekly: nil, todayActivityPercent: nil),
+        ], warn: 80, danger: 95)
+        XCTAssertEqual(fallback.first?.badgeLabel, "CC")
+
+        XCTAssertEqual(MenuBadgeLabel.sanitizedOverride("Alpha\r\nBeta"), "Alpha Beta")
+        XCTAssertEqual(MenuBadgeLabel.sanitizedOverride("A\rB\nC\r\n\tD"), "A B C D")
+    }
+
+    func testContrastRatioBoundariesAndFiniteFontFloor() {
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x000000), .init(hex: 0xFFFFFF)), 21.0, accuracy: 0.01)
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x777777), .init(hex: 0xFFFFFF)), 4.48, accuracy: 0.01)
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x767676), .init(hex: 0xFFFFFF)), 4.54, accuracy: 0.01)
+        XCTAssertEqual(ColorLegibility.contrastRatio(.init(hex: 0x123456), .init(hex: 0x123456)), 1.0, accuracy: 0.0001)
+        XCTAssertFalse(ColorLegibility.passesContrast(.init(hex: 0x777777), role: .main, appearance: .light))
+        XCTAssertTrue(ColorLegibility.passesContrast(.init(hex: 0x767676), role: .main, appearance: .light))
+        XCTAssertEqual(ColorLegibility.clampedFontSize(9, scale: 0.9), 9)
+        XCTAssertEqual(ColorLegibility.clampedFontSize(.nan, scale: 0.9), 9)
+        XCTAssertEqual(ColorLegibility.clampedFontSize(9, scale: .infinity), 9)
+        for base in [17.0, 13.0, 12.0, 9.0] {
+            for scale in [0.9, 1.0, 1.14] {
+                XCTAssertTrue(ColorLegibility.clampedFontSize(base, scale: scale) >= 9)
+            }
+        }
+    }
+
+    func testCIEDE2000SharmaPairsIncludingAchromatic() {
+        let pairs: [(ColorLegibility.Lab, ColorLegibility.Lab, Double)] = [
+            (.init(l: 50, a: 2.6772, b: -79.7751), .init(l: 50, a: 0, b: -82.7485), 2.0425),
+            (.init(l: 50, a: 3.1571, b: -77.2803), .init(l: 50, a: 0, b: -82.7485), 2.8615),
+            (.init(l: 50, a: 2.8361, b: -74.0200), .init(l: 50, a: 0, b: -82.7485), 3.4412),
+            (.init(l: 50, a: 0, b: 0), .init(l: 50, a: 0, b: 0), 0.0),
+            // Sharma pairs 11, 12 (|h1'-h2'| > 180, h1'+h2' >= 360) and 19 (|h1'-h2'| > 180, h1'+h2' < 360:
+            // mean hue lands near 275 deg, so a flipped +/-360 arm changes the rotation term).
+            (.init(l: 50, a: 2.49, b: -0.001), .init(l: 50, a: -2.49, b: 0.0011), 7.2195),
+            (.init(l: 50, a: 2.49, b: -0.001), .init(l: 50, a: -2.49, b: 0.0012), 7.2195),
+            (.init(l: 50, a: 2.5, b: 0), .init(l: 56, a: -27, b: -3), 31.9030),
+        ]
+        for (first, second, expected) in pairs {
+            XCTAssertEqual(ColorLegibility.deltaE2000(first, second), expected, accuracy: 0.0001)
+        }
+    }
+
+    func testCustomColourResolutionIsPerAppearanceAndSeveritySafe() {
+        let darkOnlyFailure = ColorLegibility.RGB(hex: 0x555555)
+        XCTAssertTrue(ColorLegibility.isUsable(darkOnlyFailure, role: .main, appearance: .light))
+        XCTAssertFalse(ColorLegibility.isUsable(darkOnlyFailure, role: .main, appearance: .dark))
+        XCTAssertFalse(ColorLegibility.passesSeverityDistance(.init(hex: 0xFF9500), appearance: .light))
+        XCTAssertFalse(ColorLegibility.isUsable(.init(hex: 0xFF9500), role: .badgeInk, appearance: .light))
+        // The badge's own warn/danger colours are look-alikes in both appearances.
+        for hex: UInt32 in [0xFF9E26, 0xF5524D] {
+            XCTAssertFalse(ColorLegibility.passesSeverityDistance(.init(hex: hex), appearance: .light))
+            XCTAssertFalse(ColorLegibility.passesSeverityDistance(.init(hex: hex), appearance: .dark))
+        }
+        XCTAssertFalse(ColorLegibility.passesContrast(.init(hex: 0x1E1E1E), role: .main, appearance: .dark))
+    }
+
     // test 6:SystemAppearanceProvider 透過注入的 reader 解析;問的鍵必須是全域 AppleInterfaceStyle。
     func testSystemAppearanceProviderResolvesThroughInjectedReader() {
         final class Recorder: @unchecked Sendable { var asked: [String] = [] }
@@ -186,7 +308,7 @@ final class AppearanceTests: XCTestCase {
 
 /// 鎖住 usagecore-tests 無法直接執行的 glue:AppSettings 用 tolerant decode、AppModel 單一 refresh authority、
 /// 啟動/手動變更都走 `applyAppearancePreference()`、MenuBarLabel 把系統外觀注入 renderer、CoreSettings/CLI 零耦合。
-/// 這些守則只鎖接線形狀;行為證據在上方 PetCore 測試 + runtime acceptance(owner tightening 2)。
+/// 這些守則只鎖接線形狀;行為證據在上方 UsageCore 測試 + runtime acceptance(owner tightening 2)。
 final class AppearanceWiringGuardTests: XCTestCase {
     private func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 
@@ -217,6 +339,16 @@ final class AppearanceWiringGuardTests: XCTestCase {
         XCTAssertTrue(keys.contains("appearance"), "CodingKeys must carry the appearance key")
     }
 
+    // A1-F2 app wiring:三個持久化 RGB 欄位都必須經 24-bit range checker,不能直接 decode UInt32。
+    func testAppSettingsUsesRangeCheckedRGBHexDecode() throws {
+        let text = try read(appSource("AppSettings.swift"))
+        for key in ["dashboardTextPrimaryHex", "dashboardTextSecondaryHex", "menuBarBadgeInkHex"] {
+            XCTAssertTrue(
+                text.contains("\(key) = RGBHexValue.decodeTolerant(from: c, forKey: .\(key))"),
+                "\(key) must use RGBHexValue.decodeTolerant")
+        }
+    }
+
     // CoreSettings(UsageCore)與 CLI 零耦合:appearance 是 GUI-only。
     func testCoreSettingsAndCLIHaveNoAppearanceCoupling() throws {
         let core = try read(coreSource("LimitEngine.swift"))
@@ -232,8 +364,8 @@ final class AppearanceWiringGuardTests: XCTestCase {
     func testMenuBarBadgeRendererIsPureAndTakesInjectedSystemAppearance() throws {
         let text = try read(appSource("MenuBarBadge.swift"))
         XCTAssertTrue(text.contains("systemIsDark: Bool"), "renderer must take the resolved system appearance as input")
-        XCTAssertTrue(text.contains("MenuBarBadgeInk.baseWhite(systemIsDark: systemIsDark)"),
-                      "ink must come from the pure PetCore decision")
+        XCTAssertTrue(text.contains("ink.baseColor(systemIsDark: systemIsDark"),
+                      "renderer must resolve the selected ink preference")
         for forbidden in ["effectiveAppearance", "currentDrawing", "AppleInterfaceStyle",
                           "UserDefaults", "CFPreferences", "NSApp.", "AppearancePreference"] {
             XCTAssertFalse(text.contains(forbidden), "MenuBarBadge.swift must not contain `\(forbidden)`")
@@ -315,7 +447,117 @@ final class AppearanceWiringGuardTests: XCTestCase {
         let text = try read(appSource("SettingsViews.swift"))
         let picker = try section(text, from: "Picker(\"Appearance\"", to: ".pickerStyle(.segmented)")
         XCTAssertTrue(picker.contains("AppearancePreference.allCases"))
-        XCTAssertTrue(picker.contains("model.updateSettings { $0.appearance = "))
+        XCTAssertTrue(picker.contains("model.settingsBinding(\\.appearance)"))
+        XCTAssertTrue(text.contains("set: { v in self.updateSettings { $0[keyPath: field] = v } }"),
+                      "settingsBinding must write through updateSettings")
+    }
+
+    // A1-F1:切到 custom 的同一次 update 先以目前 Theme token 補齊兩色,避免 picker 與 Theme 顯示不同色。
+    func testCustomDashboardTextColorSeedsBothHexesBeforeSwitch() throws {
+        let text = try read(appSource("SettingsViews.swift"))
+        let picker = try section(
+            text,
+            from: "Picker(\"Dashboard text color\"",
+            to: "if model.settings.dashboardTextColor == .custom")
+        XCTAssertTrue(picker.contains("if v == .custom"))
+        XCTAssertTrue(picker.contains(
+            "s.dashboardTextPrimaryHex = ColorHexCodec.hex(from: Theme.textPrimary)"))
+        XCTAssertTrue(picker.contains(
+            "s.dashboardTextSecondaryHex = ColorHexCodec.hex(from: Theme.textSecondary)"))
+        guard let primarySeed = picker.range(of: "s.dashboardTextPrimaryHex = ColorHexCodec"),
+              let secondarySeed = picker.range(of: "s.dashboardTextSecondaryHex = ColorHexCodec"),
+              let switchWrite = picker.range(of: "s.dashboardTextColor = v") else {
+            throw GuardError.anchorMissing("custom dashboard text color seeding")
+        }
+        XCTAssertTrue(primarySeed.lowerBound < switchWrite.lowerBound)
+        XCTAssertTrue(secondarySeed.lowerBound < switchWrite.lowerBound)
+    }
+
+    func testSeedHexFlattensAlphaUnderAppAppearance() throws {
+        let text = try read(appSource("ColorPreferences.swift"))
+        let codec = try section(text, from: "static func hex(from color: Color)", to: "return result")
+        XCTAssertTrue(codec.contains("NSApp.effectiveAppearance.performAsCurrentDrawingAppearance"))
+        XCTAssertTrue(codec.contains("RGBHexValue.flattened("))
+        XCTAssertTrue(codec.contains("alpha: Double(c.alphaComponent)"))
+    }
+
+    func testDefaultFontScaleMatchesMacOSTextStyles() throws {
+        // 預設(standard / system)要等於 main 的 Font.title2.semibold(17pt)與 Font.headline(13pt bold)。
+        let theme = try read(appSource("Theme.swift"))
+        XCTAssertTrue(theme.contains("static var metric: Font { Theme.sized(17, weight: .semibold) }"))
+        XCTAssertTrue(theme.contains("static var cardTitle: Font { Theme.sized(13, weight: .bold) }"))
+    }
+
+    func testBadgeLabelFieldKeepsTypingWhitespace() throws {
+        let text = try read(appSource("SettingsViews.swift"))
+        let binding = try section(
+            text,
+            from: "private func badgeLabelBinding",
+            to: "settings.chromeBadgeLabelOverrides = overrides")
+        XCTAssertFalse(binding.contains("sanitizedOverride"))
+        XCTAssertTrue(binding.contains("overrides[providerId] = newValue"))
+        XCTAssertEqual(MenuBadgeLabel.resolve(override: "Alpha ", default: "CC"), "Alpha")
+    }
+
+    func testTextColorChangeDoesNotReplaceSettingsIdentity() throws {
+        let settingsViews = try read(appSource("SettingsViews.swift"))
+        let settingsRoot = try section(settingsViews, from: "struct SettingsRoot: View", to: "// MARK: - General")
+        XCTAssertFalse(settingsRoot.contains(".id("), "a colour change must not rebuild Settings (ColorPicker drag)")
+        let theme = try read(appSource("Theme.swift"))
+        XCTAssertTrue(theme.contains("@Observable"))
+        XCTAssertTrue(theme.contains("ThemeStore"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared.textColorPreference"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared.customTextPrimaryHex"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared.customTextSecondaryHex"))
+    }
+
+    // #163:warn/danger 色勝過每一種 badge 墨色(Light / Dark / Custom),不只「Match menu bar」。
+    func testBadgeSeverityColorsWinOverEveryInk() throws {
+        let text = try read(appSource("MenuBarBadge.swift"))
+        let window = try section(text, from: "private func windowText", to: "} else {")
+        XCTAssertTrue(window.contains(".foregroundStyle(severityColor(w.severity) ?? baseColor)"),
+                      "a warn/danger percentage must take its severity colour under every ink")
+        XCTAssertFalse(text.contains("uniformInk"), "no ink option may turn the warn/danger colours off")
+    }
+
+    // #163:字型 / 文字色變更只重建分頁內容;分頁、專案選取、Trends 度量放在那層 identity 之上,
+    // 儀表板視窗與設定的根視圖不換 identity。
+    func testThemeChangeKeepsDashboardViewState() throws {
+        let app = try read(appSource("AIPetUsageApp.swift"))
+        let window = try section(app, from: "Window(\"AI Pet Usage\"", to: ".defaultSize")
+        XCTAssertFalse(window.contains(".id("), "the dashboard window root must keep its identity")
+        let settingsScene = try section(app, from: "Settings {", to: "final class AppDelegate")
+        XCTAssertFalse(settingsScene.contains(".id("), "the settings root must keep its identity")
+
+        let views = try read(appSource("DashboardViews.swift"))
+        let root = try section(views, from: "struct DashboardRoot: View", to: ".toolbar {")
+        for state in ["@State private var tab", "@State private var selectedProjectID", "@State private var trendsMetric"] {
+            XCTAssertTrue(root.contains(state), "DashboardRoot must own `\(state)` so a theme rebuild keeps it")
+        }
+        XCTAssertFalse(root.contains(".id("), "DashboardRoot must not rebuild on theme changes")
+        let theme = try read(appSource("Theme.swift"))
+        XCTAssertTrue(theme.contains("@Observable"))
+        XCTAssertTrue(theme.contains("ThemeStore"))
+        XCTAssertTrue(theme.contains("ThemeStore.shared"))
+        let applyFont = try section(theme, from: "static func applyFontStyle", to: "/// Limit percentages")
+        XCTAssertTrue(applyFont.contains("ThemeStore.shared"))
+        let applyColors = try section(theme, from: "static func applyTextColors", to: "private static func resolvedPrimary")
+        XCTAssertTrue(applyColors.contains("ThemeStore.shared"))
+        XCTAssertTrue(root.contains("selectedProjectID = nil"), "closing the window still clears the selection")
+        let projects = try section(views, from: "struct ProjectsView: View", to: "struct ProjectTable: View")
+        XCTAssertFalse(projects.contains("@State private var selectedProjectID"))
+        XCTAssertFalse(projects.contains(".onDisappear"), "a theme rebuild must not clear the selection")
+        let table = try section(views, from: "struct ProjectTable: View", to: "struct ProjectModelInspector")
+        XCTAssertTrue(table.contains(".onAppear { scrollSelectionIntoView(proxy) }"),
+                      "after a rebuild the selected row is scrolled back into view")
+
+        let trends = try read(appSource("TrendsView.swift"))
+        XCTAssertFalse(trends.contains("@State private var metric"), "the Trends metric lives in DashboardRoot")
+
+        let settings = try read(appSource("SettingsViews.swift"))
+        let settingsRoot = try section(settings, from: "struct SettingsRoot: View", to: "// MARK: - General")
+        XCTAssertTrue(settingsRoot.contains("@State private var tab"))
+        XCTAssertFalse(settingsRoot.contains(".id("), "SettingsRoot must not rebuild on theme changes")
     }
 
     // MARK: 路徑

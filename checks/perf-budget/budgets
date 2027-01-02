@@ -1,0 +1,11 @@
+# Hard limits for checks/perf-budget (memory = peak phys_footprint, what Activity Monitor calls Memory).
+# Measured 2027-01-02 at 7e381d5 on the 157 MB corpus: saved 0.01 s / 3.9 MB, warm 0.04 s / 7.8 MB,
+# cold 1.0 s / 22.7 MB, app settled 16.4 MB, app peak 71 MB.
+saved_ms 100
+saved_mb 10
+warm_ms 300
+warm_mb 15
+cold_ms 4000
+cold_mb 40
+app_settled_mb 20
+app_peak_mb 100

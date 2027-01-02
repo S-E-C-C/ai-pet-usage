@@ -12,7 +12,7 @@ import Foundation
 /// token 語意:`totalTokens` 追蹤的是 context 大小而非帳單用量,壓縮後會倒退(寫入較小值,
 /// 歷史不重寫)。每回合事件 = 此計數器相對上一回合的「正成長」;倒退即重設基準、不產生事件。
 /// 因此這裡的 token 數是「低估帳單用量」的估計,且無 input/output/cache 拆分(全計為 input)。
-/// grok 本機不提供限額,故不回報任何 rate limit / 使用率百分比。
+/// Weekly subscription % comes from the tail of `logs/unified.jsonl` (`creditUsagePercent`), not session tokens.
 ///
 /// 已知限制(v1):
 ///   1. 多個 agent 共用同一 updates.jsonl 時計數器可能交錯;v1 每檔單一基準,
@@ -20,9 +20,8 @@ import Foundation
 ///   2. session 中途換 model 時,本次掃描產生的事件一律歸屬 summary.json 目前的 model。
 public struct GrokCodeAdapter: ProviderAdapter {
     public let providerId = "grok-code"
-    /// 只有 plan-only 讀值;官方 status-line 無 rate-limit summary(M0-2)→ 沒有 provider-reported limit 來源。
-    public var reportedLimitCapability: ReportedLimitCapability { .notProvided }
-    public var historyModel: ProviderHistoryModel { .rebuildableHistory }   // JSONL 逐事件 → 可重掃重建
+    /// Weekly % from unified.jsonl; session tokens are separate estimates.
+    public var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.weekly]) }
     public let displayName = "Grok Code"
 
     private let candidateRoots: [URL]
@@ -36,10 +35,13 @@ public struct GrokCodeAdapter: ProviderAdapter {
         // GROK_HOME 存在時「取代」整個 ~/.grok 根目錄(工作階段在 $GROK_HOME/sessions)。
         let home = FileManager.default.homeDirectoryForCurrentUser
         let grokHome = ProcessInfo.processInfo.environment["GROK_HOME"]
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
             .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".grok")
         self.candidateRoots = roots ?? [grokHome.appendingPathComponent("sessions")]
         self.billingLogFiles = billingLogFiles ?? [grokHome.appendingPathComponent("logs/unified.jsonl")]
     }
+
+    static func isUpdatesLog(_ url: URL) -> Bool { url.lastPathComponent == "updates.jsonl" }
 
     /// 內建預設候選(**真實 home**,與 GROK_HOME 無關)。
     static func builtinRoots() -> [(url: URL, label: String)] {
@@ -58,16 +60,12 @@ public struct GrokCodeAdapter: ProviderAdapter {
         return ProviderAvailability(available: true, detail: "found \(root.path)", disclosure: disclosure)
     }
 
-    public func diagnosticSources() -> [DiagnosticSourceDescriptor] {
-        candidateRoots.prefix(1).map { DiagnosticSourceDescriptor(id: .grokSessions, url: $0) }
-    }
-
     public func explainDataSources() -> String {
-        "Reads Grok CLI session logs (updates.jsonl) under ~/.grok/sessions (or GROK_HOME) — only the cumulative token counter (_meta.totalTokens) plus model ID and project path from sibling summary.json/signals.json. Also reads the tail of logs/unified.jsonl for the subscription tier label (one key narrowly decoded from billing lines; other log content is never parsed). Token figures are context-growth estimates that undercount billed usage and have no input/output split. Prompts and message contents are never read; no network; credential files are never touched. Grok exposes no usage percent locally, so none is shown."
+        "Reads Grok CLI session logs (updates.jsonl) under ~/.grok/sessions (or GROK_HOME) — only the cumulative token counter (_meta.totalTokens) plus model ID and project path from sibling summary.json/signals.json. Also reads the tail of logs/unified.jsonl for subscription tier and weekly creditUsagePercent (narrow billing-line decode only). Token figures are context-growth estimates; weekly % matches the Grok CLI billing snapshot. Prompts and message contents are never read; no network; credential files are never touched."
     }
 
     public func explainRequiredPermissions() -> String {
-        "Read-only access to ~/.grok/sessions (or GROK_HOME), plus the tail of ~/.grok/logs/unified.jsonl for the subscription tier label only. Needed to estimate local Grok token usage per project and model. No credentials are read and nothing is uploaded."
+        "Read-only access to ~/.grok/sessions (or GROK_HOME), plus the tail of ~/.grok/logs/unified.jsonl for tier and weekly usage percent. Needed for local Grok token estimates and subscription meter. No credentials are read and nothing is uploaded."
     }
 
     public func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) {
@@ -75,24 +73,22 @@ public struct GrokCodeAdapter: ProviderAdapter {
         var events: [UsageEvent] = []
         var parseErrors = 0
         var scanned = 0
-        var complete = true   // 契約 E:列舉或任一檔內容讀取失敗 → 不完整(不得取代切片)
         let decoder = JSONDecoder()
 
         for root in roots {
-            let listing = JSONLScanner.listFiles(root: root, pathExtension: "jsonl")
-            if !listing.complete { complete = false }
-            for (url, size) in listing.files {
-                // 只掃 updates.jsonl;events.jsonl(生命週期)等其餘 JSONL 一律略過。
-                guard url.lastPathComponent == "updates.jsonl" else { continue }
+            for (url, size) in LogFiles.list(root: root, pathExtension: "jsonl", where: Self.isUpdatesLog) {
                 let key = url.path
-                let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue } // 無新內容
+                let resume = JSONLScanner.resume(saved: state.files[key], url: url)
+                if resume.isUnchanged(size: size) {
+                    if let learned = resume.markLearningIdentity(size: size) { newState.files[key] = learned }
+                    continue // 無新內容
+                }
                 scanned += 1
 
-                // 檔案被截斷/重寫(offset > size)→ 從 0 重掃並重置上下文;
-                // 事件 id 內容穩定,帳本去重會吸收重播。
-                var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
-                let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                // 換檔(inode 不同)或截斷(offset > size)→ 從 0 重掃並重置上下文;
+                // 舊狀態沒有 inode 則不強制重讀。事件 id 內容穩定,帳本去重會吸收重播。
+                var ctx = FileContext(from: resume.contextForResume(size: size))
+                let startOffset = resume.startOffset(size: size)
                 let sessionDir = url.deletingLastPathComponent()
                 let sessionId = sessionDir.lastPathComponent
                 let encodedCwd = sessionDir.deletingLastPathComponent().lastPathComponent
@@ -109,63 +105,170 @@ public struct GrokCodeAdapter: ProviderAdapter {
                                        byteOffset: hit.byteOffset, sourcePath: url.path,
                                        events: &events, parseErrors: &parseErrors)
                     }
-                    newState.files[key] = FileScanMark(offset: newOffset, size: size, context: ctx.serialized())
+                    newState.files[key] = FileScanMark(offset: newOffset, size: size,
+                                                       context: resume.contextRecordingIdentity(ctx.serialized()))
                 } catch {
                     parseErrors += 1
-                    complete = false   // 檔案內容讀取失敗 → 不完整(契約 E)
                 }
             }
         }
-        // grok 本機無「用量百分比」來源(percent 恆為 unknown 屬設計);
-        // 但 CLI 的 billing 行含訂閱層級 → 以 plan-only reading 落地標籤,不進窗口仲裁。
         var readings: [RateLimitReading] = []
-        if let tier = Self.readSubscriptionTier(from: billingLogFiles) {
+        let billing = Self.readBillingTail(from: billingLogFiles)
+        let tier = billing.tier
+        if let weekly = billing.weekly {
             readings.append(RateLimitReading(providerId: "grok-code", observedAt: Date(),
-                                             primary: nil, secondary: nil, planType: tier))
+                                             primary: nil,
+                                             secondary: RateLimitWindowReading(usedPercent: weekly.usedPercent,
+                                                                              windowMinutes: 10_080,
+                                                                              resetsAt: weekly.resetAt,
+                                                                              sourceObservedAt: weekly.sourceObservedAt),
+                                             planType: tier,
+                                             sourcePath: "grok:unified.jsonl"))
+        } else if tier != nil {
+            readings.append(RateLimitReading(providerId: "grok-code", observedAt: Date(),
+                                             primary: nil, secondary: nil, planType: tier,
+                                             sourcePath: "grok:unified.jsonl"))
         }
-        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors,
-                                     completeness: (complete && parseErrors == 0) ? .complete : .incomplete("some sources unreadable or unparsable")), newState)
+        return (AdapterRefreshResult(events: events, rateLimits: readings, scannedFiles: scanned, parseErrors: parseErrors), newState)
     }
 
     // MARK: - 訂閱方案標籤(billing 行窄解碼)
 
-    /// unified.jsonl 行的窄解碼:僅 `ctx.subscriptionTier` 一鍵;其餘 log 內容不物化。
-    struct BillingLine: Decodable {
-        struct Ctx: Decodable { let subscriptionTier: String? }
-        let ctx: Ctx?
+    public struct GrokWeeklyCreditsUsage: Equatable, Sendable {
+        public var usedPercent: Double
+        public var resetAt: Date?
+        public var sourceObservedAt: Date?
     }
 
-    /// 讀 log 尾端(最後 ≤2MiB)的 billing 行,取**最後一筆非空** subscriptionTier。
-    /// 缺檔/缺鍵/解析失敗 → nil(絕不猜值)。有界讀取:log 可能很大,只看尾部。
-    /// billing 行只在 grok CLI 啟動時寫入,重度使用下可能沉到很深(實測 ~1MB);
-    /// tier 一經 ingest 便持久化於 limits-state(nil 讀數不清除),tail 抓到一次即可。
-    public static func readSubscriptionTier(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024) -> String? {
+    /// unified.jsonl billing 行窄解碼(僅 tier + weekly % / period end)。
+    /// 型別不符的欄位不讓整行解碼失敗(否則會回退到較舊行的 %),改記 `malformed`,由呼叫端當成「最新行無 %」。
+    struct BillingLine: Decodable {
+        struct Config: Decodable {
+            let creditUsagePercent: LenientDouble?
+            let billingPeriodEnd: String?
+            struct Period { let end: String?; let type: String? }
+            let currentPeriod: Period?
+            let malformed: Bool
+
+            private enum K: String, CodingKey { case creditUsagePercent, billingPeriodEnd, currentPeriod }
+            private enum PK: String, CodingKey { case end, type }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: K.self)
+                var bad = false
+                creditUsagePercent = try c.decodeIfPresent(LenientDouble.self, forKey: .creditUsagePercent)
+                billingPeriodEnd = Self.lenientString(c, .billingPeriodEnd, &bad)
+                if c.contains(.currentPeriod), (try? c.decodeNil(forKey: .currentPeriod)) != true {
+                    if let p = try? c.nestedContainer(keyedBy: PK.self, forKey: .currentPeriod) {
+                        currentPeriod = Period(end: Self.lenientString(p, .end, &bad), type: Self.lenientString(p, .type, &bad))
+                    } else {
+                        currentPeriod = nil
+                        bad = true
+                    }
+                } else {
+                    currentPeriod = nil
+                }
+                malformed = bad
+            }
+
+            /// 缺/null → nil;字串 → 值;其他型別 → nil 並標 malformed。
+            private static func lenientString<Key: CodingKey>(_ c: KeyedDecodingContainer<Key>, _ key: Key,
+                                                             _ bad: inout Bool) -> String? {
+                guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return nil }
+                if let s = try? c.decode(String.self, forKey: key) { return s }
+                bad = true
+                return nil
+            }
+        }
+        struct Ctx: Decodable {
+            let subscriptionTier: String?
+            let config: Config?
+            let configMalformed: Bool
+            private enum K: String, CodingKey { case subscriptionTier, config }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: K.self)
+                subscriptionTier = try? c.decodeIfPresent(String.self, forKey: .subscriptionTier)
+                config = try? c.decodeIfPresent(Config.self, forKey: .config)
+                // An explicit `"config": null` counts as malformed too: the latest line then gives no %,
+                // instead of being skipped (which would let an older line's % stand in).
+                configMalformed = (c.contains(.config) && config == nil) || config?.malformed == true
+            }
+        }
+        let ctx: Ctx?
+        let ts: LenientString?
+    }
+
+    /// A non-numeric `creditUsagePercent` must not reject the line (that would fall back to an older line's %).
+    struct LenientDouble: Decodable {
+        let value: Double?
+        init(from decoder: Decoder) throws { value = try? decoder.singleValueContainer().decode(Double.self) }
+    }
+
+    /// `ts` decodes as a string or not at all: a number/object `ts` must not reject the whole billing line.
+    struct LenientString: Decodable {
+        let value: String?
+        init(from decoder: Decoder) throws { value = try? decoder.singleValueContainer().decode(String.self) }
+    }
+
+    static func readBillingTail(from urls: [URL], tailBytes: Int = 2 * 1024 * 1024,
+                                needTier: Bool = true, needWeekly: Bool = true,
+                                now: Date = Date()) -> (tier: String?, weekly: GrokWeeklyCreditsUsage?) {
         let decoder = JSONDecoder()
+        var tier: String?
+        var weekly: GrokWeeklyCreditsUsage?
+        var weeklyDecided = false   // 某檔已有 billing config 行(即使其 % 缺)→ 不再往後檔找
         for url in urls {
+            let wantTier = needTier && tier == nil
+            let wantWeekly = needWeekly && !weeklyDecided
+            if !wantTier && !wantWeekly { break }
             guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
             defer { try? handle.close() }
             let size = (try? handle.seekToEnd()) ?? 0
             let start = size > UInt64(tailBytes) ? size - UInt64(tailBytes) : 0
             try? handle.seek(toOffset: start)
-            guard let data = try? handle.readToEnd(), !data.isEmpty else { continue }
-
-            var latest: String?
+            guard let data = try? handle.readToEnd(), !data.isEmpty else { continue }  // bounded: tail only (seeked to last tailBytes)
+            var latestTier: String?
+            // 最新一筆 billing config 行決定 weekly:外層 nil = 本檔無 config 行;內層 nil = 最新 config
+            // 缺 %/非 weekly → 不顯示(#78:同一週內 % 可能消失,不得回退到較舊行的值)。
+            var latestWeekly: GrokWeeklyCreditsUsage??
             var scanStart = data.startIndex
-            // 從截斷點起第一行可能不完整,逐行掃、壞行跳過即可。
             while scanStart < data.endIndex {
                 let lineEnd = data[scanStart...].firstIndex(of: 0x0A) ?? data.endIndex
                 let line = data[scanStart..<lineEnd]
                 scanStart = lineEnd < data.endIndex ? data.index(after: lineEnd) : data.endIndex
-                // quickFilter:先做便宜的子字串檢查,再窄解碼。
-                guard line.count > 20, line.range(of: Data("subscriptionTier".utf8)) != nil else { continue }
-                if let parsed = try? decoder.decode(BillingLine.self, from: line),
-                   let tier = parsed.ctx?.subscriptionTier, !tier.isEmpty {
-                    latest = tier
+                if wantTier, line.count > 20, line.range(of: Data("subscriptionTier".utf8)) != nil,
+                   let parsed = try? decoder.decode(BillingLine.self, from: line),
+                   let candidate = parsed.ctx?.subscriptionTier, !candidate.isEmpty {
+                    latestTier = candidate
+                }
+                if wantWeekly, line.range(of: Data("fetched credits config".utf8)) != nil
+                    || line.range(of: Data("creditUsagePercent".utf8)) != nil
+                    || line.range(of: Data("currentPeriod".utf8)) != nil
+                    || line.range(of: Data("billingPeriodEnd".utf8)) != nil,
+                   let parsed = try? decoder.decode(BillingLine.self, from: line),
+                   let ctx = parsed.ctx, ctx.config != nil || ctx.configMalformed {
+                    guard let cfg = ctx.config, !ctx.configMalformed,
+                          let raw = cfg.creditUsagePercent?.value, raw.isFinite,
+                          cfg.currentPeriod?.type == nil || cfg.currentPeriod?.type == "USAGE_PERIOD_TYPE_WEEKLY" else {
+                        latestWeekly = .some(nil)
+                        continue
+                    }
+                    // 與 GrokQuotaEngine.parseResponse 同一條 reset 規則(每個日期都檢查;無日期 → 不出 %)。
+                    guard let reset = GrokQuotaEngine.weeklyReset(billingPeriodEnd: cfg.billingPeriodEnd,
+                                                                  periodEnd: cfg.currentPeriod?.end, now: now) else {
+                        latestWeekly = .some(nil)
+                        continue
+                    }
+                    let parsedTS = parsed.ts?.value.flatMap { ISO8601.parse($0) }
+                    // Not clamped here: >100 reaches LimitWindowState, which clamps the shown value and flags the overflow.
+                    latestWeekly = GrokWeeklyCreditsUsage(usedPercent: max(0, raw), resetAt: reset,
+                                                          sourceObservedAt: parsedTS.map { min($0, now) })
                 }
             }
-            if let latest { return latest }
+            if let latestTier { tier = latestTier }
+            if let latestWeekly { weekly = latestWeekly; weeklyDecided = true }
         }
-        return nil
+        return (tier, weekly)
     }
 
     // MARK: - 檔案內解析上下文(跨增量掃描持久化)
@@ -203,7 +306,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
         if ctx.cwd == nil, let decoded = encodedCwd.removingPercentEncoding, !decoded.isEmpty {
             ctx.cwd = decoded
         }
-        if let data = try? Data(contentsOf: sessionDir.appendingPathComponent("summary.json")),
+        if let data = try? Data(contentsOf: sessionDir.appendingPathComponent("summary.json")),  // bounded: small JSON session metadata
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject {
             if let model = obj.str("current_model_id"), !model.isEmpty { ctx.model = model }
             if ctx.cwd == nil, let info = obj.obj("info"), let cwd = info.str("cwd"), !cwd.isEmpty {
@@ -211,7 +314,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
             }
         }
         if ctx.model == nil,
-           let data = try? Data(contentsOf: sessionDir.appendingPathComponent("signals.json")),
+           let data = try? Data(contentsOf: sessionDir.appendingPathComponent("signals.json")),  // bounded: small JSON session metadata
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
            let model = obj.str("primaryModelId"), !model.isEmpty {
             ctx.model = model
@@ -227,6 +330,8 @@ public struct GrokCodeAdapter: ProviderAdapter {
         }
         // 只認帶 _meta.totalTokens 的紀錄;其餘(訊息 chunk、生命週期)不計 token。
         guard let total = rec.totalTokens else { return }
+        // Out of range: malformed, and the subtraction below could overflow. The baseline stays put.
+        guard TokenBreakdown.isSaneCount(total) else { parseErrors += 1; return }
         // 無法解析時間戳者一律跳過(與 CodexAdapter 同序:時間戳優先於基準更新)。
         guard let ts = Self.resolveTimestamp(rec) else { return }
 
@@ -296,7 +401,12 @@ public struct GrokCodeAdapter: ProviderAdapter {
                 return
             }
             totalTokens = (try? meta.decode(Int.self, forKey: .totalTokens))
-                ?? (try? meta.decode(Double.self, forKey: .totalTokens)).map { Int($0) }
+                ?? (try? meta.decode(Double.self, forKey: .totalTokens)).flatMap {
+                    // Int(_:) traps on NaN, infinity and values past Int.max; those lines are malformed.
+                    $0 >= 0 && $0 <= Double(TokenBreakdown.saneCap) ? Int($0) : -1
+                }
+                // Present but readable as neither (e.g. 1e400, beyond Double): malformed too, not a line without a count.
+                ?? (meta.contains(.totalTokens) && (try? meta.decodeNil(forKey: .totalTokens)) != true ? -1 : nil)
             eventId = try? meta.decode(String.self, forKey: .eventId)
             agentTimestampMs = try? meta.decode(Double.self, forKey: .agentTimestampMs)
         }

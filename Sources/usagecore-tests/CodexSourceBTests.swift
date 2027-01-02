@@ -12,12 +12,11 @@ private func sbSettings() -> CoreSettings {
     var s = CoreSettings(); s.enabledProviders = ["codex"]; return s
 }
 
-/// Source A(rollout)codex adapter 替身:capability = provides(5h,週)、rebuildable、
+/// Source A(rollout)codex adapter 替身:capability = provides(5h,週)、
 /// 每次回傳設定好的 rateLimits(observedAt 固定;重掃再發同筆對引擎 inert)。
 private final class FakeCodexAdapter: ProviderAdapter, @unchecked Sendable {
     let providerId = "codex"
     var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.fiveHour, .weekly]) }
-    let historyModel: ProviderHistoryModel = .rebuildableHistory
     var rateLimits: [RateLimitReading]
     init(_ rateLimits: [RateLimitReading]) { self.rateLimits = rateLimits }
     var displayName: String { "Codex(fake)" }
@@ -25,11 +24,10 @@ private final class FakeCodexAdapter: ProviderAdapter, @unchecked Sendable {
     var watchFiles: [URL] { [] }
     func detectAvailability() -> ProviderAvailability { ProviderAvailability(available: true, detail: "fake") }
     func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) {
-        (AdapterRefreshResult(events: [], rateLimits: rateLimits, completeness: .complete), state)
+        (AdapterRefreshResult(events: [], rateLimits: rateLimits), state)
     }
     func explainDataSources() -> String { "" }
     func explainRequiredPermissions() -> String { "" }
-    func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
 }
 
 /// Source A codex adapter 替身,refreshUsage **throw**(模擬 rollout 讀取失敗)→ 用於驗證
@@ -37,7 +35,6 @@ private final class FakeCodexAdapter: ProviderAdapter, @unchecked Sendable {
 private final class ThrowingCodexAdapter: ProviderAdapter, @unchecked Sendable {
     let providerId = "codex"
     var reportedLimitCapability: ReportedLimitCapability { .provides(windows: [.fiveHour, .weekly]) }
-    let historyModel: ProviderHistoryModel = .rebuildableHistory
     struct Boom: Error {}
     var displayName: String { "Codex(throwing)" }
     var roots: [URL] { [] }
@@ -46,7 +43,6 @@ private final class ThrowingCodexAdapter: ProviderAdapter, @unchecked Sendable {
     func refreshUsage(state: ScanState) throws -> (AdapterRefreshResult, ScanState) { throw Boom() }
     func explainDataSources() -> String { "" }
     func explainRequiredPermissions() -> String { "" }
-    func diagnosticSources() -> [DiagnosticSourceDescriptor] { [] }
 }
 
 /// transport 替身(decode/fetch 測試用):回傳固定 result bytes 或 throw。
@@ -59,11 +55,6 @@ private struct FakeError: Error {}
 private func sbRun(_ coord: UsageCoordinator) -> RefreshOutcome {
     let sem = DispatchSemaphore(value: 0); var out: RefreshOutcome?
     Task { out = await coord.refresh(); sem.signal() }
-    sem.wait(); return out!
-}
-private func sbRunFull(_ coord: UsageCoordinator) -> RefreshOutcome {
-    let sem = DispatchSemaphore(value: 0); var out: RefreshOutcome?
-    Task { out = await coord.refresh(fullReindex: true); sem.signal() }
     sem.wait(); return out!
 }
 private func sbSet(_ coord: UsageCoordinator, _ readings: [RateLimitReading]) {
@@ -423,9 +414,9 @@ final class CodexSourceBTests: XCTestCase {
         }
     }
 
-    // MARK: - full reindex 時 STALE B 不得蓋過較新的 A(獨立 B ingest 固定 ordinary;xcheck r5 grok MAJOR)
+    // MARK: - STALE B 不得蓋過較新的 A
 
-    func testFullReindexStaleBDoesNotClobberFreshA() throws {
+    func testStaleBDoesNotClobberFreshA() throws {
         let now = Date()
         let reset = now.addingTimeInterval(3 * 3600)
         let fake = FakeCodexAdapter([codexReading(fiveHour: win(40, 300, reset), weekly: nil, at: now)])  // A 40% @ now(新)
@@ -435,9 +426,7 @@ final class CodexSourceBTests: XCTestCase {
                                    at: now.addingTimeInterval(-3600))])   // stash:STALE B 19% @ 1h 前
         // normal:A 新於 B → A 40% 勝(stale B 以 observedAt 自然落敗)。
         XCTAssertEqual(providedPct(codexReported(sbRun(coord))?.fiveHour) ?? -1, 40, "normal:較新 A 40% 勝過 stale B")
-        // full reindex:獨立 B ingest 固定 ordinary(非 fullReindex)→ stale B 因 observedAt<=committed 而 inert,
-        // **不得**以重建豁免無條件蓋過重建後較新的 A。若誤傳 fullReindex 旗標則 stale B 會變 19%(RED)。
-        XCTAssertEqual(providedPct(codexReported(sbRunFull(coord))?.fiveHour) ?? -1, 40,
-                       "full reindex 後仍 A 40%:stale B 不得 clobber 較新的 A(xcheck r5 grok MAJOR 修復)")
+        // A later refresh folds both again: B's observedAt is still older, so it stays inert.
+        XCTAssertEqual(providedPct(codexReported(sbRun(coord))?.fiveHour) ?? -1, 40)
     }
 }

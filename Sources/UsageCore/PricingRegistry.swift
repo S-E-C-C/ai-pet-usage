@@ -61,6 +61,31 @@ public struct ModelPrice: Codable, Sendable, Hashable, Identifiable {
         self.userOverride = userOverride
         self.fast = fast
     }
+
+    /// 使用者於設定面板儲存覆寫價:保留既有列上的快取寫入、fast 費率與幣別;模型 id 改為正在編輯的精確 id。
+    public static func userOverride(basedOn existing: ModelPrice?,
+                                    providerId: String,
+                                    modelId: String,
+                                    input: Double,
+                                    output: Double,
+                                    cacheRead: Double?,
+                                    effectiveFrom: String) -> ModelPrice {
+        ModelPrice(
+            providerId: providerId,
+            modelId: modelId,
+            displayName: modelId,
+            inputPerMillion: input,
+            outputPerMillion: output,
+            cacheReadPerMillion: cacheRead,
+            cacheWrite5mPerMillion: existing?.cacheWrite5mPerMillion,
+            cacheWrite1hPerMillion: existing?.cacheWrite1hPerMillion,
+            currency: existing?.currency ?? "USD",
+            effectiveFrom: effectiveFrom,
+            source: "user override",
+            userOverride: true,
+            fast: existing?.fast
+        )
+    }
 }
 
 /// 模型計價:內建預設 + 本機使用者覆寫檔。查無定價的模型不會套用預設價,
@@ -129,6 +154,12 @@ public struct PricingRegistry: Sendable {
         return PricingRegistry(entries: entries)
     }
 
+    /// Local calendar day as `yyyy-MM-dd`, the `effectiveFrom` of a price the user enters today.
+    public static func dayKey(for date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)  // unwrap-ok: components requested in the line above
+    }
+
     /// 讀取隨 app 打包的價目表(repo 的 Sources/UsageCore/Resources/*.json;
     /// generated 檔以 Scripts/update-price-list.py 重新產生)。
     /// 穩健定位 SwiftPM 資源包,不呼叫會在資源遺失時 fatalError 的 Bundle.module。
@@ -177,7 +208,9 @@ public struct PricingRegistry: Sendable {
                               providerReportedUSD: reported)
         }
         guard let price = price(providerId: event.providerId, modelId: event.modelId) else {
-            return CostResult(knownUSD: 0, unknownModelTokens: event.tokens.total, isEstimated: true)
+            let cacheRead = min(max(event.tokens.cacheRead, 0), max(event.tokens.total, 0))
+            return CostResult(knownUSD: 0, unknownModelTokens: event.tokens.total, isEstimated: true,
+                              unknownCacheReadTokens: cacheRead)
         }
         var estimated = false
         // 速度模式費率解析:fast 事件(Claude `speed: "fast"`)套用該模型的 fast 費率;

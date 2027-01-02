@@ -83,7 +83,7 @@ public enum OpenRouterCreditsOutcome: Sendable, Equatable {
 
 public enum OpenRouterCreditsEngine {
     public static let host = "openrouter.ai"
-    public static let creditsURL = URL(string: "https://openrouter.ai/api/v1/credits")!
+    public static let creditsURL = URL(string: "https://openrouter.ai/api/v1/credits")!  // unwrap-ok: constant URL literal
     /// 回應大小上限:credits 回應僅數十 bytes,超過即視為異常(fail closed)。
     public static let maxResponseBytes = 262_144
 
@@ -98,10 +98,6 @@ public enum OpenRouterCreditsEngine {
         req.timeoutInterval = 15
         return req
     }
-
-    /// redirect 一律拒絕(session delegate 委派到此;帶著 Authorization 跟隨轉址
-    /// 是 key 外洩路徑 —— R1 兩家審查一致)。
-    public static func redirectDecision() -> URLRequest? { nil }
 
     /// 回應必須仍是 https://openrouter.ai,否則整包丟棄(縱深防禦;理論上 redirect 已被拒)。
     public static func isTrustedResponse(url: URL?) -> Bool {
@@ -197,17 +193,13 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
         public var barFraction: Double?
         /// tooltip / a11y 全句(computed 值不冠「official」;來源歸因 + recency)。
         public var tooltip: String
-        /// 泡泡第 0 頁(用量頁)行;錯誤 / 無快照 → nil(整行省略,不顯示假值)。
-        public var bubbleUsageLine: String?
-        /// 泡泡第 2 頁(資料頁)行:狀態 / 來源 + 年齡。
-        public var bubbleDataLine: String?
     }
 
     public func presentation(now: Date, staleAfterMinutes: Int = 30) -> Presentation {
         if let snap = snapshot {
             let ageSeconds = now.timeIntervalSince(snap.fetchedAt)
             let ageText = Self.compactAge(seconds: ageSeconds)
-            let attemptFailed = lastOutcome != nil && !Self.isSuccess(lastOutcome!)
+            let attemptFailed = lastOutcome != nil && !Self.isSuccess(lastOutcome!)  // unwrap-ok: nil-checked on the same line
             let stale = attemptFailed || ageSeconds > Double(staleAfterMinutes) * 60
             let hasCredits = snap.totalCredits > 0
             let left = Self.fmtUSD(snap.remaining)
@@ -215,27 +207,22 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
             // 失敗分支**先於**零額度分支(R2 codex F4):零額度快照 + 之後刷新失敗,
             // 不得繼續宣稱「no prepaid credits」而藏住失敗事實。
             if attemptFailed {
-                let line = Self.stateLine(for: lastOutcome!)
+                let line = Self.stateLine(for: lastOutcome!)  // unwrap-ok: inside the attemptFailed branch, so non-nil
                 let lastKnown = hasCredits ? "last \(left)" : "no prepaid credits"
                 return Presentation(
                     primary: line, detail: "\(lastKnown) · \(ageText)",
                     age: ageText, stale: true, barFraction: nil,
                     tooltip: "\(line). Last known: \(hasCredits ? "balance \(left)" : "no prepaid credits"), "
-                        + "from OpenRouter-reported totals \(ageText) ago.",
-                    bubbleUsageLine: nil,
-                    bubbleDataLine: "OR \(Self.shortState(for: lastOutcome!)) · \(ageText)")
+                        + "from OpenRouter-reported totals \(ageText) ago.")
             }
 
-            let staleSuffix = stale ? " · \(ageText)" : ""
             guard hasCredits else {
                 // 有官方回應但沒有預付額度:固定字句,絕不渲染「$0.00 left of $0」。
-                // 這是成功取得的資料 → 泡泡用量頁照樣呈現(R2 codex F4)。
+                // 這是成功取得的資料 → 用量頁照樣呈現(R2 codex F4)。
                 return Presentation(
                     primary: "no prepaid credits", detail: nil, age: ageText, stale: stale,
                     barFraction: nil,
-                    tooltip: "OpenRouter reports no prepaid credits on this account (as of \(ageText) ago).",
-                    bubbleUsageLine: "OR no credits\(staleSuffix)",
-                    bubbleDataLine: "OR no credits · \(ageText)")
+                    tooltip: "OpenRouter reports no prepaid credits on this account (as of \(ageText) ago).")
             }
 
             let primary = snap.remaining < 0 ? "over by \(Self.fmtUSD(-snap.remaining))" : "\(left) left"
@@ -246,26 +233,20 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
                 barFraction: snap.remainingFraction,
                 tooltip: "OpenRouter credits: calculated from OpenRouter-reported totals — "
                     + "\(Self.fmtUSD(snap.totalCredits)) purchased, \(Self.fmtUSD(snap.totalUsage)) used, "
-                    + "\(left) left. As of \(ageText) ago.",
-                bubbleUsageLine: "OR \(primary)\(staleSuffix)",
-                bubbleDataLine: "OR reported · \(ageText)")
+                    + "\(left) left. As of \(ageText) ago.")
         }
 
         // 無快照:純狀態(loading / noKey / 各式錯誤)。
         let line: String
-        let short: String
         switch lastOutcome {
         case nil:
-            line = "checking…"; short = "checking"
+            line = "checking…"
         case .some(let outcome):
             line = Self.stateLine(for: outcome)
-            short = Self.shortState(for: outcome)
         }
         return Presentation(
             primary: line, detail: nil, age: nil, stale: lastOutcome != nil,
-            barFraction: nil, tooltip: "OpenRouter credits: \(line).",
-            bubbleUsageLine: nil,
-            bubbleDataLine: lastOutcome == nil ? nil : "OR \(short)")
+            barFraction: nil, tooltip: "OpenRouter credits: \(line).")
     }
 
     private static func isSuccess(_ o: OpenRouterCreditsOutcome) -> Bool {
@@ -281,17 +262,6 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
         case .keyRejected: return "key rejected — re-log in with opencode"
         case .serverError, .networkError: return "can't reach OpenRouter"
         case .badReply: return "unexpected reply from OpenRouter"
-        }
-    }
-
-    /// 泡泡資料頁用短狀態詞。
-    static func shortState(for outcome: OpenRouterCreditsOutcome) -> String {
-        switch outcome {
-        case .success: return "ok"
-        case .noKey: return "no key"
-        case .keyRejected: return "key rejected"
-        case .serverError, .networkError: return "unreachable"
-        case .badReply: return "bad reply"
         }
     }
 

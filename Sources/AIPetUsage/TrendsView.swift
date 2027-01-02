@@ -6,8 +6,8 @@ import UsageCore
 /// tokens / est. cost。純本機、零新依賴;資料由 AppModel.trends(coordinator.trendsData)提供。
 struct TrendsView: View {
     @Environment(AppModel.self) private var model
-    /// 曲線的度量:tokens 或估算成本(兩種檢視可切換)。
-    @State private var metric: TrendMetric = .tokens
+    /// 曲線的度量:tokens 或估算成本(兩種檢視可切換)。狀態由 DashboardRoot 持有,換字型或文字色時不重置(#163)。
+    @Binding var metric: TrendMetric
 
     var body: some View {
         @Bindable var model = model
@@ -29,10 +29,10 @@ struct TrendsView: View {
                         StatTile(title: "This week",
                                  value: tokenLabel(trends.thisWeekTokens),
                                  caption: weekDeltaCaption(trends))
+                        let rangeCost = trends.daily.reduce(CostResult.zero) { $0 + $1.cost }
                         StatTile(title: "Est. cost (\(trends.rangeDays)d)",
-                                 value: costLabel(trends.daily.reduce(CostResult.zero) { $0 + $1.cost }),
-                                 caption: trends.daily.contains { $0.cost.unknownModelTokens > 0 }
-                                     ? "+ has unpriced models" : "known-priced models")
+                                 value: costLabel(rangeCost),
+                                 caption: trendsCaption(rangeCost))
                     }
 
                     section("Daily usage (\(trends.rangeDays) days) · hover a bar for details") {
@@ -79,6 +79,7 @@ struct TrendsView: View {
     private func dayCountLabel(_ n: Int) -> String { "\(n) day\(n == 1 ? "" : "s")" }
 
     private func weekDeltaCaption(_ t: TrendsData) -> String? {
+        guard t.lastWeekComplete else { return nil }
         guard t.lastWeekTokens > 0 else { return t.thisWeekTokens > 0 ? "new activity" : nil }
         let delta = Double(t.thisWeekTokens - t.lastWeekTokens) / Double(t.lastWeekTokens) * 100
         let rounded = Int(delta.rounded())
@@ -97,6 +98,16 @@ func costLabel(_ c: CostResult) -> String {
     var s = ReportGenerator.fmtUSD(c.knownUSD)
     if c.unknownModelTokens > 0 { s += "+" }
     return s
+}
+
+func trendsCaption(_ c: CostResult) -> String {
+    guard c.unknownModelTokens > 0 else { return "known-priced models" }
+    let unknown = max(c.unknownModelTokens, 0)
+    let cache = min(max(c.unknownCacheReadTokens, 0), unknown)
+    guard cache > 0,
+          let percent = CostResult.unpricedCacheReadPercent(cacheRead: cache, unknownModelTokens: unknown)
+    else { return "+ unpriced: \(ReportGenerator.fmtTokens(unknown))" }
+    return "+ unpriced: \(ReportGenerator.fmtTokens(unknown)) (\(percent)% cache reads)"
 }
 
 private let trendDayFormatter: DateFormatter = {
@@ -396,8 +407,10 @@ enum TrendCalendar {
         var d = start
         while d <= end {
             out.append(d)
+            // Where daylight saving starts at midnight that day begins at 01:00, and adding a day keeps the
+            // 01:00 for every later day, missing their midnight keys; take each day's own start instead.
             guard let next = calendar.date(byAdding: .day, value: 1, to: d) else { break }
-            d = next
+            d = calendar.startOfDay(for: next)
         }
         return out
     }

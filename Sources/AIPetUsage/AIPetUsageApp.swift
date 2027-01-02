@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 import UsageCore
-import PetCore
 
 @main
 struct AIPetUsageApp: App {
@@ -9,6 +8,9 @@ struct AIPetUsageApp: App {
     @State private var model: AppModel
 
     init() {
+        // Set in Info.plist: the memory allocator reads it at launch and then gives freed memory back to macOS, which keeps
+        // this app at about 20 MB when idle. The programs it starts (claude, codex, agy, colab) must not inherit it.
+        unsetenv("MallocSpaceEfficient")
         let model = AppModel()
         _model = State(initialValue: model)
         AppDelegate.sharedModel = model
@@ -45,8 +47,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 選單列常駐工具:不佔 Dock、不搶焦點。
         NSApp.setActivationPolicy(.accessory)
+        if let icon = AppBrand.applicationIcon() {
+            NSApp.applicationIconImage = icon
+        }
+        AppBrand.refreshSystemIconRegistration()
         Task { @MainActor in
             AppDelegate.sharedModel?.start()
+        }
+        if ProcessInfo.processInfo.environment["AIPET_DEBUG_NOTIFY"] == "1" {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                Notifier.post(title: "AI Pet Usage", body: "Test notification — check the app icon.")
+            }
         }
         // A2 app 內更新檢查(opt-in,預設關)。啟動延遲首檢 + 每 6h 週期;checkForUpdates 內部
         // 再驗開關/每日節流/失敗退避,故長時間執行也能可靠約每日檢查一次,使用者關閉後即停。
@@ -73,15 +85,21 @@ struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        // 讀取 appearanceTick,使系統深/淺色切換與手動 Appearance 偏好變更(同一條 tick 路徑)時重新烤圖;
-        // 徽章墨色跟隨解析好的**系統**外觀(選單列是系統的),不隨 app 偏好。
+        // 讀取 tick,使設定 / 系統外觀變更時重烤 badge(`MenuBarExtra` label 快取積極,需 `.id`)。
+        let chromeKey = model.menuBarChromeTick
         let _ = model.appearanceTick
+        let ink = model.settings.menuBarBadgeInk
+        let inkHex = model.settings.menuBarBadgeInkHex
         return Group {
             if let image = MenuBarBadgeRenderer.image(petEmoji: model.menuBarPetEmoji,
                                                       badges: model.menuBarBadges,
+                                                      creditBadges: model.menuBarCreditBadges,
                                                       showsPlaceholder: model.menuBarShowsPlaceholder,
+                                                      ink: ink,
+                                                      customInkHex: inkHex,
                                                       systemIsDark: model.systemIsDark) {
                 Image(nsImage: image)
+                    .id("\(chromeKey)-\(ink.rawValue)-\(inkHex ?? 0)")
             } else {
                 Text(model.menuBarTitle).monospacedDigit()
             }

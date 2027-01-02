@@ -24,7 +24,7 @@ final class ReportPricingDisplayTests: XCTestCase {
                    generatedAt: Date(timeIntervalSince1970: 0), timezoneName: "UTC",
                    totals: .zero, cost: .zero, byProvider: [], limitStates: [], projects: [],
                    models: models, buckets: [], pricingRows: pricingRows, unknownModels: [],
-                   dataQuality: [], petSummary: nil)
+                   dataQuality: [])
     }
     /// 取出含 `label` 的那一列 `<tr>…</tr>`。
     private func row(_ label: String, _ html: String) -> String {

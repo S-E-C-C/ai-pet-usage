@@ -86,9 +86,6 @@ public struct CanonicalVersion: Hashable, Comparable, Sendable, CustomStringConv
     /// alpha / beta / rc → true;stable → false(GitHub Release 的 `prerelease` 旗標必須與此一致)。
     public var isPrerelease: Bool { channel != .stable }
 
-    /// 發行資產檔名:`AI-Pet-Usage-<tag>-arm64.zip`(tag 原樣、含 `v`)。
-    public var assetName: String { "AI-Pet-Usage-\(tag)-arm64.zip" }
-
     public var description: String { tag }
 
     /// 排序鍵:(major, minor, patch, 通道穩定度, N)逐欄整數比較;stable 的 N 記為 0。

@@ -53,7 +53,7 @@ public enum AtomicJSON {
     }
 
     public static func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = try? Data(contentsOf: url) else { return nil }  // bounded: small JSON settings/state
         return try? decoder().decode(type, from: data)
     }
 
@@ -62,7 +62,7 @@ public enum AtomicJSON {
     public static func readOrThrow<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try Data(contentsOf: url)  // bounded: small JSON settings/state
         } catch {
             if pathIsGenuinelyMissing(url.path) { return nil }
             throw StateReadError.unreadable(underlying: error)
@@ -239,7 +239,7 @@ public enum ISO8601 {
         comps.year = year; comps.month = month; comps.day = day
         comps.hour = hour; comps.minute = minute; comps.second = second
         var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
+        cal.timeZone = TimeZone(identifier: "UTC")!  // unwrap-ok: UTC always exists
         guard let base = cal.date(from: comps) else { return nil }
         if strict {
             // #48 gate-r5 sol MF1:strict 不得 fail-open 於 Calendar.date(from:) 會靜默 roll-over
@@ -257,11 +257,27 @@ public enum ISO8601 {
         return base.addingTimeInterval(fraction - Double(tzOffset))
     }
 
-    public static func format(_ date: Date) -> String {
+    /// Whole-second UTC ("2026-06-29T16:33:32Z"). ISO8601DateFormatter is thread-safe; the
+    /// instances below are configured once and never mutated after.
+    public static func format(_ date: Date) -> String { whole.string(from: date) }
+
+    /// ISO8601DateFormatter parse that accepts fractional seconds or none (Grok auth expiry,
+    /// Cursor agent-host log). Unlike `parse(_:)`, it rejects strings without a time zone.
+    public static func parseInternetDateTime(_ s: String) -> Date? {
+        fractional.date(from: s) ?? whole.date(from: s)
+    }
+
+    private static let whole: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
-        return f.string(from: date)
-    }
+        return f
+    }()
+
+    private static let fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 }
 
 // MARK: - 寬鬆 JSON 物件存取(來源格式會演進,解析必須容錯)

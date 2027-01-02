@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Project gate: SwiftPM release build + usagecore-tests (CI parity).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+echo "project: review verdict parser fixtures"
+bash checks/review-verdict-fixtures.sh
+
+echo "project: efficiency-gate contract-check fixtures"
+bash checks/efficiency-gate/contract-fixtures.sh
+
+echo "project: swift build (UsageCore + CLI + tests)"
+Scripts/swiftpm.sh build --product aipet
+Scripts/swiftpm.sh build --product usagecore-tests
+
+if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+  echo "project: swift build (AIPetUsage — Xcode.app)"
+  Scripts/swiftpm.sh build -c release --product AIPetUsage
+else
+  echo "project: skip AIPetUsage GUI (no Xcode.app; UsageCore gate still ran)"
+fi
+
+if [ "${SKIP_USAGE_TESTS_RUN:-0}" != "1" ]; then
+  echo "project: usagecore-tests (run)"
+  Scripts/run-tests.sh
+else
+  echo "project: usagecore-tests run skipped (SKIP_USAGE_TESTS_RUN=1)"
+fi
+
+echo "project: optional app bundle (SKIP_APP_BUILD=1 to skip)"
+if [ "${SKIP_APP_BUILD:-0}" != "1" ]; then
+  SKIP_WIDGET=1 Scripts/build-app.sh
+fi

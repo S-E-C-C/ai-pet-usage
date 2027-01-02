@@ -24,6 +24,8 @@ on:
     paths:
       - 'Sources/UsageCore/Resources/model-prices*.json'
       - 'Scripts/validate-price-list.py'
+      - 'Scripts/update-price-list.py'
+      - 'Scripts/test-price-gates.py'
       - 'Scripts/pricing-drift-allowlist.json'
       - 'Scripts/pricing-owner-dispositions.json'
       - '.github/workflows/pricing-validate.yml'
@@ -32,6 +34,8 @@ on:
     paths:
       - 'Sources/UsageCore/Resources/model-prices*.json'
       - 'Scripts/validate-price-list.py'
+      - 'Scripts/update-price-list.py'
+      - 'Scripts/test-price-gates.py'
       - 'Scripts/pricing-drift-allowlist.json'
       - 'Scripts/pricing-owner-dispositions.json'
       - '.github/workflows/pricing-validate.yml'
@@ -66,3 +70,5 @@ jobs:
           else
             python3 Scripts/validate-price-list.py
           fi
+      - name: Pricing gate regression tests
+        run: python3 Scripts/test-price-gates.py

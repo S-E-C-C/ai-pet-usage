@@ -1733,7 +1733,7 @@ class WorkflowBoundary(unittest.TestCase):
                 self.assertRegex(text, r'(?m)^permissions:\n  contents: read\n(?! )')
                 self.assertEqual(len(re.findall(r'(?m)^ *permissions:', text)), 1)
                 self.assertEqual(text.count('actions/checkout@'), text.count('persist-credentials: false'))
-        self.assertEqual(seen, ['pricing-lifecycle-tests.yml', 'pricing-validate.yml', 'statusline-hook-tests.yml'])
+        self.assertEqual(seen, ['pricing-lifecycle-tests.yml', 'pricing-validate.yml'])
         with open(os.path.join(HERE, '..', '..', 'docs', 'verification', 'VERIFICATION-GATE.md'), encoding='utf-8') as f:
             doc = f.read()
         self.assertEqual([n for n in seen if f'| `{n[:-4]}` |' not in doc], [])  # the document lists every one of them

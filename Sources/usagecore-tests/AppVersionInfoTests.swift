@@ -114,7 +114,9 @@ final class VersionIdentityWiringGuardTests: XCTestCase {
             XCTAssertFalse(text.contains("infoDictionary"), "\(f) reads Info.plist directly")
             XCTAssertFalse(text.contains("\"CFBundleShortVersionString\""), "\(f) reads CFBundleShortVersionString directly")
             XCTAssertFalse(text.contains("\"AIPetUsageBuildChannel\""), "\(f) reads AIPetUsageBuildChannel directly")
-            XCTAssertTrue(text.contains("AppVersionInfo"), "\(f) must use AppVersionInfo")
+            if f != "Sources/aipet/main.swift" {   // the CLI shows no version; it must only not read one directly
+                XCTAssertTrue(text.contains("AppVersionInfo"), "\(f) must use AppVersionInfo")
+            }
         }
         let dirs = ["Sources/AIPetUsage", "Sources/aipet"]
         for d in dirs {
@@ -131,7 +133,7 @@ final class VersionIdentityWiringGuardTests: XCTestCase {
     /// The Grok kill marker compares AppVersionInfo.displayVersion (changes per prerelease iteration).
     func testGrokKillMarkerUsesDisplayVersion() throws {
         let text = try source("Sources/AIPetUsage/GrokQuotaChecker.swift")
-        XCTAssertTrue(text.contains("let currentVersion = AppVersionInfo.current.displayVersion ?? \"dev\""))
+        XCTAssertTrue(text.contains("GrokKillIdentity.current"))
         XCTAssertTrue(text.contains("killedAtVersion.set(currentVersion)"))
     }
 

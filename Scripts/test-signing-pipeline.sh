@@ -1015,6 +1015,11 @@ cp "$BUILD" "$MROOT/Scripts/build-app.sh"
 cp "$KCB" "$MROOT/Scripts/keychain-bootstrap.sh"   # K1:developer-id 的身分 preflight 由 build-app.sh 從此載入
 cp "$RV" "$MROOT/Scripts/release-version.sh"
 cp "$ROOT/Scripts/write-info-plist.sh" "$MROOT/Scripts/write-info-plist.sh"
+cp "$ROOT/Scripts/generate-app-icon.sh" "$MROOT/Scripts/generate-app-icon.sh"
+mkdir -p "$MROOT/macOS/AppIcon"
+cp "$ROOT/macOS/AppIcon/app-icon-source.png" "$MROOT/macOS/AppIcon/"
+cp -R "$ROOT/macOS/AppIcon/Assets.xcassets" "$MROOT/macOS/AppIcon/"
+chmod +x "$MROOT/Scripts/generate-app-icon.sh"
 cat > "$MROOT/Scripts/swiftpm.sh" <<'FSP'
 #!/bin/bash
 # fake swiftpm:記錄跑過,並建立 stub build 產物讓 build-app.sh 的 cp 成功。FAKE_SWIFTPM_SKIP=<名> 可略過某產物

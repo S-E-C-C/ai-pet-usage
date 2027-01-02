@@ -1,9 +1,10 @@
 import Foundation
-import PetCore
+import UsageCore
 
-// `refreshIntervalSeconds` 與 `petSize` 不在 `core`,設定檔可以手改成任何數字。極端值以前會讓 app 中止:
-// 備援輪詢把秒數換算成 UInt64 奈秒(約 1.8e10 秒以上溢位),設定頁把它們轉成 Int(約 9.2e18 以上溢位)。
-// 預期值依契約手寫(每個版本的滑桿範圍 15–300 秒、64–160 pt;不是有限數字時用預設 45、96),不是由實作推導。
+// 移植自 main 的 #174(擁有者草稿),只取備援輪詢間隔;寵物大小在這個分支已隨寵物移除。
+// `refreshIntervalSeconds` 不在 `core`,設定檔可以手改成任何數字。極端值以前會讓 app 中止:
+// 備援輪詢把秒數換算成 UInt64 奈秒(約 1.8e10 秒以上溢位),設定頁把它轉成 Int(約 9.2e18 以上溢位)。
+// 預期值依契約手寫(每個版本的滑桿範圍 15–300 秒;不是有限數字時用預設 45),不是由實作推導。
 
 final class DisplaySettingLimitsTests: XCTestCase {
     /// 被夾回範圍的值,換算成 app 實際做的兩種整數都不會中止。範圍外就不換算,讓失敗以斷言呈現而不是讓測試行程中止。
@@ -30,21 +31,6 @@ final class DisplaySettingLimitsTests: XCTestCase {
         XCTAssertEqual(DisplaySettingLimits.refreshIntervalRange, 15...300, "the same range as every version's slider")
     }
 
-    func testExtremePetSizesAreClampedToTheSlider() {
-        let cases: [(stored: Double, expected: Double)] = [
-            (96, 96), (64, 64), (160, 160), (100.5, 100.5),
-            (63.9, 64), (0, 64), (-1, 64), (-1e300, 64), (1e-300, 64), (-Double.greatestFiniteMagnitude, 64),
-            (160.1, 160), (1e18, 160), (9.3e18, 160), (1e19, 160), (1e300, 160), (Double.greatestFiniteMagnitude, 160),
-            (.nan, 96), (.infinity, 96), (-.infinity, 96),
-        ]
-        for (stored, expected) in cases {
-            let used = DisplaySettingLimits.petSize(stored)
-            XCTAssertEqual(used, expected, "petSize \(stored)")
-            checkUsable(used, in: 64...160, "petSize \(stored)")
-        }
-        XCTAssertEqual(DisplaySettingLimits.petSizeRange, 64...160, "the same range as every version's slider")
-    }
-
     // MARK: 原始碼守則(app target 不在測試執行檔內;只鎖接線形狀,是弱證據)
 
     private var appFolder: URL {
@@ -63,18 +49,13 @@ final class DisplaySettingLimitsTests: XCTestCase {
         }
     }
 
-    func testTheAppReadsBothSettingsOnlyThroughTheLimits() throws {
+    func testTheAppReadsTheRefreshIntervalOnlyThroughTheLimit() throws {
         XCTAssertEqual(try occurrences("settings.refreshIntervalSeconds"), 0, "no raw read of the refresh interval")
-        XCTAssertEqual(try occurrences("settings.petSize"), 0, "no raw read of the pet size")
         XCTAssertEqual(try occurrences("var effectiveRefreshIntervalSeconds: Double { DisplaySettingLimits.refreshIntervalSeconds(refreshIntervalSeconds) }"), 1)
-        XCTAssertEqual(try occurrences("var effectivePetSize: Double { DisplaySettingLimits.petSize(petSize) }"), 1)
         XCTAssertEqual(try occurrences("let poll = self?.settings.effectiveRefreshIntervalSeconds ?? 45"), 1, "the fallback loop")
         XCTAssertEqual(try occurrences("Text(\"Refresh every \\(Int(model.settings.effectiveRefreshIntervalSeconds))s\")"), 1)
-        XCTAssertEqual(try occurrences("Text(\"Size (\\(Int(model.settings.effectivePetSize))pt)\")"), 1)
         XCTAssertEqual(try occurrences("in: DisplaySettingLimits.refreshIntervalRange, step: 15"), 1, "slider and limit share one range")
-        XCTAssertEqual(try occurrences("in: DisplaySettingLimits.petSizeRange, step: 8"), 1, "slider and limit share one range")
-        // 只有滑桿會寫這兩個值;寫入不經過夾值,使用者在設定頁選的就是存下的。
+        // 只有滑桿會寫這個值;寫入不經過夾值,使用者在設定頁選的就是存下的。
         XCTAssertEqual(try occurrences("$0.refreshIntervalSeconds = v"), 1)
-        XCTAssertEqual(try occurrences("$0.petSize = v"), 1)
     }
 }

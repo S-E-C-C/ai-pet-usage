@@ -1,9 +1,9 @@
 import SwiftUI
 import AppKit
-import PetCore
+import UsageCore
 
 // 選單列彩色徽章(UIUX spec P0):
-//   🐶 ● CC 91% ● CX 53%
+//   🐾 ● CC 91% ● CX 53%
 // dot = provider 身分(恆定),百分比顏色 = severity。
 // MenuBarExtra 的 label 會被系統以 template 單色渲染,顏色必須先烤成
 // 非 template 的 NSImage(2x)再塞回 label。
@@ -38,8 +38,10 @@ func severityColor(_ severity: UsageSeverity) -> Color? {
 struct MenuBarBadgeView: View {
     let petEmoji: String
     let badges: [MenuBadge]
+    let creditBadges: [MenuCreditBadge]
     let showsPlaceholder: Bool
-    /// 一般文字色,依選單列深淺決定(烤圖時無法用動態色)。
+    /// 一般文字色,依選單列深淺決定(烤圖時無法用動態色)。墨色只套用 normal 百分比;warn/danger 一律用
+    /// severity 色,任何墨色選項都不關掉警示(#163)。
     let baseColor: Color
 
     var body: some View {
@@ -47,7 +49,7 @@ struct MenuBarBadgeView: View {
             // 每個 Text 都明確上色:ImageRenderer 的預設 ink 是固定的淺色配色(黑),不跟 systemIsDark 也不跟 app 外觀
             //(probe G4)。彩色 emoji 不受 foreground 影響;單色 glyph 靠這行在深色選單列上保有對比。
             Text(petEmoji).font(.system(size: 13)).foregroundStyle(baseColor)
-            if badges.isEmpty, showsPlaceholder {
+            if badges.isEmpty, creditBadges.isEmpty, showsPlaceholder {
                 Text("—")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(baseColor.opacity(0.7))
@@ -62,13 +64,14 @@ struct MenuBarBadgeView: View {
                             }
                         }
                         .frame(width: 7, height: 7)
-                    Text(badge.code)
+                    Text(badge.badgeLabel)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(baseColor.opacity(0.85))
-                    if badge.idle {
-                        Text("idle")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(baseColor.opacity(0.55))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 90, alignment: .leading)
+                    if LimitMeterChrome.skipsFiveHourMeter(badge.providerId) {
+                        windowText(badge.weekly ?? badge.fiveHour)
                     } else {
                         // 5h / weekly 兩窗:各自依自身 severity 上色;nil 窗顯示 "-"。
                         HStack(spacing: 1) {
@@ -81,13 +84,30 @@ struct MenuBarBadgeView: View {
                     }
                 }
             }
+            ForEach(creditBadges) { badge in
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(Color(nsColor: NSColor(hex: badge.dotColor)))
+                        .frame(width: 7, height: 7)
+                    Text(badge.badgeLabel)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(baseColor.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 90, alignment: .leading)
+                    Text(badge.value)
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(baseColor)
+                }
+            }
         }
         .padding(.horizontal, 2)
         .frame(height: 18)
         .fixedSize()
     }
 
-    /// 單窗文字:有值 → "N%"(依該窗 severity 上色);nil → "-"(淡色,代表該窗 idle/無資料)。
+    /// 單窗文字:有值 → "N%"(依該窗 severity 上色);nil → "-"(淡色,代表該窗無資料)。
     @ViewBuilder
     private func windowText(_ w: MenuBadge.Window?) -> some View {
         if let w {
@@ -95,6 +115,7 @@ struct MenuBarBadgeView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(severityColor(w.severity) ?? baseColor)
+                .layoutPriority(2)
         } else {
             Text("-")
                 .font(.system(size: 11, weight: .semibold))
@@ -111,12 +132,15 @@ enum MenuBarBadgeRenderer {
     ///(會被 app 的 Light/Dark 偏好覆寫,徽章會在系統選單列上失去對比)、不讀繪圖 context、不讀設定;
     /// 上述禁令由 AppearanceWiringGuardTests 以字面掃描鎖住(含註解)。
     /// 選單列深淺以系統外觀近似(罕見的桌布淺色選單列 + 深色系統外觀組合會有對比落差,屬已知限制)。
-    static func image(petEmoji: String, badges: [MenuBadge], showsPlaceholder: Bool,
+    static func image(petEmoji: String, badges: [MenuBadge], creditBadges: [MenuCreditBadge] = [],
+                      showsPlaceholder: Bool,
+                      ink: MenuBarBadgeInkPreference, customInkHex: UInt32?,
                       systemIsDark: Bool) -> NSImage? {
-        let base = Color(white: MenuBarBadgeInk.baseWhite(systemIsDark: systemIsDark))
+        let base = ink.baseColor(systemIsDark: systemIsDark, customHex: customInkHex)
         let renderer = ImageRenderer(content: MenuBarBadgeView(
-            petEmoji: petEmoji, badges: badges,
-            showsPlaceholder: showsPlaceholder, baseColor: base))
+            petEmoji: petEmoji, badges: badges, creditBadges: creditBadges,
+            showsPlaceholder: showsPlaceholder,
+            baseColor: base))
         renderer.scale = 2
         guard let image = renderer.nsImage else { return nil }
         image.isTemplate = false
