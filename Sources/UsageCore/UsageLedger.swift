@@ -444,8 +444,14 @@ public final class UsageLedger {
     // 卻被 recovery 視為未過期而去查它是否仍在帳本 —— 查不到就會誤判成「事件未落盤」)。
     // 兩者一律走這裡。
 
+    /// settings.json can be hand-edited to 0 or a negative number, which would put the cutoff at or after now
+    /// and delete the whole history on every refresh. Such a value is read as the default; the file stays as is.
+    public static func effectiveRetentionDays(_ retentionDays: Int) -> Int {
+        retentionDays >= 1 ? retentionDays : CoreSettings().retentionDays
+    }
+
     public static func retentionCutoff(retentionDays: Int, now: Date) -> Date {
-        now.addingTimeInterval(-Double(retentionDays) * 86400)
+        now.addingTimeInterval(-Double(effectiveRetentionDays(retentionDays)) * 86400)
     }
 
     /// 與 compaction 的丟棄條件逐字同義:`timestamp < cutoff` 才算過期(等於 cutoff 不算)。

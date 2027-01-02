@@ -191,6 +191,8 @@ public struct CodexAdapter: ProviderAdapter {
                 let input = totals.input_tokens ?? 0
                 let cached = totals.cached_input_tokens ?? 0
                 let output = totals.output_tokens ?? 0
+                // Malformed counts: the differences below could overflow. Skip the line; the baseline stays put.
+                guard [input, cached, output].allSatisfy(TokenBreakdown.isSaneCount) else { return }
 
                 var dIn = input - ctx.totalInput
                 var dCached = cached - ctx.totalCached

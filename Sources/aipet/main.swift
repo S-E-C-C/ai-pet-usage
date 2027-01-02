@@ -89,7 +89,7 @@ Task {
             if let days, days > 1 {
                 // v3.3 B3(owner SETTLED):--days > retention ⇒ effectiveDays = min(N, retention);
                 // 接受指令、只顯示 retained 窗、明示 clamp 不 silent(非 error、非假裝取得 N 天)。
-                let retention = await coordinator.currentSettings().retentionDays
+                let retention = UsageLedger.effectiveRetentionDays(await coordinator.currentSettings().retentionDays)
                 let effectiveDays = min(days, retention)
                 if days > retention {
                     print("note: only the most recent \(retention) days are retained; " +

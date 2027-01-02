@@ -340,6 +340,8 @@ public struct GrokCodeAdapter: ProviderAdapter {
         }
         // 只認帶 _meta.totalTokens 的紀錄;其餘(訊息 chunk、生命週期)不計 token。
         guard let total = rec.totalTokens else { return }
+        // Out of range: malformed, and the subtraction below could overflow. The baseline stays put.
+        guard TokenBreakdown.isSaneCount(total) else { parseErrors += 1; return }
         // 無法解析時間戳者一律跳過(與 CodexAdapter 同序:時間戳優先於基準更新)。
         guard let ts = Self.resolveTimestamp(rec) else { return }
 
@@ -409,7 +411,12 @@ public struct GrokCodeAdapter: ProviderAdapter {
                 return
             }
             totalTokens = (try? meta.decode(Int.self, forKey: .totalTokens))
-                ?? (try? meta.decode(Double.self, forKey: .totalTokens)).map { Int($0) }
+                ?? (try? meta.decode(Double.self, forKey: .totalTokens)).flatMap {
+                    // Int(_:) traps on NaN, infinity and values past Int.max; those lines are malformed.
+                    $0 >= 0 && $0 <= Double(TokenBreakdown.saneCap) ? Int($0) : -1
+                }
+                // Present but readable as neither (e.g. 1e400, beyond Double): malformed too, not a line without a count.
+                ?? (meta.contains(.totalTokens) && (try? meta.decodeNil(forKey: .totalTokens)) != true ? -1 : nil)
             eventId = try? meta.decode(String.self, forKey: .eventId)
             agentTimestampMs = try? meta.decode(Double.self, forKey: .agentTimestampMs)
         }

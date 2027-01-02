@@ -1365,4 +1365,14 @@ runSuite("SlimTests", [
     ("testCheckerLoopHonoursServerPause", slim.testCheckerLoopHonoursServerPause),
 ])
 
+let malformedCount = MalformedCountTests()
+runSuite("MalformedCountTests", [
+    ("testClaudeSkipsLinesWithOutOfRangeCounts", malformedCount.testClaudeSkipsLinesWithOutOfRangeCounts),
+    ("testAgySkipsLinesWithOutOfRangeCountsAndKeepsItsBaseline", malformedCount.testAgySkipsLinesWithOutOfRangeCountsAndKeepsItsBaseline),
+    ("testGrokSkipsOutOfRangeTotalsAndKeepsItsBaseline", malformedCount.testGrokSkipsOutOfRangeTotalsAndKeepsItsBaseline),
+    ("testCodexSkipsOutOfRangeTotalsAndKeepsItsBaseline", malformedCount.testCodexSkipsOutOfRangeTotalsAndKeepsItsBaseline),
+    ("testRetentionOfZeroOrBelowKeepsRecentHistory", malformedCount.testRetentionOfZeroOrBelowKeepsRecentHistory),
+    ("testAntigravitySummaryClampsAHandEditedPercent", malformedCount.testAntigravitySummaryClampsAHandEditedPercent),
+])
+
 finishTestRun()

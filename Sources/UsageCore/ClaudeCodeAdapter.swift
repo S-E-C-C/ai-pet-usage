@@ -393,6 +393,9 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
             write1h = creation.ephemeral_1h_input_tokens ?? 0
         }
         let creationTotal = usage.cache_creation_input_tokens ?? 0
+        // Malformed counts would overflow the sums below or book a negative cost: skip the line.
+        guard [input, output, cacheRead, write5m, write1h, creationTotal].allSatisfy(TokenBreakdown.isSaneCount)
+        else { return nil }
         if write5m + write1h == 0, creationTotal > 0 {
             write5m = creationTotal // 無細分時視為 5m 快取(計價時標示為估計)
         }

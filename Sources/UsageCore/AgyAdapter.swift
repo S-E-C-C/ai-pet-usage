@@ -263,6 +263,11 @@ public struct AgyAdapter: ProviderAdapter {
 
         let input = rec.input_tokens ?? 0
         let output = rec.output_tokens ?? 0
+        guard TokenBreakdown.isSaneCount(input), TokenBreakdown.isSaneCount(output),
+              rec.cache_read_tokens.map(TokenBreakdown.isSaneCount) ?? true else {
+            parseErrors += 1   // malformed counts: skipped before they touch the cache-read baseline
+            return
+        }
         // The quick filter also matches lines that only mention `input_tokens`: no field, no change to the baseline.
         let cacheRead = rec.cache_read_tokens.map { cacheReadDelta(raw: max(0, $0), ctx: &ctx) } ?? 0
         let tokens = TokenBreakdown(input: input, output: output, cacheRead: cacheRead)

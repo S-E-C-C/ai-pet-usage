@@ -138,7 +138,9 @@ public enum AntigravityQuotaDisplay {
     /// Dashboard line for one bucket: an expired window shows no value (same rule as the menu rows).
     public static func bucketSummary(_ bucket: AntigravityQuotaBucket, fetchedAt: Date, now: Date) -> String {
         if isExpired(bucket, fetchedAt: fetchedAt, now: now) { return "— · awaiting agy /usage refresh" }
-        return "\(Int(bucket.remainingPercent.rounded()))% left · \(ResetLabel.countdown(to: bucket.resetsAt, now: now))"
+        // The saved file is clamped only on the live fetch; a hand-edited 1e20 would trap in Int(_:).
+        let left = bucket.remainingPercent.isFinite ? "\(Int(min(100, max(0, bucket.remainingPercent)).rounded()))" : "—"
+        return "\(left)% left · \(ResetLabel.countdown(to: bucket.resetsAt, now: now))"
     }
 
     private static func windowState(from bucket: AntigravityQuotaBucket?,

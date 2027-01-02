@@ -54,6 +54,14 @@ public struct TokenBreakdown: Codable, Hashable, Sendable {
     }
 
     public static let zero = TokenBreakdown()
+
+    /// Largest count a log line may report for one field (the same 1e15 cap as `OpenCodeAdapter` and the
+    /// cumulative anchor). Six fields at this cap still add up far below `Int.max`, so `total` cannot overflow.
+    public static let saneCap = 1_000_000_000_000_000
+
+    /// A count read from another tool's log is usable only if it lies in `0...saneCap`; beyond that the line
+    /// is malformed, and counting it would trap on overflow or book a negative cost.
+    public static func isSaneCount(_ n: Int) -> Bool { n >= 0 && n <= saneCap }
 }
 
 // MARK: - Usage events (ledger rows)

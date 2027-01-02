@@ -407,8 +407,10 @@ enum TrendCalendar {
         var d = start
         while d <= end {
             out.append(d)
+            // Where daylight saving starts at midnight that day begins at 01:00, and adding a day keeps the
+            // 01:00 for every later day, missing their midnight keys; take each day's own start instead.
             guard let next = calendar.date(byAdding: .day, value: 1, to: d) else { break }
-            d = next
+            d = calendar.startOfDay(for: next)
         }
         return out
     }

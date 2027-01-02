@@ -429,8 +429,11 @@ struct HourlyChart: View {
                             switch phase {
                             case .active(let p):
                                 cursor = p
-                                let idx = min(max(0, Int((p.x / max(slotW, 1)).rounded(.down))), n - 1)
-                                hoveredHour = slots[idx]
+                                // `slots` is recomputed from the clock on each read: after midnight it can be
+                                // shorter than the `n` this layout was drawn with, so index what is there now.
+                                let now = slots
+                                let idx = min(max(0, Int((p.x / max(slotW, 1)).rounded(.down))), min(n, now.count) - 1)
+                                hoveredHour = now[idx]
                             case .ended:
                                 hoveredHour = nil
                             }
