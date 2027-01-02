@@ -55,10 +55,12 @@ final class OpenCode50GroundTruthTests: XCTestCase {
         if let err { sqlite3_free(err) }
     }
 
-    private func coord(_ dir: URL, _ dbURL: URL) -> UsageCoordinator {
+    private func coord(_ dir: URL, _ dbURL: URL,
+                       historyDeletion: HistoryDeletionPolicy = .production) -> UsageCoordinator {
         var s = CoreSettings()
         s.enabledProviders = ["opencode"]
-        return UsageCoordinator(dataDir: dir, settings: s, adapters: [OpenCodeAdapter(dbURL: dbURL)])
+        return UsageCoordinator(dataDir: dir, settings: s, adapters: [OpenCodeAdapter(dbURL: dbURL)],
+                                historyDeletion: historyDeletion)
     }
 
     @discardableResult
@@ -109,19 +111,47 @@ final class OpenCode50GroundTruthTests: XCTestCase {
         makeDb(at: dbURL, [Row(id: "s1", ti: 100, tu: old)])
         establish(dir, dbURL)                                   // baseline := 100
 
+        // compaction(本版 production 停用)以 `.allowed` 重現本情境。
         update(dbURL, Row(id: "s1", ti: 200, tu: old))          // 成長 100,時間戳仍在保留窗外
+        runRefresh(coord(dir, dbURL, historyDeletion: .allowed))
+        XCTAssertEqual(ledgerInputTotal(dir), 100, "前置:已入帳 100(時間戳逾期)")
+
+        runRefresh(coord(dir, dbURL, historyDeletion: .allowed))   // compaction 移除該逾期事件
+        XCTAssertEqual(ledgerInputTotal(dir), 0, "前置:逾期事件已被壓縮,其 id 亦已自去重集合消失")
+
+        update(dbURL, Row(id: "s1", ti: 300, tu: now))
+        try FileManager.default.removeItem(at: scanURL)          // ScanState 遺失
+        runRefresh(coord(dir, dbURL, historyDeletion: .allowed))
+
+        XCTAssertEqual(ledgerInputTotal(dir), 100,
+                       "authority 仍記得已入帳到 200 ⇒ 只計保留窗內的 200→300;若為 300 則已壓縮的段落被重算")
+    }
+
+    // 同一情境在 production 政策(本版暫停歷史刪除)下:逾期事件留在帳本;scan-state 遺失後 authority
+    // 仍只計 200→300 ⇒ 總量 = 真實成長 100→300 = 200(不遺失、不重算)。
+    func testSuspendedDeletionKeepsExpiredCumulativeEventAndNeverRecounts() throws {
+        let dir = makeTempDir()
+        let dbURL = dir.appendingPathComponent("opencode.db")
+        let scanURL = dir.appendingPathComponent("scan-state.json")
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let old = now - 200 * Self.msPerDay
+
+        makeDb(at: dbURL, [Row(id: "s1", ti: 100, tu: old)])
+        establish(dir, dbURL)                                   // baseline := 100
+
+        update(dbURL, Row(id: "s1", ti: 200, tu: old))
         runRefresh(coord(dir, dbURL))
         XCTAssertEqual(ledgerInputTotal(dir), 100, "前置:已入帳 100(時間戳逾期)")
 
-        runRefresh(coord(dir, dbURL))                            // compaction 移除該逾期事件
-        XCTAssertEqual(ledgerInputTotal(dir), 0, "前置:逾期事件已被壓縮,其 id 亦已自去重集合消失")
+        runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(ledgerInputTotal(dir), 100, "逾期事件不得被刪除(歷史刪除暫停)")
 
         update(dbURL, Row(id: "s1", ti: 300, tu: now))
         try FileManager.default.removeItem(at: scanURL)          // ScanState 遺失
         runRefresh(coord(dir, dbURL))
 
-        XCTAssertEqual(ledgerInputTotal(dir), 100,
-                       "authority 仍記得已入帳到 200 ⇒ 只計保留窗內的 200→300;若為 300 則已壓縮的段落被重算")
+        XCTAssertEqual(ledgerInputTotal(dir), 200,
+                       "保留的 100 + 新成長 200→300 的 100;大於 200 即為重算")
     }
 
     // MARK: ScanState 遺失但 accounting 權威完好

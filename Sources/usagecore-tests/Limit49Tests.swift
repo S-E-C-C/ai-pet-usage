@@ -280,7 +280,7 @@ final class Limit49CharacterizationTests: XCTestCase {
         }
         let rec = DurabilityOpsRecorder()
         let c = UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex"]),
-                                 adapters: [adapter], limitsDurabilityOps: rec.ops)
+                                 adapters: [adapter], limitsDurabilityOps: rec.ops, historyDeletion: .allowed)
         _ = runRefresh49(c)   // round 1:ordinary,建 durable baseline 60
         rec.failSyncFile = true
         _ = runRefresh49WithFullReindex(c)   // round 2:fullReindex,45 讀數,limits commit 失敗 → pending

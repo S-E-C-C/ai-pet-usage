@@ -599,10 +599,17 @@ struct DataPrivacySettings: View {
                     Button(model.reindexing ? "Reindexing…" : "Full Reindex") {
                         Task { await model.fullReindex() }
                     }
-                    .disabled(model.reindexing)
+                    // 本版暫停歷史刪除 ⇒ Full Reindex 不提供(coordinator 亦會拒絕);按鈕停用並說明原因。
+                    .disabled(model.reindexing || !UsageCoordinator.fullReindexAvailable)
                 }
-                Text("Full reindex rebuilds the local ledger from provider logs. It is the only operation allowed to lower a usage percent inside an active window; any such correction is labelled in the UI and reports.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if UsageCoordinator.fullReindexAvailable {
+                    Text("Full reindex rebuilds the local ledger from provider logs. It is the only operation allowed to lower a usage percent inside an active window; any such correction is labelled in the UI and reports.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(UsageCoordinator.fullReindexUnavailableReason
+                         + " Usage history stays on this Mac: the retention setting only limits what is shown. To erase it, quit the app and delete the data folder.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("Scheduled export") {
                 Toggle("Daily auto-export (HTML report)", isOn: Binding(

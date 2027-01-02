@@ -61,12 +61,14 @@ final class OpenCode50AcceptanceTests: XCTestCase {
     private func coord(_ dir: URL, _ dbURL: URL,
                        anchor: DurabilityOps? = nil,
                        ledgerOps: DurabilityOps? = nil,
-                       limitsOps: DurabilityOps = .production) -> UsageCoordinator {
+                       limitsOps: DurabilityOps = .production,
+                       historyDeletion: HistoryDeletionPolicy = .production) -> UsageCoordinator {
         var s = CoreSettings()
         s.enabledProviders = ["opencode"]
         return UsageCoordinator(dataDir: dir, settings: s, adapters: [OpenCodeAdapter(dbURL: dbURL)],
                                 limitsDurabilityOps: limitsOps,
-                                anchorDurabilityOps: anchor, ledgerDurabilityOps: ledgerOps)
+                                anchorDurabilityOps: anchor, ledgerDurabilityOps: ledgerOps,
+                                historyDeletion: historyDeletion)
     }
 
     @discardableResult
@@ -213,11 +215,119 @@ final class OpenCode50AcceptanceTests: XCTestCase {
             epoch: 1, accountedThrough: prev,
             pending: PendingReconciliation(event: ev, previous: prev, target: target, epoch: 1))])
 
-        runRefresh(coord(dir, dbURL))
+        runRefresh(coord(dir, dbURL, historyDeletion: .allowed))   // 舊刪除行為(本版 production 停用)
         XCTAssertEqual(inputTotal(dir), 0, "A4:過期 intent 不得被 resurrection")
         XCTAssertEqual(anchors(dir)[key("s1", Self.tc)]?.accountedThrough.input, 160,
                        "A4:仍必須 finalize 到 intent 的 target")
         XCTAssertNil(anchors(dir)[key("s1", Self.tc)]?.pending, "A4:pending 已清除")
+    }
+
+    // MARK: - 本版暫停歷史刪除:pending 結算只憑「帳本有可解碼的同 id 列」,年齡不是依據
+
+    /// A4 型 fixture:accountedThrough=100、pending 目標 160(delta 60)的 durable intent;
+    /// pending event 的時間戳為 `ageDays` 天前。回傳該 pending event。
+    private func seedPending(_ dir: URL, _ dbURL: URL, ageDays: Double) throws -> UsageEvent {
+        let ms = Int64((Date().timeIntervalSince1970 - ageDays * 86400) * 1000)
+        makeDb(at: dbURL, [Row(id: "s1", ti: 160, tu: ms)])
+        let prev = AnchorCounters(input: 100)
+        let target = AnchorCounters(input: 160)
+        let ev = UsageEvent(id: IncarnationKey(sessionId: "s1", timeCreatedMs: Self.tc)
+                                .eventId(epoch: 1, previous: prev, target: target),
+                            providerId: "opencode", projectId: "/Users/t/proj-a",
+                            projectName: "proj-a", modelId: "m/x",
+                            timestamp: Date(timeIntervalSince1970: TimeInterval(ms) / 1000),
+                            tokens: TokenBreakdown(input: 60), sourceKind: "opencode-session",
+                            sourcePath: dbURL.path, providerCostUSD: nil)
+        try writeAnchors(dir, [key("s1", Self.tc): CumulativeAnchor(
+            epoch: 1, accountedThrough: prev,
+            pending: PendingReconciliation(event: ev, previous: prev, target: target, epoch: 1))])
+        return ev
+    }
+
+    /// 帳本:一列可解碼(他 provider,使帳本不 poison)+ 一列無法解碼、但佔用 `id` 的列(raw-only)。
+    private func seedUnreadableRow(holding id: String, in dir: URL) throws {
+        let readable = UsageEvent(id: "seed-readable", providerId: "mock", timestamp: Date(),
+                                  tokens: TokenBreakdown(input: 1), sourceKind: "mock")
+        var blob = try AtomicJSON.encoder().encode(readable)
+        blob.append(0x0A)
+        blob.append(Data(#"{"id":"\#(id)","providerId":"opencode","timestamp":"not-an-iso-date","tokens":{"input":60,"output":0,"cacheRead":0,"cacheWrite5m":0,"cacheWrite1h":0},"sourceKind":"opencode-session"}"#.utf8))
+        blob.append(0x0A)
+        try blob.write(to: dir.appendingPathComponent("ledger.jsonl"))
+    }
+
+    /// A4 的本版對照:過期的 pending event 照樣重播入帳(只是不在 retention 視窗內顯示),不得丟棄。
+    func testA4SuspendedExpiredPendingIsReplayedNotDropped() throws {
+        let dir = makeTempDir()
+        let dbURL = dir.appendingPathComponent("opencode.db")
+        let ev = try seedPending(dir, dbURL, ageDays: 200)
+
+        let out = runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(ledger(dir).events.filter { $0.id == ev.id }.count, 1, "過期 pending event 必須重播入帳")
+        XCTAssertEqual(inputTotal(dir), 60, "delta 60 保留在帳本")
+        XCTAssertEqual(anchors(dir)[key("s1", Self.tc)]?.accountedThrough.input, 160, "落盤後才 finalize 到 target")
+        XCTAssertNil(anchors(dir)[key("s1", Self.tc)]?.pending, "pending 已清除")
+        XCTAssertFalse(out.dashboard.dataQuality.contains { $0.contains("finalized without replay") },
+                       "不得再以年齡略過重播")
+    }
+
+    /// pending 的 id 只被一列無法解碼的帳本列佔用:重播會被 id 去重吞掉、也無法證明已入帳 ⇒ fail closed:
+    /// 帳本與 authority 皆不動(pending 保留),並如實揭示。
+    func testPendingHeldByUnreadableLedgerRowFailsClosed() throws {
+        let dir = makeTempDir()
+        let dbURL = dir.appendingPathComponent("opencode.db")
+        let ev = try seedPending(dir, dbURL, ageDays: 1)
+        try seedUnreadableRow(holding: ev.id, in: dir)
+        let l = ledger(dir)
+        XCTAssertTrue(l.containsEvent(id: ev.id) && !l.containsDecodedEvent(id: ev.id), "前置:id 只被 raw-only 列佔用")
+        let ledgerURL = dir.appendingPathComponent("ledger.jsonl")
+        let ledgerBefore = try Data(contentsOf: ledgerURL)
+        let anchorsBefore = anchors(dir)
+
+        let out = runRefresh(coord(dir, dbURL))
+        XCTAssertEqual(try Data(contentsOf: ledgerURL), ledgerBefore, "帳本逐位元組不變")
+        XCTAssertEqual(anchors(dir), anchorsBefore, "pending 保留、accountedThrough 不得前進")
+        XCTAssertNotNil(anchors(dir)[key("s1", Self.tc)]?.pending, "pending 仍在")
+        XCTAssertTrue(out.dashboard.dataQuality.contains { $0.contains("pending reconciliation cannot settle") },
+                      "必須揭示(得到 \(out.dashboard.dataQuality))")
+    }
+
+    /// re-baseline 的 settle 與 refresh 同一規則:過期 pending 照樣重播入帳後才建立新基準;
+    /// 對照組(舊刪除行為 `.allowed`)以「過期 ⇒ 不重播直接結算」處理,60 的用量不入帳。
+    func testSuspendedRebaselineReplaysExpiredPending() throws {
+        let dir = makeTempDir()
+        let dbURL = dir.appendingPathComponent("opencode.db")
+        let ev = try seedPending(dir, dbURL, ageDays: 200)
+        guard case .ok = rebaseline(coord(dir, dbURL)) else { XCTAssertTrue(false, "re-baseline 應成功"); return }
+        XCTAssertEqual(ledger(dir).events.filter { $0.id == ev.id }.count, 1, "過期 pending event 必須重播入帳")
+        XCTAssertEqual(inputTotal(dir), 60)
+        XCTAssertNil(anchors(dir)[key("s1", Self.tc)]?.pending, "pending 已結算")
+        XCTAssertEqual(anchors(dir)[key("s1", Self.tc)]?.accountedThrough.input, 160, "新基準 = 目前計數")
+
+        let legacyDir = makeTempDir()
+        let legacyDb = legacyDir.appendingPathComponent("opencode.db")
+        _ = try seedPending(legacyDir, legacyDb, ageDays: 200)
+        guard case .ok = rebaseline(coord(legacyDir, legacyDb, historyDeletion: .allowed)) else {
+            XCTAssertTrue(false, "對照組 re-baseline 應成功"); return
+        }
+        XCTAssertEqual(inputTotal(legacyDir), 0, "對照組:舊行為不重播過期 pending")
+    }
+
+    /// re-baseline 遇到只被無法解碼列佔用 id 的 pending:整體拒絕,帳本與 authority 皆不動,原因如實。
+    func testRebaselineRefusesPendingHeldByUnreadableLedgerRow() throws {
+        let dir = makeTempDir()
+        let dbURL = dir.appendingPathComponent("opencode.db")
+        let ev = try seedPending(dir, dbURL, ageDays: 1)
+        try seedUnreadableRow(holding: ev.id, in: dir)
+        let ledgerURL = dir.appendingPathComponent("ledger.jsonl")
+        let ledgerBefore = try Data(contentsOf: ledgerURL)
+        let anchorsBefore = anchors(dir)
+
+        guard case .failed(let why) = rebaseline(coord(dir, dbURL)) else {
+            XCTAssertTrue(false, "re-baseline 必須拒絕"); return
+        }
+        XCTAssertTrue(why.contains("held by a ledger row that cannot be read"), "原因如實(得到 \(why))")
+        XCTAssertEqual(try Data(contentsOf: ledgerURL), ledgerBefore, "帳本逐位元組不變")
+        XCTAssertEqual(anchors(dir), anchorsBefore, "authority 不變")
     }
 
     // MARK: - R-retention:cutoff 三個邊界必須與 compaction 完全一致

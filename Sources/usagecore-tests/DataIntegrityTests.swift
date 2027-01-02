@@ -1,5 +1,5 @@
 import Foundation
-import UsageCore
+@testable import UsageCore
 
 // #44 資料完整性契約(見 PR 契約)驗收測試。逐步累加;此批為 step 1(typed reads + 非破壞式讀取)。
 
@@ -178,7 +178,7 @@ final class DataIntegrityReindexTests: XCTestCase {
         let mock = MockAdapter("mock") { _ in
             (AdapterRefreshResult(events: [diEvent("fresh-should-not-appear")], completeness: .incomplete("io")), ScanState())
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: settingsEnabling("mock"), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: settingsEnabling("mock"), adapters: [mock], historyDeletion: .allowed)
         let outcome = runRefresh(coord, fullReindex: true)
         let reloaded = UsageLedger(fileURL: ledgerURL)
         XCTAssertTrue(reloaded.events.contains { $0.id == "old-1" }, "incomplete reindex 必保留舊切片")
@@ -196,7 +196,7 @@ final class DataIntegrityReindexTests: XCTestCase {
         let mock = MockAdapter("mock") { _ in
             (AdapterRefreshResult(events: [], completeness: .complete), ScanState())
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: settingsEnabling("mock"), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: settingsEnabling("mock"), adapters: [mock], historyDeletion: .allowed)
         let outcome = runRefresh(coord, fullReindex: true)
         let reloaded = UsageLedger(fileURL: ledgerURL)
         XCTAssertTrue(reloaded.events.contains { $0.id == "old-1" },
@@ -217,7 +217,7 @@ final class DataIntegrityReindexTests: XCTestCase {
         let mock = MockAdapter("mock", historyModel: .cumulativeSnapshotOnly) { _ in
             (AdapterRefreshResult(events: [diEvent("new-delta")], completeness: .complete), ScanState())
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: settingsEnabling("mock"), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: settingsEnabling("mock"), adapters: [mock], historyDeletion: .allowed)
         let outcome = runRefresh(coord, fullReindex: true)
         let reloaded = UsageLedger(fileURL: ledgerURL)
         XCTAssertTrue(reloaded.events.contains { $0.id == "old-cumulative-1" }, "cumulative reindex 不得刪既有歷史")
@@ -309,7 +309,7 @@ final class DataIntegrityReindexTests: XCTestCase {
             (AdapterRefreshResult(events: [diEvent("mix-recent", at: ts)], completeness: .complete), ScanState())
         }
         var s = settingsEnabling("mock"); s.retentionDays = 92
-        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock], historyDeletion: .allowed)
         let outcome = runRefresh(coord, fullReindex: true)
         let raw = String(data: (try? Data(contentsOf: url)) ?? Data(), encoding: .utf8) ?? ""
         XCTAssertTrue(raw.contains("mx_unknown_evidence"), "raw 證據不得被 compact 重寫消滅(luna L1)")
@@ -358,7 +358,7 @@ final class DataIntegrityReindexTests: XCTestCase {
             (AdapterRefreshResult(events: [diEvent("ur-recent", at: ts)], completeness: .complete), ScanState())
         }
         var s = settingsEnabling("mock"); s.retentionDays = 92
-        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock])   // 載入於 chmod 前(typed 含過期 → compactWouldAct)
+        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock], historyDeletion: .allowed)   // 載入於 chmod 前(typed 含過期 → compactWouldAct)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
         guard (try? Data(contentsOf: url)) == nil else { throw XCTSkip("mode 0 檔案仍可讀(如 root)→ 無法模擬 raw 不可讀") }
@@ -426,7 +426,7 @@ final class DataIntegrityReindexTests: XCTestCase {
                                   completeness: .complete), ScanState())
         }
         var s = settingsEnabling("mock"); s.retentionDays = 92
-        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock], historyDeletion: .allowed)
         let outcome = runRefresh(coord, fullReindex: true)
         if case .replaced? = outcome.providerOutcomes["mock"] {} else {
             XCTAssertTrue(false, "candidate 為 baseline 超集,gate 應放行,實得 \(String(describing: outcome.providerOutcomes["mock"]))")
@@ -481,7 +481,7 @@ final class DataIntegrityReindexTests: XCTestCase {
             (AdapterRefreshResult(events: [diEvent("wp-recent", at: ts)], completeness: .complete), ScanState())
         }
         var s = settingsEnabling("mock"); s.retentionDays = 92
-        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock], historyDeletion: .allowed)
         let outcome = runRefresh(coord, fullReindex: true)
         let after = String(data: (try? Data(contentsOf: url)) ?? Data(), encoding: .utf8) ?? ""
         XCTAssertTrue(after.contains(fracLine), "外來小數秒行必須存活 wired compact(逐位元組)")
@@ -726,7 +726,7 @@ final class DataIntegrityReindexTests: XCTestCase {
                                   completeness: .complete), ScanState())
         }
         var s = settingsEnabling("mock"); s.retentionDays = 92
-        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: s, adapters: [mock], historyDeletion: .allowed)
         let outcome = runRefresh(coord, fullReindex: true)
         let reloaded = UsageLedger(fileURL: ledgerURL)
         XCTAssertTrue(reloaded.events.contains { $0.id == "fresh" }, "近期事件保留")

@@ -49,6 +49,16 @@ public enum PrivacyRedaction {
             return prefixed(count.map { "\($0) unparsable line(s) skipped on last scan" }
                 ?? "unparsable line(s) skipped on last scan")
         }
+        // 本版暫停歷史刪除的三則固定說明(皆為 coordinator 樣板,不含路徑或原文)。
+        if lower.contains("full reindex is unavailable") {
+            return "Full reindex is unavailable in this build (history deletion is suspended); no data was changed"
+        }
+        if lower.contains("completed without deleting history") {
+            return prefixed("interrupted full reindex completed without deleting history")
+        }
+        if lower.contains("pending reconciliation cannot settle") {
+            return prefixed("pending reconciliation cannot settle (unreadable ledger row) — accounting paused; history preserved")
+        }
         if lower.contains("history kept") { return prefixed("history kept (provider unavailable during reindex)") }
         if lower.hasPrefix("state read failed") { return "State file unreadable — refresh skipped; existing data preserved" }
         if lower.hasPrefix("scan-state write failed") { return "State write failed — a rescan will reconcile next refresh" }

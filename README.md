@@ -169,6 +169,7 @@ This machine's CommandLineTools installation has two version-mismatch defects (a
 - 🚫 Does not require account credentials — no app account, no login. (The optional OpenRouter credits monitor reuses the key opencode already stored, only as a request header; the app never asks you for a credential.)
 - 💬 macOS may ask for notification permission when the app starts (notifications are on by default); you can turn notifications off in Settings → General.
 - 🧩 Provider adapters stay isolated, so data-source changes do not affect the pet engine.
+- 🗄️ **Local history is kept, not pruned, in this build.** Automatic deletion of old usage records is suspended: the retention window (92 days by default) only limits what the app and reports show, and older records stay in the local ledger, which keeps growing (on disk and in the app's memory use). **Full Reindex** (Settings → Data & Privacy, `aipet reindex`) is unavailable for the same reason. To erase local history, quit the app and delete its data folder (see [`PRIVACY.md`](PRIVACY.md)).
 
 See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA_BOUNDARY.md`](docs/DATA_BOUNDARY.md) for the per-data-class checklist of where each thing can (and can't) go.
 
@@ -177,7 +178,7 @@ See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA
 The app and the `aipet` CLI share `~/Library/Application Support/AIPetUsage/`. This is safe by design:
 
 - CLI `status`/`report` are **read-only by default** — they render the ledger and limit state already on disk (add `--refresh` to rescan provider logs).
-- Every writing phase (app refresh, CLI `--refresh`, `reindex`) takes an exclusive interprocess file lock (`refresh.lock`, flock-based). A process that cannot get the lock within 60s skips the write, reports "refresh skipped" in data-quality notes, and serves cached data.
+- Every writing phase (app refresh, CLI `--refresh`) takes an exclusive interprocess file lock (`refresh.lock`, flock-based). A process that cannot get the lock within 60s skips the write, reports "refresh skipped" in data-quality notes, and serves cached data.
 - Before writing, each process converges with the other's progress (ledger reload on size change, per-file max-offset merge of scan state, limit-state reload). Event IDs are content-stable, so any overlap deduplicates instead of double-counting.
 
 ## 🧭 Product direction

@@ -94,10 +94,17 @@ Notes:
   by the maintainer — the pricing pipeline never runs at runtime, and enabling the credits monitor fetches
   your credit totals only, never prices or model catalogs.
 
+## How long local data is kept
+
+In this build, **automatic deletion of old usage records is suspended**. The retention window (92 days by
+default) only limits what the app, the CLI and reports show; records older than that stay in the local
+ledger (`ledger.jsonl`), which keeps growing. **Full Reindex** (Settings → Data & Privacy, `aipet reindex`)
+is unavailable in this build for the same reason: it works by deleting older records. Nothing leaves your Mac
+either way. To remove local history, delete the app data as described below.
+
 ## Resetting / deleting
 
-There is no one-click "erase everything" yet (Settings → Data & Privacy has **Full Reindex**, which
-*rebuilds* the ledger from your logs — not an erase). To delete app data: **quit the app**, then remove
+There is no one-click "erase everything" yet. To delete app data: **quit the app**, then remove
 `~/Library/Application Support/AIPetUsage/`. That resets the app settings stored there (so any provider you
 disabled becomes default-enabled again) but **not** your update-check preferences (those live in macOS
 system storage), and it does **not** delete your provider logs (`~/.claude`, `~/.codex`, `~/.grok`) — so the

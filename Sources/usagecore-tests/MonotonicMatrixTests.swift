@@ -1,5 +1,5 @@
 import Foundation
-import UsageCore
+@testable import UsageCore
 
 // #48 Option C binding matrix(pivot:issue #48 comment 5120184667 §6)。
 // 這是 SPEC 測試:斷言「ledger-authoritative monotonic compare-and-replace gate」的契約行為。
@@ -78,7 +78,7 @@ final class MonotonicMatrixTests: XCTestCase {
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
             .append([mxEvent("mx-e1"), mxEvent("mx-e2")])
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-e1")]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let ids = Set(mxReload(dir).map(\.id))
         XCTAssertTrue(ids.contains("mx-e1"), "MX01 既有 e1 必須存在")
@@ -92,7 +92,7 @@ final class MonotonicMatrixTests: XCTestCase {
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
             .append([mxEvent("mx-s1e1", sourcePath: s), mxEvent("mx-s1e2", sourcePath: s)])
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-s1e1", sourcePath: s)]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let ids = Set(mxReload(dir).map(\.id))
         XCTAssertTrue(ids.contains("mx-s1e1"), "MX02 head 事件存在")
@@ -106,7 +106,7 @@ final class MonotonicMatrixTests: XCTestCase {
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
             .append([mxEvent("mx-s1e1", sourcePath: s), mxEvent("mx-s1e2", sourcePath: s)])
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-s1e1", sourcePath: s)]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: false)   // 截斷後的 incremental:keep-first append,不得刪史
         var ids = Set(mxReload(dir).map(\.id))
         XCTAssertTrue(ids.contains("mx-s1e2"), "MX03 incremental append 階段不得刪除歷史")
@@ -122,7 +122,7 @@ final class MonotonicMatrixTests: XCTestCase {
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
             .append([mxEvent("mx-e1"), mxEvent("mx-e2")])
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-e1")]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: false)   // 先讓 scan-state 落地
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("scan-state.json"))
         _ = mxRun(coord, fullReindex: true)
@@ -136,7 +136,7 @@ final class MonotonicMatrixTests: XCTestCase {
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
             .append([mxEvent("mx-nil", sourcePath: nil), mxEvent("mx-e1")])
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-e1")]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let ids = Set(mxReload(dir).map(\.id))
         XCTAssertTrue(ids.contains("mx-nil"), "MX05 nil-source 歷史事件 ⇒ candidate 缺它必須 preserve")
@@ -149,7 +149,7 @@ final class MonotonicMatrixTests: XCTestCase {
         let base = mxEvent("mx-nil", at: ts, sourcePath: nil)
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append([base])
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-nil", at: ts, sourcePath: nil)]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let got = mxReload(dir).filter { $0.id == "mx-nil" }
         XCTAssertEqual(got.count, 1, "MX06 相同 ID 恰好一筆")
@@ -162,7 +162,7 @@ final class MonotonicMatrixTests: XCTestCase {
         let dir = makeTempDir()
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append([mxEvent("mx-e1")])
         let mock = MockAdapter("mx") { _ in mxComplete([]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         XCTAssertTrue(mxReload(dir).contains { $0.id == "mx-e1" },
                       "MX07 baseline 非空 + zero-result ⇒ preserve,不得清空")
@@ -172,7 +172,7 @@ final class MonotonicMatrixTests: XCTestCase {
     func testMX08_completeZeroResultEmptyBaseline_staysEmpty() throws {
         let dir = makeTempDir()
         let mock = MockAdapter("mx") { _ in mxComplete([]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         XCTAssertTrue(mxReload(dir).filter { $0.providerId == "mx" }.isEmpty,
                       "MX08 空 baseline + zero-result ⇒ 空 slice 合法")
@@ -189,7 +189,7 @@ final class MonotonicMatrixTests: XCTestCase {
         let mock = MockAdapter("mx") { _ in
             mxComplete([mxEvent("mx-e1", at: ts), mxEvent("mx-e2", at: ts), mxEvent("mx-e3", at: ts)])
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let ids = mxReload(dir).map(\.id)
         for want in ["mx-e1", "mx-e2", "mx-e3"] {
@@ -205,7 +205,7 @@ final class MonotonicMatrixTests: XCTestCase {
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
             .append([mxEvent("mx-e1", at: ts, model: nil)])
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-e1", at: ts, model: "m-known")]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let got = mxReload(dir).filter { $0.id == "mx-e1" }
         XCTAssertEqual(got.count, 1, "MX10 恰好一筆")
@@ -226,7 +226,7 @@ final class MonotonicMatrixTests: XCTestCase {
             let mock = MockAdapter("mx") { _ in
                 mxComplete([mxEvent("mx-a", at: ts, tokens: TokenBreakdown(input: 999))])
             }
-            let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+            let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
             _ = mxRun(coord, fullReindex: true)
             XCTAssertEqual(mxReload(dir).first { $0.id == "mx-a" }?.tokens.input, 100,
                            "MX11a token 變更 ⇒ preserve 原值")
@@ -238,7 +238,7 @@ final class MonotonicMatrixTests: XCTestCase {
             _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
                 .append([mxEvent("mx-b", at: t0)])
             let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-b", at: t1)]) }
-            let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+            let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
             _ = mxRun(coord, fullReindex: true)
             XCTAssertEqual(mxReload(dir).first { $0.id == "mx-b" }?.timestamp, t0,
                            "MX11b timestamp 變更 ⇒ preserve 原值")
@@ -250,7 +250,7 @@ final class MonotonicMatrixTests: XCTestCase {
             _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl"))
                 .append([mxEvent("mx-c", at: ts, model: "m-one")])
             let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-c", at: ts, model: "m-two")]) }
-            let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+            let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
             _ = mxRun(coord, fullReindex: true)
             XCTAssertEqual(mxReload(dir).first { $0.id == "mx-c" }?.modelId, "m-one",
                            "MX11c known→known model ⇒ preserve 原值")
@@ -267,7 +267,7 @@ final class MonotonicMatrixTests: XCTestCase {
             mxComplete([mxEvent("mx-dup", at: ts, tokens: TokenBreakdown(input: 999)),
                         mxEvent("mx-dup", at: ts, tokens: TokenBreakdown(input: 888))])
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         XCTAssertEqual(mxReload(dir).first { $0.id == "mx-dup" }?.tokens.input, 100,
                        "MX12 duplicate ID 歧義 ⇒ fail closed;baseline payload 不得被任一重複版本取代")
@@ -284,7 +284,7 @@ final class MonotonicMatrixTests: XCTestCase {
             _ = UsageLedger(fileURL: ledgerURL).append([mxEvent("mx-new-during-scan")])
             return mxComplete([mxEvent("mx-e1")])
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         XCTAssertTrue(mxReload(dir).contains { $0.id == "mx-new-during-scan" },
                       "MX13 比對後才落盤的並發事件不得被 stale replacement 覆寫")
@@ -302,7 +302,7 @@ final class MonotonicMatrixTests: XCTestCase {
         let q = MockAdapter("mxq") { _ in
             mxComplete([mxEvent("mxq-1", provider: "mxq", at: ts), mxEvent("mxq-2", provider: "mxq", at: ts)])
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mxp", "mxq"]), adapters: [p, q])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mxp", "mxq"]), adapters: [p, q], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let ids = Set(mxReload(dir).map(\.id))
         XCTAssertTrue(ids.contains("mxp-2"), "MX14 P mismatch ⇒ P slice preserve")
@@ -325,7 +325,7 @@ final class MonotonicMatrixTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try line.write(to: ledgerURL)
         let mock = MockAdapter("mx") { _ in mxComplete([mxEvent("mx-raw", at: ts)]) }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let raw = String(data: (try? Data(contentsOf: ledgerURL)) ?? Data(), encoding: .utf8) ?? ""
         XCTAssertTrue(raw.contains("mx_future_field"),
@@ -343,7 +343,7 @@ final class MonotonicMatrixTests: XCTestCase {
         }
         _ = UsageLedger(fileURL: dir.appendingPathComponent("ledger.jsonl")).append(seed)
         let mock = MockAdapter("mx") { _ in mxComplete([]) }   // 來源全刪:rescan 完整但零結果
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let ids = Set(mxReload(dir).map(\.id))
         for ev in seed {
@@ -393,7 +393,7 @@ final class MonotonicMatrixTests: XCTestCase {
         let mock = MockAdapter("mxcodex") { _ in
             mxComplete([mxEvent("mx-cx", provider: "mxcodex", at: ts, model: "gpt-5.5", tokens: toks)])
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mxcodex"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mxcodex"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         let got = mxReload(dir).first { $0.id == "mx-cx" }
         XCTAssertEqual(mxRawIDCount(dir, "mx-cx"), 1, "MX17 raw 層恰好一行")
@@ -425,7 +425,7 @@ final class MonotonicMatrixTests: XCTestCase {
         let mock = MockAdapter("mx") { _ in
             mxComplete([mxEvent("mx-rd", at: ts, tokens: TokenBreakdown(input: 100))])
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         XCTAssertEqual(mxRawIDCount(dir, "mx-rd"), 2,
                        "MX19 raw duplicate ⇒ fail closed 全量 preserve;兩行 raw 證據不得被正規化/重寫消滅")
@@ -439,7 +439,7 @@ final class MonotonicMatrixTests: XCTestCase {
         let mock = MockAdapter("mx") { _ in
             mxComplete([mxEvent("mx-n1", at: ts), mxEvent("mx-n2", at: ts)])
         }
-        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock])
+        let coord = UsageCoordinator(dataDir: dir, settings: mxSettings(["mx"]), adapters: [mock], historyDeletion: .allowed)
         _ = mxRun(coord, fullReindex: true)
         for want in ["mx-n1", "mx-n2"] {
             XCTAssertEqual(mxReload(dir).filter { $0.id == want }.count, 1, "MX20 \(want) 恰好一筆")

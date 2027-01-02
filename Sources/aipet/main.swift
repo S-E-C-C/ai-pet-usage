@@ -11,7 +11,7 @@ import UsageCore
 //   aipet status [--refresh] [--full]     顯示各 provider 的限額與今日用量(預設抑制原始路徑/錯誤)
 //   aipet report [--refresh] [--out FILE] [--days N]   匯出 HTML 報告(預設今日)
 //   aipet sources [--full]                說明各 adapter 讀取哪些本機檔案(預設隱藏自訂根路徑)
-//   aipet reindex                         全量重建帳本索引(寫入,持鎖)
+//   aipet reindex                         本版不提供(歷史刪除已暫停):印出說明、exit 4,不做任何寫入
 //   aipet diag [--json] [--out FILE]      輸出 redacted 診斷(封閉詞彙,可安全貼進 issue;唯讀、無寫入)
 //   aipet sprites [--out DIR]             匯出像素寵物 PNG contact sheets(預設 dist/sprite-preview)
 //   aipet rebaseline-opencode             【破壞性】把 OpenCode 目前可觀測的累計量立為新的
@@ -36,7 +36,23 @@ func value(for flag: String) -> String? {
     return args[args.index(after: i)]
 }
 
+// Full Reindex 會以 retention cutoff 取代整個 provider 切片(刪除較舊的歷史);本版暫停歷史刪除 ⇒ 不提供。
+// 在建立 coordinator(會建立資料目錄)之前就拒絕:不掃描、不寫入、不取鎖。
+// exit 4 = 此操作在本版不可用(1 = 匯出失敗、2 = install-hook 用法、3 = reindex 被 gate 阻擋)。
+if command == "reindex", !UsageCoordinator.fullReindexAvailable {
+    FileHandle.standardError.write((UsageCoordinator.fullReindexUnavailableMessage + "\n").data(using: .utf8)!)
+    exit(4)
+}
+
 let dataDir = AppPaths.dataDirectory()
+
+// `report --out` / `diag --out` 不得指向資料目錄內:匯出以原子 rename 取代目的地,指向 ledger / 記帳
+// authority / 鎖檔等本機狀態會把它們整份換成匯出內容。在任何掃描或寫入之前拒絕並 exit 1(什麼都不寫)。
+if command == "report" || command == "diag", let out = value(for: "--out"),
+   AppPaths.isInside(URL(fileURLWithPath: (out as NSString).expandingTildeInPath), directory: dataDir) {
+    print("refusing to write output inside the AI Pet Usage data folder (it would replace local usage data); choose another path")
+    exit(1)
+}
 // 與 GUI 同源的設定(settings.json 的 core 欄位):預算、閾值、啟用的 provider。
 // diag 為純唯讀入口 → readOnly:不建立資料目錄(對不存在的目錄零副作用)。
 // install-hook 同樣 readOnly:它不使用 coordinator,自己在「真正安裝」時才建
@@ -111,8 +127,10 @@ Task {
                 let retention = await coordinator.currentSettings().retentionDays
                 let effectiveDays = min(days, retention)
                 if days > retention {
-                    print("note: only the most recent \(retention) days are retained; " +
-                          "showing \(retention) days instead of the requested \(days).")
+                    // 本版暫停歷史刪除:retention 只限制顯示範圍,較舊的本機紀錄仍留在磁碟上。
+                    print("note: reports show at most the last \(retention) days (the retention window); " +
+                          "showing \(retention) days instead of the requested \(days). " +
+                          "Older local records are kept, not deleted, in this build.")
                 }
                 kind = .range(.trailing(days: effectiveDays),
                               title: "Usage Report — last \(effectiveDays) days")
