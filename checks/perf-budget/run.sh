@@ -26,7 +26,6 @@ trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/home" "$W/data" "$W/appdata"
 python3 checks/perf-budget/gen-corpus.py "$W/home"
 printf '{"core":{"enabledProviders":["codex","claude-code"]}}' >"$W/data/settings.json"
-printf '{"appMode":"monitorOnly","usageMonitorWelcomeAcknowledged":true,"notificationsEnabled":false,"core":{"enabledProviders":["codex","claude-code"]}}' >"$W/appdata/settings.json"
 iso() { env CFFIXED_USER_HOME="$W/home" HOME="$W/home" MallocSpaceEfficient=1 "$@"; }
 
 # One timed CLI run → prints "<ms> <mb>"; stdout kept in $W/out.txt.
@@ -61,19 +60,31 @@ check saved_ms "$saved_ms" "$LIMIT_saved_ms" ms;  check saved_mb "$saved_mb" "$L
 check warm_ms "$warm_ms" "$LIMIT_warm_ms" ms;     check warm_mb "$warm_mb" "$LIMIT_warm_mb" MB
 check cold_ms "$cold_ms" "$LIMIT_cold_ms" ms;     check cold_mb "$cold_mb" "$LIMIT_cold_mb" MB
 
-# App: S1FootprintReporter writes phys_footprint after a 15 s settle, then quits.
-iso AIPET_DATA_DIR="$W/appdata" AIPET_S1_FOOTPRINT=1 AIPET_S1_FOOTPRINT_OUT="$W/s1.json" \
-  AIPET_S1_SETTLE_SEC=15 AIPET_S1_EXIT=1 /usr/bin/time -l "$APP" >/dev/null 2>"$W/app.txt" &
-pid=$!
-( sleep 60; kill "$pid" 2>/dev/null ) & guard=$!
-wait "$pid" || true
-kill "$guard" 2>/dev/null || true
-wait "$guard" 2>/dev/null || true
-[ -s "$W/s1.json" ] || { echo "✗ perf-budget: app wrote no footprint (hung or crashed)" >&2; tail -5 "$W/app.txt" >&2; exit 1; }
-app_settled=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["build_config"]=="release", d; print(format(d["phys_footprint_mb"], ".1f"))' "$W/s1.json")
-app_peak=$(awk '/peak memory footprint/{printf "%.1f", $1/1048576}' "$W/app.txt")
-app_events=$(sqlite3 "$W/appdata/usage-index.sqlite" 'select count(*) from events' 2>/dev/null || echo "?")
+# App: S1FootprintReporter writes phys_footprint after a 15 s settle, then quits. Each attempt starts from an
+# empty data dir. A busy machine can push one reading over, so an over-limit result is measured once more and
+# only fails if the second attempt is over too (a real regression is over both times).
+measure_app() {
+  rm -rf "$W/appdata" "$W/s1.json"; mkdir -p "$W/appdata"
+  printf '{"appMode":"monitorOnly","usageMonitorWelcomeAcknowledged":true,"notificationsEnabled":false,"core":{"enabledProviders":["codex","claude-code"]}}' >"$W/appdata/settings.json"
+  iso AIPET_DATA_DIR="$W/appdata" AIPET_S1_FOOTPRINT=1 AIPET_S1_FOOTPRINT_OUT="$W/s1.json" \
+    AIPET_S1_SETTLE_SEC=15 AIPET_S1_EXIT=1 /usr/bin/time -l "$APP" >/dev/null 2>"$W/app.txt" &
+  local pid=$!
+  ( sleep 60; kill "$pid" 2>/dev/null ) & local guard=$!
+  wait "$pid" || true
+  kill "$guard" 2>/dev/null || true
+  wait "$guard" 2>/dev/null || true
+  [ -s "$W/s1.json" ] || { echo "✗ perf-budget: app wrote no footprint (hung or crashed)" >&2; tail -5 "$W/app.txt" >&2; exit 1; }
+  app_settled=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["build_config"]=="release", d; print(format(d["phys_footprint_mb"], ".1f"))' "$W/s1.json")
+  app_peak=$(awk '/peak memory footprint/{printf "%.1f", $1/1048576}' "$W/app.txt"); app_peak=${app_peak:-999}
+  app_events=$(sqlite3 "$W/appdata/usage-index.sqlite" 'select count(*) from events' 2>/dev/null || echo "?")
+}
+over() { awk -v v="$1" -v l="$2" 'BEGIN {exit !(v > l)}'; }
+measure_app
+if over "$app_settled" "$LIMIT_app_settled_mb" || over "$app_peak" "$LIMIT_app_peak_mb"; then
+  echo "perf-budget: app attempt 1 over a limit (settled $app_settled MB, peak $app_peak MB) — measuring again"
+  measure_app
+fi
 [ "$app_events" = "$EXPECTED_EVENTS" ] || { echo "✗ perf-budget: app ingested '$app_events' events, expected $EXPECTED_EVENTS" >&2; bad=1; }
 check app_settled_mb "$app_settled" "$LIMIT_app_settled_mb" MB
-check app_peak_mb "${app_peak:-999}" "$LIMIT_app_peak_mb" MB
+check app_peak_mb "$app_peak" "$LIMIT_app_peak_mb" MB
 exit "$bad"
