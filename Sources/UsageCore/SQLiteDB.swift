@@ -22,7 +22,7 @@ final class SQLiteDB {
     }
 
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    private static let emptyText: UnsafePointer<CChar> = UnsafePointer(strdup("")!)
+    private static let emptyText: UnsafePointer<CChar> = UnsafePointer(strdup("")!)  // unwrap-ok: strdup of an empty literal
     private var handle: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
 

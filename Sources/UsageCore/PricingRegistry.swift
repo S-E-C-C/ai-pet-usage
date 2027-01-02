@@ -157,7 +157,7 @@ public struct PricingRegistry: Sendable {
     /// Local calendar day as `yyyy-MM-dd`, the `effectiveFrom` of a price the user enters today.
     public static func dayKey(for date: Date, calendar: Calendar = .current) -> String {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)  // unwrap-ok: components requested in the line above
     }
 
     /// 讀取隨 app 打包的價目表(repo 的 Sources/UsageCore/Resources/*.json;

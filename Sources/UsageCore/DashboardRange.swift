@@ -34,7 +34,7 @@ public struct RangeSelection: Equatable, Sendable {
     public init(preset: RangePreset = .today, customStart: Date? = nil, customEnd: Date? = nil,
                 now: Date = Date(), calendar: Calendar = .current) {
         self.preset = preset
-        self.customStart = customStart ?? calendar.startOfDay(for: calendar.date(byAdding: .day, value: -6, to: now)!)
+        self.customStart = customStart ?? calendar.startOfDay(for: calendar.date(byAdding: .day, value: -6, to: now)!)  // unwrap-ok: adding days to a valid date never returns nil
         self.customEnd = customEnd ?? now
     }
 
@@ -46,15 +46,15 @@ public struct RangeSelection: Equatable, Sendable {
         case .today:
             return .today(now: now, calendar: cal)
         case .yesterday:
-            return .day(containing: cal.date(byAdding: .day, value: -1, to: now)!, calendar: cal)
+            return .day(containing: cal.date(byAdding: .day, value: -1, to: now)!, calendar: cal)  // unwrap-ok: adding days to a valid date never returns nil
         case .last7Days:
-            return DateInterval(start: cal.startOfDay(for: cal.date(byAdding: .day, value: -6, to: now)!), end: now)
+            return DateInterval(start: cal.startOfDay(for: cal.date(byAdding: .day, value: -6, to: now)!), end: now)  // unwrap-ok: adding days to a valid date never returns nil
         case .thisWeek:
-            let start = cal.dateInterval(of: .weekOfYear, for: now)!.start
+            let start = cal.dateInterval(of: .weekOfYear, for: now)!.start  // unwrap-ok: weekOfYear interval always exists
             return DateInterval(start: start, end: now)
         case .lastWeek:
-            let thisWeek = cal.dateInterval(of: .weekOfYear, for: now)!
-            return DateInterval(start: cal.date(byAdding: .day, value: -7, to: thisWeek.start)!, end: thisWeek.start)
+            let thisWeek = cal.dateInterval(of: .weekOfYear, for: now)!  // unwrap-ok: weekOfYear interval always exists
+            return DateInterval(start: cal.date(byAdding: .day, value: -7, to: thisWeek.start)!, end: thisWeek.start)  // unwrap-ok: adding days to a valid date never returns nil
         case .allTime:
             // 涵蓋整個本機歷史(帳本有保留期上限,起點取足夠早即可;coordinator 再 clamp 進 retained window)
             return DateInterval(start: Date(timeIntervalSince1970: 0), end: now)

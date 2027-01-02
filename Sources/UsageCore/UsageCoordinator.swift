@@ -1208,7 +1208,7 @@ public actor UsageCoordinator {
             buckets = ledger.hourlyBuckets(in: period, calendar: cal).map { (df.string(from: $0.start), $0.tokens) }
         } else {
             let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
-            buckets = dayTotals.keys.sorted().map { (df.string(from: $0), dayTotals[$0]!) }
+            buckets = dayTotals.sorted { $0.key < $1.key }.map { (df.string(from: $0.key), $0.value) }
         }
 
         let models = ledger.modelSummaries(in: period, pricing: pricing)
@@ -1249,7 +1249,7 @@ public actor UsageCoordinator {
     public func exportReport(kind: ReportKind, to url: URL) throws {
         let data = reportData(kind: kind)
         let html = ReportGenerator.generateHTML(data)
-        try html.data(using: .utf8)!.write(to: url, options: .atomic)
+        try html.data(using: .utf8)!.write(to: url, options: .atomic)  // unwrap-ok: Swift strings always encode to UTF-8
     }
 
     // MARK: 計價

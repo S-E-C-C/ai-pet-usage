@@ -52,7 +52,7 @@ public enum UpdateModel {
             guard v.channel.stabilityRank >= installed.channel.stabilityRank else { continue }
             guard v > installed else { continue }
             if let floor = skipFloor, v <= floor { continue }
-            if best == nil || v > best!.version { best = (r, v) }
+            if best == nil || v > best!.version { best = (r, v) }  // unwrap-ok: nil-checked on the same line
         }
         return best?.release
     }
@@ -67,7 +67,7 @@ public enum UpdateModel {
 
     /// 固定端點上的第 `page` 頁(`per_page=100`)。
     public static func releasesPageURL(page: Int) -> URL {
-        URL(string: "https://api.github.com/repos/S-E-C-C/ai-pet-usage/releases?per_page=\(releasesPerPage)&page=\(page)")!
+        URL(string: "https://api.github.com/repos/S-E-C-C/ai-pet-usage/releases?per_page=\(releasesPerPage)&page=\(page)")!  // unwrap-ok: URL literal with an Int parameter
     }
 
     public struct ReleasePage: Sendable {

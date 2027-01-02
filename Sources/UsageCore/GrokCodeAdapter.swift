@@ -226,7 +226,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
             let size = (try? handle.seekToEnd()) ?? 0
             let start = size > UInt64(tailBytes) ? size - UInt64(tailBytes) : 0
             try? handle.seek(toOffset: start)
-            guard let data = try? handle.readToEnd(), !data.isEmpty else { continue }
+            guard let data = try? handle.readToEnd(), !data.isEmpty else { continue }  // bounded: tail only (seeked to last tailBytes)
             var latestTier: String?
             // 最新一筆 billing config 行決定 weekly:外層 nil = 本檔無 config 行;內層 nil = 最新 config
             // 缺 %/非 weekly → 不顯示(#78:同一週內 % 可能消失,不得回退到較舊行的值)。
@@ -306,7 +306,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
         if ctx.cwd == nil, let decoded = encodedCwd.removingPercentEncoding, !decoded.isEmpty {
             ctx.cwd = decoded
         }
-        if let data = try? Data(contentsOf: sessionDir.appendingPathComponent("summary.json")),
+        if let data = try? Data(contentsOf: sessionDir.appendingPathComponent("summary.json")),  // bounded: small JSON session metadata
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject {
             if let model = obj.str("current_model_id"), !model.isEmpty { ctx.model = model }
             if ctx.cwd == nil, let info = obj.obj("info"), let cwd = info.str("cwd"), !cwd.isEmpty {
@@ -314,7 +314,7 @@ public struct GrokCodeAdapter: ProviderAdapter {
             }
         }
         if ctx.model == nil,
-           let data = try? Data(contentsOf: sessionDir.appendingPathComponent("signals.json")),
+           let data = try? Data(contentsOf: sessionDir.appendingPathComponent("signals.json")),  // bounded: small JSON session metadata
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
            let model = obj.str("primaryModelId"), !model.isEmpty {
             ctx.model = model

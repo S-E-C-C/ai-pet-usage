@@ -130,7 +130,7 @@ public enum UsageCLIJSON {
             var top: (state: ProviderLimitState, pct: Int)?
             for st in family {
                 guard let p = percent(st) else { continue }
-                if top == nil || p > top!.pct { top = (st, p) }   // first maximum wins ties (root before rows)
+                if top == nil || p > top!.pct { top = (st, p) }   // first maximum wins ties (root before rows)  // unwrap-ok: nil-checked on the same line
             }
             return top?.state
         }

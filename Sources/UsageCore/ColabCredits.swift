@@ -317,11 +317,11 @@ public struct ColabCreditsStatus: Sendable, Equatable {
         if let snap = snapshot {
             let ageSeconds = now.timeIntervalSince(snap.fetchedAt)
             let ageText = Self.compactAge(seconds: ageSeconds)
-            let attemptFailed = lastOutcome != nil && !Self.isSuccess(lastOutcome!)
+            let attemptFailed = lastOutcome != nil && !Self.isSuccess(lastOutcome!)  // unwrap-ok: nil-checked on the same line
             let stale = attemptFailed || ageSeconds > Double(staleAfterMinutes) * 60
             let bal = Self.fmtUnits(snap.balanceUnits)
             if attemptFailed {
-                let line = Self.stateLine(for: lastOutcome!)
+                let line = Self.stateLine(for: lastOutcome!)  // unwrap-ok: inside the attemptFailed branch, so non-nil
                 return Presentation(
                     primary: line, detail: "last \(bal) · \(ageText)",
                     age: ageText, stale: true,

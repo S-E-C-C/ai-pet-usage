@@ -83,7 +83,7 @@ public enum OpenRouterCreditsOutcome: Sendable, Equatable {
 
 public enum OpenRouterCreditsEngine {
     public static let host = "openrouter.ai"
-    public static let creditsURL = URL(string: "https://openrouter.ai/api/v1/credits")!
+    public static let creditsURL = URL(string: "https://openrouter.ai/api/v1/credits")!  // unwrap-ok: constant URL literal
     /// 回應大小上限:credits 回應僅數十 bytes,超過即視為異常(fail closed)。
     public static let maxResponseBytes = 262_144
 
@@ -199,7 +199,7 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
         if let snap = snapshot {
             let ageSeconds = now.timeIntervalSince(snap.fetchedAt)
             let ageText = Self.compactAge(seconds: ageSeconds)
-            let attemptFailed = lastOutcome != nil && !Self.isSuccess(lastOutcome!)
+            let attemptFailed = lastOutcome != nil && !Self.isSuccess(lastOutcome!)  // unwrap-ok: nil-checked on the same line
             let stale = attemptFailed || ageSeconds > Double(staleAfterMinutes) * 60
             let hasCredits = snap.totalCredits > 0
             let left = Self.fmtUSD(snap.remaining)
@@ -207,7 +207,7 @@ public struct OpenRouterCreditsStatus: Sendable, Equatable {
             // 失敗分支**先於**零額度分支(R2 codex F4):零額度快照 + 之後刷新失敗,
             // 不得繼續宣稱「no prepaid credits」而藏住失敗事實。
             if attemptFailed {
-                let line = Self.stateLine(for: lastOutcome!)
+                let line = Self.stateLine(for: lastOutcome!)  // unwrap-ok: inside the attemptFailed branch, so non-nil
                 let lastKnown = hasCredits ? "last \(left)" : "no prepaid credits"
                 return Presentation(
                     primary: line, detail: "\(lastKnown) · \(ageText)",

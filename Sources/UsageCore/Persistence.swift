@@ -53,7 +53,7 @@ public enum AtomicJSON {
     }
 
     public static func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let data = try? Data(contentsOf: url) else { return nil }  // bounded: small JSON settings/state
         return try? decoder().decode(type, from: data)
     }
 
@@ -62,7 +62,7 @@ public enum AtomicJSON {
     public static func readOrThrow<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try Data(contentsOf: url)  // bounded: small JSON settings/state
         } catch {
             if pathIsGenuinelyMissing(url.path) { return nil }
             throw StateReadError.unreadable(underlying: error)
@@ -239,7 +239,7 @@ public enum ISO8601 {
         comps.year = year; comps.month = month; comps.day = day
         comps.hour = hour; comps.minute = minute; comps.second = second
         var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
+        cal.timeZone = TimeZone(identifier: "UTC")!  // unwrap-ok: UTC always exists
         guard let base = cal.date(from: comps) else { return nil }
         if strict {
             // #48 gate-r5 sol MF1:strict 不得 fail-open 於 Calendar.date(from:) 會靜默 roll-over

@@ -141,7 +141,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         var bestPrimary: Candidate?
         var bestSecondary: Candidate?
         for url in urls {
-            guard let data = try? Data(contentsOf: url),
+            guard let data = try? Data(contentsOf: url),  // bounded: small JSON statusline/config
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject,
                   let limits = obj.obj("rate_limits") else { continue } // 半寫入/壞 JSON → 跳過該檔
 
@@ -199,7 +199,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         var best: [String: ModelScopedLimitWindow] = [:]
         var order: [String] = []
         for url in urls {
-            guard let data = try? Data(contentsOf: url),
+            guard let data = try? Data(contentsOf: url),  // bounded: small JSON statusline/config
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject else { continue }
             let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
                 .flatMap { $0 } ?? Date()
@@ -296,7 +296,7 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
     /// 讀取使用者的 Claude 訂閱方案標籤("Max 20x"/"Pro"…)。任何失敗 → nil(不進 UI)。
     public static func readPlanLabel(configFiles: [URL]) -> String? {
         for url in configFiles {
-            guard let data = try? Data(contentsOf: url),
+            guard let data = try? Data(contentsOf: url),  // bounded: small JSON statusline/config
                   let cfg = try? JSONDecoder().decode(ClaudeConfigPlan.self, from: data),
                   let account = cfg.oauthAccount else { continue }
             if let label = Self.planLabel(tier: account.organizationRateLimitTier,

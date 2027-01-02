@@ -148,7 +148,7 @@ public enum GrokQuotaEngine {
     /// headers:Authorization Bearer(session token)+ X-XAI-Token-Auth: xai-grok-cli
     /// (CLI 自身的識別 header,非 UA 冒充;無 OS 字串、無用量資料)。
     public static func request(key: String, appVersion: String) -> URLRequest {
-        var request = URLRequest(url: URL(string: "https://\(host)/v1/billing?format=credits")!)
+        var request = URLRequest(url: URL(string: "https://\(host)/v1/billing?format=credits")!)  // unwrap-ok: URL literal with a fixed host
         request.httpMethod = "GET"
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("xai-grok-cli", forHTTPHeaderField: "X-XAI-Token-Auth")

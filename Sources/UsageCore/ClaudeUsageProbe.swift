@@ -278,7 +278,7 @@ public enum ClaudeUsageProbe {
             try data.withUnsafeBytes { raw in
                 var off = 0
                 while off < raw.count {
-                    let n = write(fd, raw.baseAddress!.advanced(by: off), raw.count - off)
+                    let n = write(fd, raw.baseAddress!.advanced(by: off), raw.count - off)  // unwrap-ok: buffer is non-empty inside the loop
                     if n < 0, errno == EINTR { continue }
                     guard n > 0 else { throw posixError() }
                     off += n
@@ -300,7 +300,7 @@ public enum ClaudeUsageProbe {
     /// 缺檔 / 壞檔 / rate_limits 裡沒有任何可用的 5h/週窗百分比 → nil(空殼不能證明新鮮)。
     public static func freshnessStamps(of urls: [URL]) -> [Date?] {
         urls.map { url in
-            guard let data = try? Data(contentsOf: url),
+            guard let data = try? Data(contentsOf: url),  // bounded: small JSON statusline
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let limits = obj["rate_limits"] as? [String: Any],
                   ["five_hour", "seven_day"].contains(where: { key in

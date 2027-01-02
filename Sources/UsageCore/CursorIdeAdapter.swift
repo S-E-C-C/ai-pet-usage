@@ -172,7 +172,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
 
                     let resumes = mark.map { $0.offset <= size } ?? false
                     var ctx = FileContext(from: resumes ? mark?.context : streamContext[part.stream])
-                    let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                    let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0  // unwrap-ok: nil-checked on the same line
                     let eventsBefore = events.count, errorsBefore = parseErrors
                     beforeScan?(url)
                     do {
@@ -221,7 +221,7 @@ public struct CursorIdeAdapter: ProviderAdapter {
             } else {
                 scanned += 1
                 var ctx = FileContext(from: (mark?.offset ?? 0) <= size ? mark?.context : nil)
-                let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0  // unwrap-ok: nil-checked on the same line
                 beforeScan?(hostURL)
                 // No inode re-check here: a mark saved under the replaced file's inode is dropped next time.
                 do {

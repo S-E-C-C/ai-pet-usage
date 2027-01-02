@@ -601,8 +601,7 @@ public final class UsageLedger {
             acc.byProject[e.projectName ?? "(unknown)", default: 0] += e.tokens.total
             buckets[hourStart] = acc
         }
-        return buckets.keys.sorted().map { start in
-            let acc = buckets[start]!
+        return buckets.sorted { $0.key < $1.key }.map { start, acc in
             return HourBucket(start: start,
                               tokens: acc.breakdown.total,
                               byProvider: acc.byProvider,
@@ -635,8 +634,7 @@ public final class UsageLedger {
             if let pricing { acc.cost = acc.cost + pricing.cost(of: e) }   // 逐筆累加 ≡ cost(of: [events])
             buckets[day] = acc
         }
-        return buckets.keys.sorted().map { day in
-            let acc = buckets[day]!
+        return buckets.sorted { $0.key < $1.key }.map { day, acc in
             return DayBucket(day: day, tokens: acc.tokens, byProvider: acc.byProvider,
                              topProject: acc.byProject.max { $0.value < $1.value }?.key,
                              topModel: acc.byModel.max { $0.value < $1.value }?.key,

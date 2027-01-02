@@ -72,7 +72,7 @@ public enum CursorSessionToken {
 
 public enum CursorQuotaEngine {
     public static let endpoint =
-        URL(string: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage")!
+        URL(string: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage")!  // unwrap-ok: constant URL literal
     public static let maxResponseBytes = 256_000
 
     public static func request(token: String, appVersion: String) -> URLRequest {

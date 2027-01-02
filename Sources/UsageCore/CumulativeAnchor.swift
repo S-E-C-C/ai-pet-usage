@@ -260,7 +260,7 @@ final class CumulativeAnchorStore {
         guard let fileURL else { return .absent }
         let raw: Data
         do {
-            raw = try Data(contentsOf: fileURL)
+            raw = try Data(contentsOf: fileURL)  // bounded: small JSON state
         } catch {
             if AtomicJSON.pathIsGenuinelyMissing(fileURL.path) { return .absent }
             return .rejected("authority file exists but is unreadable")
@@ -292,7 +292,7 @@ final class CumulativeAnchorStore {
         var writeErrno: Int32 = 0
         blob.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) in
             while wrote < total {
-                let n = write(fd, rawBuf.baseAddress!.advanced(by: wrote), total - wrote)
+                let n = write(fd, rawBuf.baseAddress!.advanced(by: wrote), total - wrote)  // unwrap-ok: buffer is non-empty inside the loop
                 if n > 0 { wrote += n; continue }
                 if n < 0 && errno == EINTR { continue }
                 writeErrno = (n < 0) ? errno : EIO
@@ -372,8 +372,8 @@ final class CumulativeAnchorStore {
         }
         for pid in a.providers.keys.sorted() {
             let m = a.providers[pid] ?? [:]
-            for k in m.keys.sorted() {
-                guard let blob = try? encoder.encode(m[k]!) else { continue }
+            for (k, v) in m.sorted(by: { $0.key < $1.key }) {
+                guard let blob = try? encoder.encode(v) else { continue }
                 parts.append("anchor\u{1F}\(pid)\u{1F}\(k)\u{1F}\(String(decoding: blob, as: UTF8.self))")
             }
         }

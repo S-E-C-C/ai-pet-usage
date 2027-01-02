@@ -145,7 +145,7 @@ struct LedgerJournal {
             try data.withUnsafeBytes { bytes in
                 var done = 0
                 while done < bytes.count {
-                    let n = write(fd, bytes.baseAddress! + done, bytes.count - done)
+                    let n = write(fd, bytes.baseAddress! + done, bytes.count - done)  // unwrap-ok: buffer is non-empty inside the loop
                     if n > 0 { done += n } else if n == 0 || errno != EINTR { throw LedgerJournal.lastError() }
                 }
             }

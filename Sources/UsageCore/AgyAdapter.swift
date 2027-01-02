@@ -169,7 +169,7 @@ public struct AgyAdapter: ProviderAdapter {
     static func loadConversationWorkspaces(from urls: [URL]) -> [String: String] {
         let decoder = JSONDecoder()
         for url in urls {
-            guard let data = try? Data(contentsOf: url),
+            guard let data = try? Data(contentsOf: url),  // bounded: small JSON metadata
                   let parsed = try? decoder.decode(ConversationMetadataFile.self, from: data),
                   let conversations = parsed.conversations else { continue }
             var out: [String: String] = [:]
