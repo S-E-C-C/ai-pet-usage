@@ -112,6 +112,9 @@ SHA256_RE = re.compile(r'[0-9a-f]{64}\Z')
 OID_RE = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 INT_MAX = 2 ** 63 - 1
 MAX_DETAILS = 40
+# Every recorded file is read up to this many bytes plus one, so an oversized file costs bounded memory. No policy limit
+# may exceed it: a file longer than its limit then still reads as longer than the limit, and stays a rejection.
+EVIDENCE_READ_CAP = 4 << 20
 
 
 class GateError(Exception):
@@ -761,7 +764,7 @@ def load_policy(path):
         if not (isinstance(b, dict) and set(b) == {'bundle', 'subdir', 'source'} and all(type(v) is str for v in b.values())):
             raise GateError('POLICY_INVALID', f'runtime_bundles entry {b!r}')
     if set(p['limits']) != {'max_record_bytes', 'max_results_bytes', 'max_stdout_bytes'} or \
-            not all(is_count(v) and v > 0 for v in p['limits'].values()):
+            not all(is_count(v) and 0 < v <= EVIDENCE_READ_CAP for v in p['limits'].values()):
         raise GateError('POLICY_INVALID', 'limits')
     return p, sha256_bytes(raw)
 
@@ -1159,10 +1162,12 @@ def python_identity():
 
 
 def read_or_none(p):
+    """At most EVIDENCE_READ_CAP + 1 bytes: a longer file is recorded and hashed by that prefix, read the same way by `run`
+    and `revalidate`."""
     if not os.path.isfile(p):
         return None
     with open(p, 'rb') as f:
-        return f.read()
+        return f.read(EVIDENCE_READ_CAP + 1)
 
 
 def read_evidence(p):
@@ -1173,10 +1178,24 @@ def read_evidence(p):
         return None
 
 
+def json_bytes(obj):
+    return (json.dumps(obj, indent=1, sort_keys=True, ensure_ascii=False) + '\n').encode('utf-8')
+
+
 def write_json_x(path, obj):
-    with open(path, 'x', encoding='utf-8') as f:
-        json.dump(obj, f, indent=1, sort_keys=True, ensure_ascii=False)
-        f.write('\n')
+    with open(path, 'xb') as f:
+        f.write(json_bytes(obj))
+
+
+def bound_manifest(m, reasons):
+    """`revalidate` reads at most EVIDENCE_READ_CAP + 1 bytes of run-manifest.json, so a longer one could never be checked: the run
+    fails closed instead. The projection uses the longest verdict and scope strings, so any manifest that can still pass is no
+    longer than it; a longer file is still written, as an INVALID record."""
+    projected = dict(m, execution_verdict='INCOMPLETE', candidate_scope='REJECTED_BEFORE_EXECUTION', reasons=render(reasons))
+    projected.setdefault('evidence', {})
+    size = len(json_bytes(projected))
+    if size > EVIDENCE_READ_CAP:
+        add(reasons, 'GATE_INTERNAL_ERROR', f'run-manifest.json would be {size} bytes, over the {EVIDENCE_READ_CAP}-byte read cap')
 
 
 def candidate_scope(m, reasons):
@@ -1250,6 +1269,7 @@ def cmd_run(a):
         pipeline(a, 'formal', {}, m, reasons, stats)
     except Exception:
         add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
+    bound_manifest(m, reasons)
     ev = verdict_of(reasons) if not unknown_codes(reasons) else 'INVALID'
     gate = finish(a.out, m, reasons, stats, {'acceptance_verdict': acceptance_for(a.trust_mode, ev)})
     return exit_status(gate['acceptance_verdict']) if gate['execution_verdict'] == 'PASS' else EXIT_NOT_ACCEPTED
@@ -1281,6 +1301,7 @@ def cmd_nc_run(a):
         pipeline(a, 'negative-control', nc, m, reasons, stats)
     except Exception:
         add(reasons, 'GATE_INTERNAL_ERROR', traceback.format_exc()[-2000:])
+    bound_manifest(m, reasons)
     nc_result, missing = nc_result_of(reasons, a.expect, a.expect_failed_test)
     finish(a.out, m, reasons, stats, {'acceptance_verdict': 'NOT_ACCEPTANCE', 'nc_result': nc_result,
                                       'nc_expected': a.expect, 'nc_expected_failed_tests': a.expect_failed_test,
@@ -1553,6 +1574,9 @@ def cmd_revalidate(a):
             raw[n] = read_or_none(substituted.get(n, os.path.join(a.run_dir, n)))
         except OSError as e:
             add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{n}: {type(e).__name__}: {e}')
+            raw[n] = None
+        if n in ('GATE.json', 'run-manifest.json') and raw[n] is not None and len(raw[n]) > EVIDENCE_READ_CAP:
+            add(findings, 'ORIGINAL_EVIDENCE_INVALID', f'{n}: longer than {EVIDENCE_READ_CAP} bytes')  # a prefix could parse
             raw[n] = None
     try:
         og, om, derived, stats = inspect_run(raw, substituted, findings, trace)

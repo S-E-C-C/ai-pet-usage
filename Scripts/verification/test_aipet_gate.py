@@ -167,6 +167,29 @@ class StrictJson(unittest.TestCase):
         self.assertEqual(G.strict_loads(b'{"a":0,"b":-0,"c":9223372036854775807}'), {'a': 0, 'b': 0, 'c': G.INT_MAX})
 
 
+class BoundedEvidenceRead(unittest.TestCase):
+    def test_an_oversized_file_is_read_only_up_to_the_cap_and_still_rejected(self):
+        d, saved = tempfile.mkdtemp(), G.EVIDENCE_READ_CAP
+        try:
+            G.EVIDENCE_READ_CAP = 1000
+            p = os.path.join(d, 'stdout.txt')
+            with open(p, 'wb') as f:
+                f.write(b'y' * 5000)
+            raw = G.read_or_none(p)
+            self.assertEqual(len(raw), 1001)
+            # at the largest limit a policy may set, the capped read is still longer than the limit
+            v, r = evaluate([], [], 0, raw_ledger=b'x' * 1001, raw_stdout=raw,
+                            limits=dict(LIMITS, max_results_bytes=1000, max_stdout_bytes=1000))
+            self.assertIn('RESULTS_OVERSIZE', r)
+            self.assertIn('STDOUT_OVERSIZE', r)
+            with open(p, 'wb') as f:
+                f.write(b'y' * 1000)
+            self.assertEqual(len(G.read_or_none(p)), 1000)
+        finally:
+            G.EVIDENCE_READ_CAP = saved
+            shutil.rmtree(d)
+
+
 class RecordSchema(unittest.TestCase):
     def setUp(self):
         l, self.o, self.x = make_run()
@@ -519,7 +542,8 @@ class Policy(unittest.TestCase):
         try:
             variants = [dict(good, extra=1), dict(good, timeout_seconds='60'),
                         dict(good, conditional=[{'suite': 'A', 'test': 'testX'}]),
-                        dict(good, record_version=1), dict(good, limits={'max_record_bytes': True})]
+                        dict(good, record_version=1), dict(good, limits={'max_record_bytes': True}),
+                        dict(good, limits=dict(good['limits'], max_stdout_bytes=G.EVIDENCE_READ_CAP + 1))]
             variants += [dict(good, **{k: good[k] + [bad]}) for k in ('build_inputs', 'protected_paths')  # would protect nothing
                          for bad in ('', 5, '/etc', '../x', 'a//b', '.github/', './x', 'a/*/b')]
             for i, v in enumerate(variants):
@@ -716,6 +740,18 @@ class Inspection(Hermetic):
             self.assertIn(c, rv['findings'])
         if detail:
             self.assertTrue(any(detail in d for d in rv['findings'][codes[0]]['details']), rv['findings'][codes[0]])
+
+    def test_a_control_file_longer_than_the_read_cap_is_invalid_not_read_as_its_prefix(self):
+        self.record()
+        saved = G.EVIDENCE_READ_CAP
+        try:
+            G.EVIDENCE_READ_CAP = max(os.path.getsize(os.path.join(self.dir, n)) for n in os.listdir(self.dir)) + 64
+            for name in ('GATE.json', 'run-manifest.json'):
+                # valid JSON, whitespace up to the cap, then garbage: the first cap + 1 bytes still parse
+                pad = lambda text: text + ' ' * (G.EVIDENCE_READ_CAP + 1 - len(text.encode('utf-8'))) + 'GARBAGE'
+                self.expect(self.inspect(raw={name: pad}), 'INCONSISTENT', 'ORIGINAL_EVIDENCE_INVALID', detail=name)
+        finally:
+            G.EVIDENCE_READ_CAP = saved
 
     def test_genuine_pass_record_is_consistent_and_still_not_acceptance(self):
         self.record()
@@ -1300,6 +1336,47 @@ class Containment(unittest.TestCase):
         del e['leftover_group_processes']  # a caller that records nothing about containment has not proven it
         G.validate_evidence(('\n'.join(seal(lines)) + '\n').encode(), ('\n'.join(out) + '\n').encode(), e, r)
         self.assertIn('CONTAINMENT_UNVERIFIED', r)
+
+
+class RecordSize(Hermetic):
+    """A run-manifest.json that `revalidate` could not read whole is never a passing record. Small policy limits let the cap sit
+    below the size of a real record without making the policy invalid."""
+
+    SMALL = {'max_record_bytes': 1024, 'max_results_bytes': 2048, 'max_stdout_bytes': 2048}
+
+    def setUp(self):
+        global LIMITS
+        saved, LIMITS = LIMITS, self.SMALL
+        try:
+            super().setUp()
+        finally:
+            LIMITS = saved
+        self.saved_cap = G.EVIDENCE_READ_CAP
+        self.commit()
+        self.fake_build()
+
+    def tearDown(self):
+        G.EVIDENCE_READ_CAP = self.saved_cap
+        super().tearDown()
+
+    def test_a_record_within_the_cap_passes(self):
+        G.EVIDENCE_READ_CAP = 1 << 20
+        rc, g, m, out = self.run_gate()
+        self.assertEqual((rc, g['execution_verdict'], g['acceptance_verdict']), (0, 'PASS', 'PASS'), m['reasons'])
+        self.assertLessEqual(os.path.getsize(os.path.join(out, 'run-manifest.json')), G.EVIDENCE_READ_CAP)
+
+    def test_a_record_longer_than_the_cap_fails_closed(self):
+        G.EVIDENCE_READ_CAP = 2048
+        rc, g, m, out = self.run_gate()
+        self.assertGreater(os.path.getsize(os.path.join(out, 'run-manifest.json')), G.EVIDENCE_READ_CAP)
+        self.assertEqual((rc, g['execution_verdict'], g['acceptance_verdict']), (1, 'INVALID', 'INVALID'))
+        self.assertTrue(any('read cap' in d for d in m['reasons']['GATE_INTERNAL_ERROR']['details']), m['reasons'])
+
+    def test_a_negative_control_longer_than_the_cap_is_not_demonstrated(self):
+        G.EVIDENCE_READ_CAP = 2048
+        rc, g, m, out = self.run_gate('nc', 'nc-run', '--expect', 'REQUIRED_FAILED')
+        self.assertEqual((rc, g['nc_result']), (1, 'MECHANISM_NOT_DEMONSTRATED'), m['reasons'])
+        self.assertTrue(any('read cap' in d for d in m['reasons']['GATE_INTERNAL_ERROR']['details']), m['reasons'])
 
 
 class PreExecutionScope(Hermetic):
