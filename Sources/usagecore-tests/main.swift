@@ -441,6 +441,8 @@ runSuite("HistoryDeletionContainmentTests", [
     ("testRequestedFullReindexIsRefusedAndChangesNothing", historyDeletion.testRequestedFullReindexIsRefusedAndChangesNothing),
     ("testInterruptedReindexCompletesWithoutDeletingHistory", historyDeletion.testInterruptedReindexCompletesWithoutDeletingHistory),
     ("testInterruptedReindexWithIncompleteRescanKeepsIntentAndHistory", historyDeletion.testInterruptedReindexWithIncompleteRescanKeepsIntentAndHistory),
+    ("testResumeIsDeferredWhileARescannedIdIsHeldByAnUnreadableRow", historyDeletion.testResumeIsDeferredWhileARescannedIdIsHeldByAnUnreadableRow),
+    ("testResumeIsDeferredWhenARescannedIdIsHeldByARowTheGateDidNotVerify", historyDeletion.testResumeIsDeferredWhenARescannedIdIsHeldByARowTheGateDidNotVerify),
     ("testNewDataQualityNotesMapToFixedShareSafeText", historyDeletion.testNewDataQualityNotesMapToFixedShareSafeText),
     ("testProductionBuildReportsFullReindexUnavailable", historyDeletion.testProductionBuildReportsFullReindexUnavailable),
     ("testCLIReindexIsRefusedBeforeTouchingTheDataFolder", historyDeletion.testCLIReindexIsRefusedBeforeTouchingTheDataFolder),

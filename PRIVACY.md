@@ -97,7 +97,7 @@ Notes:
 ## How long local data is kept
 
 In this build, **automatic deletion of old usage records is suspended**. The retention window (92 days by
-default) only limits what the app, the CLI and reports show; records older than that stay in the local
+default) only limits which stored records the app, the CLI and reports show; records older than that stay in the local
 ledger (`ledger.jsonl`), which keeps growing. **Full Reindex** (Settings → Data & Privacy, `aipet reindex`)
 is unavailable in this build for the same reason: it works by deleting older records. Nothing leaves your Mac
 either way. To remove local history, delete the app data as described below.

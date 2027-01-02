@@ -244,6 +244,82 @@ final class HistoryDeletionContainmentTests: XCTestCase {
         XCTAssertTrue(out.dashboard.dataQuality.contains { $0.contains("reindex incomplete") })
     }
 
+    // MARK: - 續跑無法證明安全 ⇒ 延後(不寫任何狀態、不宣告完成)
+
+    private let stateFiles = ["ledger.jsonl", "scan-state.json", "limits-state.json"]
+    private func stateBytes(_ dir: URL) throws -> [Data] {
+        try stateFiles.map { try Data(contentsOf: dir.appendingPathComponent($0)) }
+    }
+
+    /// 帳本中 `id` 那一列損壞成讀不出的列(只剩 id 與 provider)。回傳原本那一行與損壞後的那一行。
+    private func breakRow(_ dir: URL, id: String) throws -> (original: String, broken: String) {
+        let url = ledgerURL(dir)
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
+        let original = lines.first { $0.contains("\"\(id)\"") } ?? ""
+        XCTAssertFalse(original.isEmpty, "前置:帳本有 \(id)")
+        let broken = "{\"id\":\"\(id)\",\"providerId\":\"codex\"}"
+        try (lines.map { $0 == original ? broken : $0 }.joined(separator: "\n") + "\n")
+            .write(to: url, atomically: true, encoding: .utf8)
+        return (original, broken)
+    }
+
+    /// 重掃事件的 id 被讀不出的列佔住:續跑延後 —— 反覆的一般 refresh 都不寫任何狀態、intent 保留、如實回報
+    /// 被擋下;不相關的 provider 照常收集;那一列修好之後,同一個續跑安全完成。
+    func testResumeIsDeferredWhileARescannedIdIsHeldByAnUnreadableRow() throws {
+        let dir = makeTempDir()
+        let make = seedInterruptedReindex(dir)
+        let row = try breakRow(dir, id: "cur-1")
+        let before = try stateBytes(dir)
+        for _ in 0..<3 {
+            let out = refresh(production(dir, make()))
+            XCTAssertEqual(try stateBytes(dir), before, "帳本 / scan-state / limits 逐位元組不變")
+            XCTAssertEqual(readScan(dir)["codex"]?.pendingFullReconcile, true, "intent 保留")
+            XCTAssertEqual(out.insertedEvents, 0)
+            XCTAssertTrue(out.providerOutcomes.isEmpty)
+            XCTAssertTrue(out.dashboard.dataQuality.contains { $0.hasPrefix("codex: reindex blocked — history mismatch") },
+                          "如實回報被擋下(得到 \(out.dashboard.dataQuality))")
+            XCTAssertFalse(out.dashboard.dataQuality.contains { $0.contains("completed") }, "不得宣告完成")
+        }
+
+        var n = 0
+        let other = MockAdapter("claude-code") { state in
+            n += 1
+            return (AdapterRefreshResult(events: [self.ev("cc-\(n)", daysAgo: 0.01, provider: "claude-code")],
+                                         completeness: .complete), state)
+        }
+        let codexScan = readScan(dir)["codex"]
+        let mixed = refresh(UsageCoordinator(dataDir: dir, settings: CoreSettings(enabledProviders: ["codex", "claude-code"]),
+                                             adapters: [make(), other], limitsDurabilityOps: DurabilityOpsRecorder().ops))
+        XCTAssertEqual(mixed.insertedEvents, 1, "不相關的 provider 照常寫入")
+        XCTAssertTrue(try Data(contentsOf: ledgerURL(dir)).starts(with: before[0]), "既有帳本位元組不動(只在尾端追加)")
+        XCTAssertEqual(readScan(dir)["codex"], codexScan, "codex 的 scan state 不動")
+        XCTAssertEqual(readScan(dir)["codex"]?.pendingFullReconcile, true)
+
+        let text = try String(contentsOf: ledgerURL(dir), encoding: .utf8)
+        try text.replacingOccurrences(of: row.broken, with: row.original).write(to: ledgerURL(dir), atomically: true, encoding: .utf8)
+        let done = refresh(production(dir, make()))
+        XCTAssertNil(readScan(dir)["codex"]?.pendingFullReconcile, "那一列修好後續跑完成")
+        XCTAssertTrue(done.dashboard.dataQuality.contains { $0.contains("without deleting history") })
+        XCTAssertEqual(UsageLedger(fileURL: ledgerURL(dir)).events.filter { $0.providerId == "codex" }.map(\.id).sorted(),
+                       ["cur-1", "cur-2", "cur-3"], "重掃事件全部入帳、不重複")
+    }
+
+    /// gate 只比較本 provider retention 視窗內的列。同 id 被視窗外的列佔住時 gate 會通過,但 append 的去重會把
+    /// 視窗內的有效重掃事件吞掉 ⇒ 仍須延後,不得宣告完成(本版不刪那一列,所以無法安全合併)。
+    func testResumeIsDeferredWhenARescannedIdIsHeldByARowTheGateDidNotVerify() throws {
+        let dir = makeTempDir()
+        let make = seedInterruptedReindex(dir)
+        XCTAssertEqual(UsageLedger(fileURL: ledgerURL(dir)).append([ev("cur-3", daysAgo: 200)]), 1)   // 重掃會在視窗內產生 cur-3
+        let before = try stateBytes(dir)
+        let out = refresh(production(dir, make()))
+        XCTAssertEqual(try stateBytes(dir), before, "帳本 / scan-state / limits 逐位元組不變")
+        XCTAssertEqual(readScan(dir)["codex"]?.pendingFullReconcile, true, "intent 保留")
+        XCTAssertTrue(out.dashboard.dataQuality.contains(
+            "codex: reindex blocked — history mismatch (retained 0, missing 0, changed 1, duplicate 0, canonicalization 0)"),
+                      "得到 \(out.dashboard.dataQuality)")
+        XCTAssertFalse(out.dashboard.dataQuality.contains { $0.contains("completed") }, "不得宣告完成")
+    }
+
     // MARK: - 新訊息的可分享樣板
 
     func testNewDataQualityNotesMapToFixedShareSafeText() {

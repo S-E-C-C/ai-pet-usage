@@ -110,7 +110,9 @@ public struct RefreshOutcome: Sendable {
 }
 
 /// 歷史刪除政策(internal:不是 retention policy API)。`.suspended` = 本版 production:
-/// 不做自動 physical compaction、拒絕請求的 Full Reindex、不以「過期」為由結算 pending。
+/// 不做自動 physical compaction、拒絕請求的 Full Reindex、不以「過期」為由結算 pending;較早版本中斷的
+/// Full Reindex 續跑只在 main 的提交前判定通過、且不會去重掉任何未經驗證的同 id 事件時,才以 append 完成,
+/// 否則延後(intent 保留,什麼都不寫)。
 /// `.allowed` = 先前的刪除行為,只保留給既有刪除機制的測試(`@testable`)與日後重新啟用。
 enum HistoryDeletionPolicy: Sendable, Equatable {
     case suspended
@@ -462,6 +464,8 @@ public actor UsageCoordinator {
             }
             existing = settled.anchors
         }
+        let replayKept = replayedDuringSettle > 0
+            ? " (\(replayedDuringSettle) pending usage event(s) were replayed into the ledger and stay recorded)" : ""
 
         // F5(grok-50-r2):成功完成的 re-baseline 本身就是一次 complete census —— 記下其
         // 開始時刻,成功 durable 寫入時經由**同一個** saveAnchors helper 推進
@@ -481,13 +485,13 @@ public actor UsageCoordinator {
         }
         // 防禦:establishment 依定義不得產生事件。
         guard derivation.events.isEmpty else {
-            return .failed("internal invariant violated — re-baseline must not produce usage events")
+            return .failed("internal invariant violated — re-baseline must not produce usage events\(replayKept)")
         }
         // X4:re-baseline 是顯式 all-or-nothing recovery —— 任何無法納入 census 的列都使
         // 本輪無法認證 complete census(F5 boundary 是 re-baseline 的核心產物),整體失敗、
         // 不留 partial recovery state(與既有「任一步驟失敗即整體失敗」哲學一致)。
         guard derivation.excludedRows == 0 else {
-            return .failed("\(derivation.excludedRows) source row(s) cannot join the census — the re-baseline cannot certify a complete census; repair the source first")
+            return .failed("\(derivation.excludedRows) source row(s) cannot join the census — the re-baseline cannot certify a complete census; repair the source first\(replayKept)")
         }
 
         // R2:自既有 authority 出發,只 upsert 當下可觀測者 —— 暫時缺席 ≠ 刪除。
@@ -500,9 +504,9 @@ public actor UsageCoordinator {
         } catch let u as AuthorityOutcomeUnknown {
             // F2:同 refresh 路徑 —— in-memory authority 失效,任何後續 accounting 前先 reconcile。
             authorityWriteOutcomeUnknown = true
-            return .outcomeUnknown(u.detail)
+            return .outcomeUnknown(u.detail + replayKept)
         } catch {
-            return .failed("durable write failed — previous accounting state remains authoritative: \(error)")
+            return .failed("durable write failed — previous accounting state remains authoritative\(replayKept): \(error)")
         }
         return .ok(sessions: fresh.count)
     }
@@ -1040,33 +1044,9 @@ public actor UsageCoordinator {
                         providerLastOkAt[pid] = now
                         let cutoff = now.addingTimeInterval(-Double(settings.retentionDays) * 86400)
                         let freshKept = result.events.filter { $0.timestamp >= cutoff }
-                        if historyDeletion == .suspended {
-                            // 本版暫停歷史刪除:請求的 Full Reindex 已在 refresh 開頭被拒,此處只可能是中斷的
-                            // Full Reindex 續跑(row 2)。沿用 row 2 其餘語義(完整重掃才提交、full limits fold、
-                            // adopt 才清 intent;`.incomplete` 走下方既有分支,什麼都不提交);唯一差別:帳本以
-                            // id 去重的 append 併入同一份 retained candidate,取代 `replaceProviderSlice` ——
-                            // 既有列(含 retention 視窗外的)一律保留。
-                            inserted += ledger.append(freshKept)
-                            if let we = ledger.writeError { throw we }   // 落盤失敗 → catch;intent 保留,下輪重試
-                            switch limits.ingest(readings: result.rateLimits, settings: settings, fullReindex: true,
-                                                 now: now, reconcilingProvider: pid) {
-                            case .unchanged:
-                                adoptScanState(pid, newState)
-                                refreshErrors[pid] = nil
-                                refreshQualityNotes.append("\(pid): \(Self.resumedWithoutDeletionNote)")
-                            case .committed(let t):
-                                adoptScanState(pid, newState)
-                                transitions += t
-                                refreshErrors[pid] = nil
-                                refreshQualityNotes.append("\(pid): \(Self.resumedWithoutDeletionNote)")
-                            case .failed(let err):
-                                // limits durable commit 未成立 ⇒ watermark 不推、intent 保留 ⇒ 下輪 row 2 再續跑。
-                                refreshQualityNotes.append("\(pid): limits durable save failed — full reconciliation will resume next refresh (row 2)")
-                                refreshErrors[pid] = String(describing: err)
-                            }
-                            parseErrorCounts[pid] = result.parseErrors
-                            continue
-                        }
+                        // 本版暫停歷史刪除(`.suspended`)時,此處只可能是較早版本中斷的 Full Reindex 續跑(row 2;
+                        // requested 已在 refresh 開頭被拒)。下列提交前判定與 main 完全相同、兩種政策共用:任一不成立
+                        // ⇒ 延後(不寫帳本 / limits / scan state,intent 保留,下輪再試)。差別只在 `.pass` 之後。
                         if let reason = compactBlockedReason {
                             // 契約 step 4(luna L2)/luna L1:compact 失敗或 raw 可疑 ⇒ 不得比較,全量 preserve。
                             fullReindexPreservedProviderIds.insert(pid)
@@ -1113,6 +1093,47 @@ public actor UsageCoordinator {
                         switch Self.monotonicGateDecision(baselineRaw: baselineRaw, providerId: pid, candidate: freshKept,
                                                           retentionDays: settings.retentionDays, now: now) {
                         case .pass:
+                            if historyDeletion == .suspended {
+                                // 不 replace:以 id 去重的 append 併入同一份 retained candidate,既有列(含 retention
+                                // 視窗外的)一律保留。append 的去重會略過「帳本已有同 id」的重掃事件 —— 只有 gate 剛驗證
+                                // 為相同的列(本 provider、retention 視窗內、可讀)才可作為「已入帳」的證據;同 id 若被
+                                // 讀不出的列、他 provider 的列或視窗外的列佔住,略過就等於靜默丟掉一筆有效事件 ⇒
+                                // 不提交、保留 intent,以與 gate 相同的 history-mismatch 訊息延後。
+                                var verified: Set<String> = []
+                                ledger.forEachEvent(in: DateInterval(start: cutoff, end: .distantFuture), providerId: pid) {
+                                    verified.insert($0.id)
+                                }
+                                let unverifiedHeld = freshKept.filter {
+                                    ledger.containsEvent(id: $0.id) && !verified.contains($0.id)
+                                }.count
+                                if unverifiedHeld > 0 {
+                                    fullReindexPreservedProviderIds.insert(pid)
+                                    refreshQualityNotes.append("\(pid): reindex blocked — history mismatch (retained 0, missing 0, changed \(unverifiedHeld), duplicate 0, canonicalization 0)")
+                                    parseErrorCounts[pid] = result.parseErrors
+                                    refreshErrors[pid] = nil
+                                    continue
+                                }
+                                inserted += ledger.append(freshKept)
+                                if let we = ledger.writeError { throw we }   // 落盤失敗 → catch;intent 保留,下輪重試
+                                switch limits.ingest(readings: result.rateLimits, settings: settings, fullReindex: true,
+                                                     now: now, reconcilingProvider: pid) {
+                                case .unchanged:
+                                    adoptScanState(pid, newState)
+                                    refreshErrors[pid] = nil
+                                    refreshQualityNotes.append("\(pid): \(Self.resumedWithoutDeletionNote)")
+                                case .committed(let t):
+                                    adoptScanState(pid, newState)
+                                    transitions += t
+                                    refreshErrors[pid] = nil
+                                    refreshQualityNotes.append("\(pid): \(Self.resumedWithoutDeletionNote)")
+                                case .failed(let err):
+                                    // limits durable commit 未成立 ⇒ watermark 不推、intent 保留 ⇒ 下輪 row 2 再續跑。
+                                    refreshQualityNotes.append("\(pid): limits durable save failed — full reconciliation will resume next refresh (row 2)")
+                                    refreshErrors[pid] = String(describing: err)
+                                }
+                                parseErrorCounts[pid] = result.parseErrors
+                                continue
+                            }
                             // C-MF2 安全排序:先把此 provider 的 watermark 持久化為空,再 replace,最後才提交 newState。
                             // #83 R4:pre-clear 保留 acknowledged generation(寫入當下 gen——該 gen 已 durable
                             // committed,R5 允許)並豎起顯式 durable full intent(R7 amended:唯一寫出點在此);

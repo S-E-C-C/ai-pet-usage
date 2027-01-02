@@ -169,7 +169,7 @@ This machine's CommandLineTools installation has two version-mismatch defects (a
 - 🚫 Does not require account credentials — no app account, no login. (The optional OpenRouter credits monitor reuses the key opencode already stored, only as a request header; the app never asks you for a credential.)
 - 💬 macOS may ask for notification permission when the app starts (notifications are on by default); you can turn notifications off in Settings → General.
 - 🧩 Provider adapters stay isolated, so data-source changes do not affect the pet engine.
-- 🗄️ **Local history is kept, not pruned, in this build.** Automatic deletion of old usage records is suspended: the retention window (92 days by default) only limits what the app and reports show, and older records stay in the local ledger, which keeps growing (on disk and in the app's memory use). **Full Reindex** (Settings → Data & Privacy, `aipet reindex`) is unavailable for the same reason. To erase local history, quit the app and delete its data folder (see [`PRIVACY.md`](PRIVACY.md)).
+- 🗄️ **Local history is kept, not pruned, in this build.** Automatic deletion of old usage records is suspended: the retention window (92 days by default) only limits which stored records the app and reports show, and older records stay in the local ledger, which keeps growing (on disk and in the app's memory use). **Full Reindex** (Settings → Data & Privacy, `aipet reindex`) is unavailable for the same reason. To erase local history, quit the app and delete its data folder (see [`PRIVACY.md`](PRIVACY.md)).
 
 See [`PRIVACY.md`](PRIVACY.md) for the promise in plain language and [`docs/DATA_BOUNDARY.md`](docs/DATA_BOUNDARY.md) for the per-data-class checklist of where each thing can (and can't) go.
 
