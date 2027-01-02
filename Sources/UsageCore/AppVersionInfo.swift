@@ -41,9 +41,6 @@ public struct AppVersionInfo: Sendable, Equatable {
     /// source / dev 建置:不做更新比對(維持既有語意)。
     public var isDevBuild: Bool { buildChannel == .source || buildChannel == .dev }
 
-    /// 建置來源是 release,但 release 身分缺漏 / 不合法 / 與 core 不一致 → updater fail closed。
-    public var hasMalformedReleaseMetadata: Bool { buildChannel == .release && releaseVersion == nil }
-
     /// 對外顯示 / UA / Grok kill 標記用的版本字串:合法 release 身分 → 其顯示版號(`0.1.0-beta.1`,
     /// 每個 prerelease 迭代都不同);否則 → 符合 core 文法的 `CFBundleShortVersionString`(source build 的 `0.0.0`);
     /// 都不成立 → nil(呼叫端自行決定後援字樣)。

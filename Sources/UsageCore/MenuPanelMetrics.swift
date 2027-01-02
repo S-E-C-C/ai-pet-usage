@@ -8,42 +8,12 @@ import AppKit
 /// 實測值隨系統字體版本自適應;測試釘住「欄寬 ≥ 各 worst-case 內容」的不變量。
 public enum MenuPanelMetrics {
 
-    /// 窗欄(5h/wk)單一 cell 的內容寬:label(caption2)+ 2pt spacing + value(callout
-    /// semibold monospacedDigit)。與 MenuBarPanel.windowText 的字體規格一一對應 ——
-    /// 這裡改字體,view 也要同步(測試只能釘住這份規格)。
-    public static func measuredWindowCellWidth(label: String, value: String) -> CGFloat {
-        let labelFont = NSFont.preferredFont(forTextStyle: .caption2)
-        let valueSize = NSFont.preferredFont(forTextStyle: .callout).pointSize
-        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: valueSize, weight: .semibold)
-        let l = (label as NSString).size(withAttributes: [.font: labelFont]).width
-        let v = (value as NSString).size(withAttributes: [.font: valueFont]).width
-        return l + 2 + v
-    }
-
-    /// worst-case 內容組合:label 取較寬者、value 取 "100%"(三位數)與 "idle"。
-    /// 值域註:usedPercent 在模型層 clamp 0...100(Models.swift),故 "100%" 就是真實顯示上限;
-    /// "idle" 是最寬的非數字值。static let:系統字體在行程生命期不變,量一次即可。
-    public static let worstWindowCellWidth: CGFloat =
-        [("5h", "100%"), ("wk", "100%"), ("5h", "idle"), ("wk", "idle")]
-            .map { measuredWindowCellWidth(label: $0.0, value: $0.1) }
-            .max() ?? 0
-
-    /// 5h/wk 欄寬:實測 worst-case + 2pt(ceil 去次像素)。
-    public static let windowColumnWidth: CGFloat = ceil(worstWindowCellWidth) + 2
-
     /// OpenBot-style meter row: label + progress bar + % (see `UsageQuotaMeterRow`).
     public static let quotaBarWidth: CGFloat = 72
     public static let quotaValueColumnWidth: CGFloat = 38
     /// 計量列尾端 reset 日欄(`Wed 23:46` / `Jan 18`)。en_US 最寬週名實測 ~53pt、pt_BR ~56pt;
     /// 更長的語系(vi ~63pt)靠 view 的 minimumScaleFactor(0.8) 縮字。見 testMeterResetColumnFitsEnglish。
     public static let meterResetColumnWidth: CGFloat = 58
-
-    /// reset 日欄內容寬:caption2 monospacedDigit(與 UsageQuotaMeterRow 的 reset Text 字體規格一致)。
-    public static func measuredMeterResetWidth(_ text: String) -> CGFloat {
-        let size = NSFont.preferredFont(forTextStyle: .caption2).pointSize
-        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
-        return (text as NSString).size(withAttributes: [.font: font]).width
-    }
 
     /// wk/mo pro-rata 標記線的 frame,吸附到整數裝置像素:1.5pt 線在 1x 螢幕若落在半像素會被抗鋸齒
     /// 攤成 2–3 個淡像素而顯得較細,隨位置每列不同。回傳 (x, width) 皆為 1/scale 的整數倍,且線寬固定

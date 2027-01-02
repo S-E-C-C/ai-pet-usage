@@ -588,7 +588,6 @@ runSuite("ReportRedactionTests", [
 
 let menuMetrics = MenuPanelMetricsTests()
 runSuite("MenuPanelMetricsTests", [
-    ("testWindowColumnFitsWorstCase", menuMetrics.testWindowColumnFitsWorstCase),
     ("testPanelWidthAccommodatesColumns", menuMetrics.testPanelWidthAccommodatesColumns),
     ("testMeterResetColumnFitsEnglish", menuMetrics.testMeterResetColumnFitsEnglish),
     ("testPaceMarkerSnapsToWholePixels", menuMetrics.testPaceMarkerSnapsToWholePixels),
