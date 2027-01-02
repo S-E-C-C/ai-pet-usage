@@ -46,6 +46,8 @@ Codex limit percentages are **provider-reported** (confidence: high). Codex's `r
 
 Deduplication key is `message.id + requestId` (streaming rewrites the same message several times; only the first occurrence is counted). `model == "<synthetic>"` lines are skipped.
 
+A usage line with a token count that is negative or above 2^53 is rejected as a whole: no zero or partial usage is recorded, and the line does not take its message's deduplication slot. Rejected and unreadable lines are reported as unparsable lines, and the scan stays incomplete, on every refresh while they remain in the file (the count is kept next to the file's read offset in `scan-state.json`).
+
 **Also read**: `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), only to extract the subscription plan label — exactly two keys (`oauthAccount.organizationRateLimitTier`, `oauthAccount.organizationType`) through a narrow decoder; nothing else in that file (account details, project history, …) is parsed or retained.
 
 **Narrow decode (privacy boundary).** Each matching line is parsed through a **narrow decoder** that
@@ -60,6 +62,8 @@ reports/diagnostics.**
 - `~/.claude/usage-status.json` — the same payload as saved by other statusline tools
 
 When several statusline files exist, the 5-hour and weekly windows are each taken from the file with the freshest `mtime` that carries that window, and each window keeps its own source file's observation time (a stale file can never borrow freshness from an active one).
+
+A window whose `used_percentage` is not a non-negative number (for example negative, `true`/`false`, or a string) gives no reading instead of 0%; when `used_percentage` is present, `used_percent` is not consulted. A `resets_at` that is not a number or falls outside the years 1970–9999 leaves the reset time unknown; the percent is kept.
 
 **Fallback estimation.** Without a statusline payload, session logs contain only token counts, so the app estimates the 5-hour window with the standard block rule (first event floors to the hour, window = start + 5h) and shows a percent only when the user sets a token budget in Settings → Limits. Weekly is a rolling 7-day sum. Estimated values are always labelled `estimated`.
 
@@ -80,6 +84,8 @@ When several statusline files exist, the 5-hour and weekly windows are each take
 | `signals.json` | `primaryModelId` | model attribution fallback only |
 
 The session-folder name is the URL-encoded project path and is decoded to attribute usage to a project. Message contents (`params.update`) are never decoded — each line is read through a narrow parser that only sees the token counter and its metadata.
+
+A counter record whose `totalTokens` is not a whole number from 0 to 2^53, or whose timestamps are present but unusable (not a number, or outside the years 1970–9999), is rejected: it adds no usage and the counter baseline does not move, so growth across it is credited to the next valid record. A saved baseline that is not a valid count is dropped once: the next valid record becomes the new baseline without adding usage, because the growth in between can no longer be known. Each is reported as one unparsable line on every later refresh, as for Claude Code.
 
 **Also read**: the tail (last ≤2 MiB) of `logs/unified.jsonl`, only to extract the subscription tier label (`subscriptionTier`, e.g. "SuperGrok") from billing lines through a narrow decoder — no other log content is parsed or retained. (Billing lines are written on CLI startup and can sit ~1 MB deep under heavy use; once seen, the label persists even when later tails miss it.)
 

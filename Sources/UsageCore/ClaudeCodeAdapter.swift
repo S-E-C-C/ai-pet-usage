@@ -107,9 +107,12 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
             for (url, size) in listing.files {
                 let key = url.path
                 let mark = state.files[key]
-                if let mark, mark.size == size, mark.offset == size { continue } // 無新內容
+                // 先前掃描時被拒的紀錄仍在檔案裡:每次刷新都回報(檔案被截斷/重寫時從 0 重掃、重新計數)。
+                let storedRejected = (mark != nil && mark!.offset <= size) ? SourceValue.storedRejected(mark!.context) : 0
+                if let mark, mark.size == size, mark.offset == size { parseErrors += storedRejected; continue } // 無新內容
                 scanned += 1
                 let startOffset = (mark != nil && mark!.offset <= size) ? mark!.offset : 0
+                var rejected = storedRejected
                 do {
                     // 隱私邊界:以**窄 Decodable** 只解出宣告過的 metadata/usage 欄位。提示詞、assistant
                     // 內容、tool payload 等未宣告欄位不會被 decode 成我方持有的物件(對照舊碼:
@@ -118,17 +121,25 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                     let newOffset = try JSONLScanner.scan(url: url, from: startOffset,
                                                           quickFilters: ["input_tokens"]) { hit in
                         guard let line = try? decoder.decode(ClaudeAssistantLine.self, from: hit.data) else {
-                            parseErrors += 1
+                            rejected += 1
                             return
                         }
-                        if let event = Self.parseAssistantLine(line, sourcePath: url.path),
-                           seenIDs.insert(event.id).inserted {
-                            events.append(event)
+                        // 計數值不合法的行整筆無效(不得變成 0 或部分用量),也不佔用訊息 id:
+                        // 同一則訊息之後的合法行照樣收下。
+                        do {
+                            if let event = try Self.parseAssistantLine(line, sourcePath: url.path),
+                               seenIDs.insert(event.id).inserted {
+                                events.append(event)
+                            }
+                        } catch {
+                            rejected += 1
                         }
                     }
-                    newState.files[key] = FileScanMark(offset: newOffset, size: size)
+                    parseErrors += rejected
+                    newState.files[key] = FileScanMark(offset: newOffset, size: size,
+                                                       context: rejected > 0 ? [SourceValue.rejectedRecordsKey: String(rejected)] : nil)
                 } catch {
-                    parseErrors += 1
+                    parseErrors += 1 + rejected
                     complete = false   // 檔案內容讀取失敗 → 不完整(契約 E)
                 }
             }
@@ -172,10 +183,14 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
                 .flatMap { $0 } ?? Date()
 
             func window(_ key: String, minutes: Int) -> RateLimitWindowReading? {
-                guard let w = limits.obj(key),
-                      let percent = w.double("used_percentage") ?? w.double("used_percent") else { return nil }
-                var resetsAt: Date?
-                if let unix = w.double("resets_at") { resetsAt = Date(timeIntervalSince1970: unix) }
+                guard let w = limits.obj(key) else { return nil }
+                // 只有 `used_percentage` 缺席(或為 null)時才看別名 `used_percent`;有寫但不合法 = 這個窗口沒有讀值,
+                // 不得改用別名、也不得讀成 0%(負值、布林、非數字、非有限值)。
+                let present: (String) -> Any? = { k in w[k].flatMap { $0 is NSNull ? nil : $0 } }
+                guard let percent = SourceValue.number(present("used_percentage") ?? present("used_percent")),
+                      percent.isFinite, percent >= 0 else { return nil }
+                // 重置時刻不合法 → 未知(nil),百分比照收。
+                let resetsAt = SourceValue.number(present("resets_at")).flatMap { SourceValue.date(secondsSince1970: $0) }
                 return RateLimitWindowReading(usedPercent: percent, windowMinutes: minutes, resetsAt: resetsAt)
             }
 
@@ -304,7 +319,9 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
         }
     }
 
-    static func parseAssistantLine(_ line: ClaudeAssistantLine, sourcePath: String) -> UsageEvent? {
+    /// nil = 不計用量的行(非 assistant、無 usage、無時間戳、合成模型、零用量);throw = 任一有寫的計數值
+    /// 不是 0...2^53 的整數(負值、超界)——整筆無效,由呼叫端計為被拒紀錄。
+    static func parseAssistantLine(_ line: ClaudeAssistantLine, sourcePath: String) throws -> UsageEvent? {
         guard line.type == "assistant",
               let message = line.message,
               let usage = message.usage,
@@ -313,6 +330,11 @@ public struct ClaudeCodeAdapter: ProviderAdapter {
 
         let model = message.model
         if model == "<synthetic>" { return nil }
+
+        let counts = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens,
+                      usage.cache_creation_input_tokens, usage.cache_creation?.ephemeral_5m_input_tokens,
+                      usage.cache_creation?.ephemeral_1h_input_tokens]
+        guard counts.allSatisfy({ $0.map(SourceValue.isValidCount) ?? true }) else { throw SourceValue.InvalidRecord() }
 
         let input = usage.input_tokens ?? 0
         let output = usage.output_tokens ?? 0

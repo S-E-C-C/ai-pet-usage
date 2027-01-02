@@ -317,7 +317,10 @@ public extension DiagnosticReport {
             guard !w.idle, let p = w.usedPercent, p.isFinite else { return nil }
             return p
         }()
-        let resetIn: Int? = w.resetAt.map { max(0, Int(($0.timeIntervalSince(now) / 60).rounded())) }
+        // 範圍外的重置時刻無法換算成分鐘 → 未知(nil),不得終止行程或輸出假數字。
+        let resetIn: Int? = w.resetAt.flatMap { d in
+            SourceValue.isInDomain(d) ? Int(exactly: (d.timeIntervalSince(now) / 60).rounded()).map { max(0, $0) } : nil
+        }
         return Window(usedPercent: pct, confidence: w.confidence.rawValue,
                       windowMinutes: w.windowMinutes, resetInMinutes: resetIn,
                       idle: w.idle, corrected: w.corrected)
