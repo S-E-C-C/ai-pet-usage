@@ -95,7 +95,13 @@ if [ -x "$LSREGISTER" ]; then
 fi
 touch "$DST"
 "$ROOT/Scripts/refresh-launchpad-icon.sh" "$DST" || true
+"$ROOT/Scripts/reset-notification-icon-cache.sh" "$DST" || true
 "$ROOT/Scripts/register-widget.sh" "$DST"
+# A running main app keeps the old binary and artwork in memory after ditto; system
+# notifications also keep showing the old app icon until the process restarts.
+if pkill -U "$ME" -x AIPetUsage; then
+  echo "Stopped running menu-bar app (relaunch to pick up icon and binary changes)."
+fi
 # A running widget extension keeps the OLD binary's layout in memory after the .appex is
 # replaced (snapshot data updates, view code does not). Stop it and WidgetKit's cache
 # daemon so the next render launches the new build; launchd respawns both on demand.
@@ -103,4 +109,5 @@ if pkill -U "$ME" -x AIPetUsageWidgetExtension; then
   echo "Stopped running widget extension (will relaunch from the new build)."
 fi
 killall chronod 2>/dev/null || true
+killall NotificationCenter 2>/dev/null || true
 echo "Done. Open once: open \"$DST\""

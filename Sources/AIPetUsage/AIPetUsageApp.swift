@@ -50,8 +50,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let icon = AppBrand.applicationIcon() {
             NSApp.applicationIconImage = icon
         }
+        AppBrand.refreshSystemIconRegistration()
         Task { @MainActor in
             AppDelegate.sharedModel?.start()
+        }
+        if ProcessInfo.processInfo.environment["AIPET_DEBUG_NOTIFY"] == "1" {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                Notifier.post(title: "AI Pet Usage", body: "Test notification — check the app icon.")
+            }
         }
         // A2 app 內更新檢查(opt-in,預設關)。啟動延遲首檢 + 每 6h 週期;checkForUpdates 內部
         // 再驗開關/每日節流/失敗退避,故長時間執行也能可靠約每日檢查一次,使用者關閉後即停。

@@ -24,5 +24,14 @@ qlmanage -r cache >/dev/null 2>&1 || true
 rm -rf "$HOME/Library/Caches/com.apple.iconservices.store" 2>/dev/null || true
 killall Dock 2>/dev/null || true
 killall Finder 2>/dev/null || true
+if command -v tccutil >/dev/null 2>&1; then
+  bid="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+  if [ -n "$bid" ]; then
+    tccutil reset UserNotifications "$bid" >/dev/null 2>&1 || true
+    echo "Reset Notification permission cache for $bid (re-allow alerts in System Settings if needed)."
+  fi
+fi
+killall usernotificationsd 2>/dev/null || true
+killall NotificationCenter 2>/dev/null || true
 echo "Refreshed launcher icon for: $APP"
 echo "Open Launchpad in a few seconds. If the old tile remains, remove any duplicate \"AI Pet Usage\" tile and keep the one under Applications."

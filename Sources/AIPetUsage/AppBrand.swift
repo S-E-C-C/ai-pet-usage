@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import SwiftUI
 
 /// Bundled app artwork (generated from `macOS/AppIcon/app-icon-source.png`).
@@ -32,6 +33,15 @@ enum AppBrand {
     if let url = Bundle.main.url(forResource: named, withExtension: ext) { return url }
   // SwiftPM `swift run` has no copied Resources; built `.app` always has Contents/Resources.
     return Bundle.main.resourceURL?.appendingPathComponent("\(named).\(ext)")
+  }
+
+  /// Notification Center reads the app icon from Launch Services (cached per user on macOS 27+).
+  /// Do not use `NSWorkspace.setIcon` here — it writes a Finder-only `Icon\\r` overlay and recent macOS
+  /// still keeps a separate Notification Center bitmap until the usernoted cache is cleared / reboot.
+  static func refreshSystemIconRegistration() {
+    guard Bundle.main.bundlePath.hasSuffix(".app") else { return }
+    let bundleURL = URL(fileURLWithPath: Bundle.main.bundlePath) as CFURL
+    LSRegisterURL(bundleURL, true)
   }
 }
 
