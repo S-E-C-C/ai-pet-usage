@@ -10,8 +10,8 @@ final class HistoryDeletionContainmentTests: XCTestCase {
 
     private func ledgerURL(_ dir: URL) -> URL { dir.appendingPathComponent("ledger.jsonl") }
 
-    private func ev(_ id: String, daysAgo: Double, provider: String = "codex") -> UsageEvent {
-        UsageEvent(id: id, providerId: provider, timestamp: Date().addingTimeInterval(-daysAgo * day),
+    private func ev(_ id: String, daysAgo: Double, provider: String = "codex", now: Date = Date()) -> UsageEvent {
+        UsageEvent(id: id, providerId: provider, timestamp: now.addingTimeInterval(-daysAgo * day),
                    tokens: TokenBreakdown(input: 1), sourceKind: "mock")
     }
 
@@ -162,15 +162,17 @@ final class HistoryDeletionContainmentTests: XCTestCase {
 
     /// 以舊刪除機制(`.allowed`)重現較早版本:一般刷新後,Full Reindex 於 limits 落盤時失敗 ⇒ durable intent。
     /// 回傳的 adapter 工廠共用一個回合計數:第 1 輪讀數 60%,之後 45%;第 3 輪起多一筆新事件 `cur-3`;
-    /// `incompleteFrom` 起回報不完整掃描。
+    /// `incompleteFrom` 起回報不完整掃描。事件時間戳固定於 `t0`:帳本以秒精度存時間,每輪重算 `Date()`
+    /// 會在跨秒時讓同 id 的列內容不同(舊機制的 monotonic gate 因而擋下 reindex,前置條件不穩定)。
     private func seedInterruptedReindex(_ dir: URL, incompleteFrom: Int = .max) -> () -> MockAdapter {
         var round = 0
+        let t0 = Date()
         let resetsAt = Date().addingTimeInterval(3 * 3600)
         let make = { () -> MockAdapter in
             MockAdapter("codex") { _ in
                 round += 1
-                var events = [self.ev("cur-1", daysAgo: 1), self.ev("cur-2", daysAgo: 2)]
-                if round >= 3 { events.append(self.ev("cur-3", daysAgo: 0.5)) }
+                var events = [self.ev("cur-1", daysAgo: 1, now: t0), self.ev("cur-2", daysAgo: 2, now: t0)]
+                if round >= 3 { events.append(self.ev("cur-3", daysAgo: 0.5, now: t0)) }
                 let reading = RateLimitReading(providerId: "codex",
                                                observedAt: Date().addingTimeInterval(round == 1 ? -3600 : -1800),
                                                primary: RateLimitWindowReading(usedPercent: round == 1 ? 60 : 45,
